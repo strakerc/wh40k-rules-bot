@@ -30,7 +30,9 @@
   "vars": {
     "CLAUDE_MODEL": "claude-opus-5-5",
     // Optional: Discord role id whose members can verify/reject corrections (besides Manage Messages).
-    "JUDGE_ROLE_ID": ""
+    "JUDGE_ROLE_ID": "",
+    // Recommended: your Discord server id. The bot then refuses to work in any other server.
+    "ALLOWED_GUILD_ID": ""
   }
   // Secrets (set with `wrangler secret put <NAME> --config workers/bot/wrangler.jsonc`):
   //   DISCORD_PUBLIC_KEY  - from the Discord developer portal, General Information

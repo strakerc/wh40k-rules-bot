@@ -15,12 +15,13 @@ export interface Env {
   ANTHROPIC_API_KEY: string;
   CLAUDE_MODEL?: string;
   JUDGE_ROLE_ID?: string;
+  ALLOWED_GUILD_ID?: string;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
 /**
- * Discord's interaction token lasts 15 minutes. Worst case the SDK spends timeout × (retries + 1) = 8 minutes,
- * which leaves room for queue delay, retrieval and posting an error if it comes to that.
+ * Discord's interaction token lasts 15 minutes. Worst case the SDK spends timeout × (retries + 1) = 8 minutes
+ * plus retry backoff (up to a minute), which leaves room for queue delay, retrieval and posting an error.
  */
 const CLAUDE_TIMEOUT_MS = 4 * 60 * 1000;
 const CLAUDE_MAX_RETRIES = 1;
@@ -36,7 +37,9 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
     enqueueAnswer: async (job) => void (await env.ANSWERS.send(job)),
     defer: (work) => ctx.waitUntil(work),
     now: () => new Date().toISOString(),
+    nowMs: () => Date.now(),
     judgeRoleId: env.JUDGE_ROLE_ID || undefined,
+    allowedGuildId: env.ALLOWED_GUILD_ID || undefined,
   };
 }
 

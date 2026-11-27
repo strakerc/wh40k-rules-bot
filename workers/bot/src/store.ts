@@ -98,7 +98,11 @@ export function d1Store(db: D1Database): Store {
     async getCorrections(ids) {
       if (!ids.length) return [];
       const { results } = await db
-        .prepare(`SELECT * FROM bot_corrections WHERE id IN (${placeholders(ids.length)}) AND status != 'rejected'`)
+        // Corrections to private answers are never shown to Claude for anyone else's question.
+        .prepare(
+          `SELECT c.* FROM bot_corrections c LEFT JOIN bot_answers a ON a.id = c.answer_id
+           WHERE c.id IN (${placeholders(ids.length)}) AND c.status != 'rejected' AND COALESCE(a.is_private, 0) = 0`,
+        )
         .bind(...ids)
         .all<CorrectionRow>();
       return results;

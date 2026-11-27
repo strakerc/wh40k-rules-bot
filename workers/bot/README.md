@@ -76,6 +76,7 @@ With `DISCORD_GUILD_ID` the commands show up in that server immediately. (Right-
 
 ### Optional
 
+- `ALLOWED_GUILD_ID` in `wrangler.jsonc` (recommended): your server id. The bot then ignores every other server, so nobody elsewhere can add or verify corrections. Also turn off **Public Bot** on the Discord app's Bot page.
 - `JUDGE_ROLE_ID` in `wrangler.jsonc`: a role whose members can verify and reject corrections.
 - `CLAUDE_MODEL`: another Claude model id, e.g. `claude-sonnet-5-5` for lower cost.
 

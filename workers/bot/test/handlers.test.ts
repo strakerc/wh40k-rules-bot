@@ -176,9 +176,23 @@ describe("corrections", () => {
   it("a redelivered queue job doesn't overwrite the answer", async () => {
     const f = await answered();
     const { answerJob } = await import("../src/handlers");
-    await answerJob({ interactionId: "int1", applicationId: APP_ID, token: "tok", userId: "u1", question: "q", isPrivate: false }, f.deps);
+    await answerJob({ interactionId: "int1", applicationId: APP_ID, token: "tok", userId: "u1", question: "q", isPrivate: false, enqueuedAt: 1_000_000 }, f.deps);
     expect(f.asked).toHaveLength(1);
     expect(f.edits).toHaveLength(1);
+  });
+
+  it("skips jobs whose interaction token has expired", async () => {
+    const f = fakeDeps();
+    const { answerJob } = await import("../src/handlers");
+    await answerJob({ interactionId: "x", applicationId: APP_ID, token: "tok", userId: "u1", question: "q", isPrivate: false, enqueuedAt: 1_000_000 - 15 * 60 * 1000 }, f.deps);
+    expect(f.edits).toHaveLength(0);
+  });
+
+  it("refuses to work outside the allowed server", async () => {
+    const f = fakeDeps({ allowedGuildId: "home" });
+    const res = await body(await handle(interaction({ guild_id: "elsewhere", type: 3, data: { custom_id: Ids.verify(1) } }), f.deps));
+    expect(res.data.content).toContain("isn't set up for this server");
+    expect((await body(await handle(interaction({ type: 1, guild_id: "elsewhere" }), f.deps))).type).toBe(ResponseType.PONG);
   });
 
   it("error messages can't be corrected", async () => {

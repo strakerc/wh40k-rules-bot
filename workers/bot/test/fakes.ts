@@ -82,6 +82,7 @@ export function fakeDeps(over: Partial<Deps> = {}) {
     enqueueAnswer: async (job) => void pending.push(Promise.resolve().then(() => answerJob(job, deps))),
     defer: (p) => void pending.push(p),
     now: () => "2026-11-27T00:00:00.000Z",
+    nowMs: () => 1_000_000,
     ...over,
   };
   return {
