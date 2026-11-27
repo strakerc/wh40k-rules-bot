@@ -5,6 +5,7 @@ CREATE TABLE documents (
   slug          TEXT NOT NULL,
   category      TEXT NOT NULL,            -- e.g. faction-packs, core-rules-and-key-downloads
   file          TEXT NOT NULL,            -- PDF filename; changes on every update
+  url           TEXT NOT NULL,            -- official download link on assets.warhammer-community.com
   file_size     TEXT,
   created_at    TEXT,                     -- ISO date (YYYY-MM-DD) from the feed
   last_updated  TEXT,                     -- ISO date (YYYY-MM-DD) from the feed

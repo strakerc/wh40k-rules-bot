@@ -52,16 +52,16 @@ export async function saveDocument(
   await db.batch([
     db
       .prepare(
-        `INSERT INTO documents (object_id, title, slug, category, file, file_size, created_at, last_updated, r2_key, sha256, fetched_at, removed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL)
+        `INSERT INTO documents (object_id, title, slug, category, file, url, file_size, created_at, last_updated, r2_key, sha256, fetched_at, removed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?12, ?6, ?7, ?8, ?9, ?10, ?11, NULL)
          ON CONFLICT (object_id) DO UPDATE SET
-           title = excluded.title, slug = excluded.slug, category = excluded.category, file = excluded.file,
+           title = excluded.title, slug = excluded.slug, category = excluded.category, file = excluded.file, url = excluded.url,
            file_size = excluded.file_size, created_at = excluded.created_at, last_updated = excluded.last_updated,
            r2_key = excluded.r2_key, sha256 = excluded.sha256, fetched_at = excluded.fetched_at, removed_at = NULL`,
       )
       .bind(
         entry.objectId, entry.title, entry.slug, entry.category, entry.file, entry.fileSize,
-        entry.createdAt, entry.lastUpdated, stored.r2Key, stored.sha256, now,
+        entry.createdAt, entry.lastUpdated, stored.r2Key, stored.sha256, now, entry.url,
       ),
     db
       .prepare(
