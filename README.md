@@ -33,7 +33,7 @@ The rules PDFs belong to Games Workshop. This repo never contains them or text e
 ```sh
 npm install
 npx wrangler login
-npx wrangler d1 create wh40k-rules        # paste the id into workers/ingest/wrangler.jsonc
+# The D1 database (wh40k-rules) already exists; its id is in the wrangler configs.
 npx wrangler r2 bucket create wh40k-rules-pdfs
 npm run db:migrate
 npx wrangler secret put ADMIN_TOKEN --config workers/ingest/wrangler.jsonc

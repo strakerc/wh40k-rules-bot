@@ -2,6 +2,8 @@
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "wh40k-rules-bot",
   "main": "src/index.ts",
+  // The project's Cloudflare account (not secret; pins wrangler to the right account).
+  "account_id": "7a560783eb547bf830dbcb92eb07a7aa",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
@@ -9,8 +11,7 @@
     {
       "binding": "DB",
       "database_name": "wh40k-rules",
-      // Same database as the ingest Worker. Fill in after `wrangler d1 create wh40k-rules`.
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_id": "18deaa64-5da3-44a5-b6f8-46c493f835fc",
       "migrations_dir": "../../migrations"
     }
   ],
