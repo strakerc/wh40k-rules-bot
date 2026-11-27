@@ -17,6 +17,7 @@ export interface PageText {
 export interface TextItem {
   str: string;
   transform: number[]; // [a, b, c, d, x, y]
+  width?: number;
   height?: number;
   hasEOL?: boolean;
 }
@@ -35,6 +36,7 @@ export function itemsToLines(items: TextItem[]): Line[] {
   let text = "";
   let size = 0;
   let y: number | null = null;
+  let endX: number | null = null; // where the previous item ended, when known
 
   const flush = () => {
     const clean = text.replace(/\s+/g, " ").trim();
@@ -42,6 +44,7 @@ export function itemsToLines(items: TextItem[]): Line[] {
     text = "";
     size = 0;
     y = null;
+    endX = null;
   };
 
   for (const item of items) {
@@ -49,8 +52,14 @@ export function itemsToLines(items: TextItem[]): Line[] {
     const s = fontSize(item);
     if (y !== null && item.str.trim() && Math.abs(itemY - y) > Math.max(s, size, 1) * 0.5) flush();
     if (item.str) {
-      if (text && !/\s$/.test(text) && !/^\s/.test(item.str)) text += " ";
+      const x = item.transform[4] ?? 0;
+      // pdf.js splits runs mid-word and before punctuation (font changes, kerning).
+      // Only add a space where there is a visible gap; with no width to go on, assume one.
+      const gap = endX === null ? Infinity : x - endX;
+      const em = Math.max(s, 1);
+      if (text && !/\s$/.test(text) && !/^\s/.test(item.str) && (gap > em * 0.15 || gap < -em)) text += " ";
       text += item.str;
+      endX = typeof item.width === "number" && item.width > 0 ? x + item.width : null;
       if (item.str.trim()) {
         size = Math.max(size, s);
         y ??= itemY;

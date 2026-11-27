@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bodySize, chunkId, chunkPages, embeddingText, isHeading } from "../src/chunk";
+import { bodySize, chunkId, chunkPages, docKey, embeddingText, isHeading, shortHash } from "../src/chunk";
 import type { PageText } from "../src/extract";
 
 const body = (text: string) => ({ text, size: 9 });
@@ -27,12 +27,21 @@ describe("isHeading", () => {
   });
 });
 
+const UUID = "de690183-9bf2-4456-9d53-3ebfef1c719d";
+const FILE = "eng_30-09_wh40k_faction_pack_death_guard-bp5c8lcjq6-i4ew7urwyk.pdf";
+
 describe("chunkId", () => {
-  it("fits real feed ids inside Vectorize's 64-byte limit", () => {
-    expect(chunkId(DOC, 120, 15)).toBe(`${DOC}:120:15`);
+  it("uses the feed uuid and a version token, inside Vectorize's 64-byte limit", () => {
+    const id = chunkId(DOC, FILE, 120, 15);
+    expect(id).toBe(`${UUID}:${shortHash(FILE)}:120:15`);
+    expect(new TextEncoder().encode(chunkId(DOC, FILE, 9999, 999)).length).toBeLessThanOrEqual(64);
   });
-  it("refuses ids that are too long", () => {
-    expect(() => chunkId("x".repeat(70), 1, 0)).toThrow(/too long/);
+  it("differs between versions of the same document", () => {
+    expect(chunkId(DOC, "v1.pdf", 1, 0)).not.toBe(chunkId(DOC, "v2.pdf", 1, 0));
+  });
+  it("shortens ids that are not in the feed's usual form", () => {
+    expect(docKey("x".repeat(70))).toHaveLength(16);
+    expect(docKey("o1")).toBe("o1");
   });
 });
 
@@ -57,7 +66,8 @@ describe("chunkPages", () => {
       [4, "Lone Operative"],
       [5, "Lone Operative"],
     ]);
-    expect(chunks.map((c) => c.id)).toEqual([`${DOC}:4:0`, `${DOC}:4:1`, `${DOC}:5:0`]);
+    const v = shortHash("v2.pdf");
+    expect(chunks.map((c) => c.id)).toEqual([`${UUID}:${v}:4:0`, `${UUID}:${v}:4:1`, `${UUID}:${v}:5:0`]);
     expect(chunks.every((c) => c.docVersion === "v2.pdf" && c.docId === DOC)).toBe(true);
     expect(lastHeading).toBe("Lone Operative");
   });
@@ -70,6 +80,11 @@ describe("chunkPages", () => {
   it("drops tiny fragments such as page numbers", () => {
     const { chunks } = chunkPages(DOC, "v", [{ page: 1, lines: [body("7")] }], 9, null);
     expect(chunks).toEqual([]);
+  });
+
+  it("keeps a one-line rule under its heading", () => {
+    const { chunks } = chunkPages(DOC, "v", [{ page: 1, lines: [big("Fire Overwatch"), body("Shoot at an enemy unit.")] }], 9, null);
+    expect(chunks.map((c) => [c.heading, c.text])).toEqual([["Fire Overwatch", "Shoot at an enemy unit."]]);
   });
 
   it("splits long sections at line breaks under the size limit", () => {

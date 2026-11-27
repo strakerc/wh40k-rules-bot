@@ -13,6 +13,12 @@ describe("itemsToLines", () => {
     ]);
   });
 
+  it("does not put spaces inside words or before punctuation when pdf.js splits a run", () => {
+    const at = (str: string, x: number, width: number): TextItem => ({ str, transform: [9, 0, 0, 9, x, 700], width });
+    const lines = itemsToLines([at("INFANTRY", 40, 50), at(",", 90, 2), at("Hit", 100, 15), at("s", 115, 5), at("roll", 125, 18)]);
+    expect(lines[0]!.text).toBe("INFANTRY, Hits roll");
+  });
+
   it("splits on explicit end of line and drops blank lines", () => {
     const lines = itemsToLines([item("one", 700, 9, true), item("   ", 700), item("two", 700, 9, true)]);
     expect(lines.map((l) => l.text)).toEqual(["one", "two"]);

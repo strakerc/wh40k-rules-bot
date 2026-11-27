@@ -39,8 +39,11 @@ export interface IndexDeps {
   embed(texts: string[]): Promise<number[][]>;
   upsertVectors(vectors: { id: string; values: number[]; metadata: { doc_id: string; page: number } }[]): Promise<void>;
   saveChunks(chunks: Chunk[]): Promise<void>;
-  /** Deletes chunks of other versions of this document; returns their ids. */
-  deleteOtherVersions(objectId: string, keepFile: string): Promise<string[]>;
+  /** Ids of this document's chunks from versions other than `keepFile`. */
+  otherVersionIds(objectId: string, keepFile: string): Promise<string[]>;
+  /** Ids of this document's chunks for exactly `file`. */
+  versionIds(objectId: string, file: string): Promise<string[]>;
+  deleteChunks(ids: string[]): Promise<void>;
   deleteVectors(ids: string[]): Promise<void>;
   saveProgress(objectId: string, update: Partial<JobState> & { numPages?: number; error?: string | null }): Promise<void>;
   enqueue(msg: IndexMessage): Promise<void>;
@@ -63,14 +66,28 @@ function samplePageNumbers(numPages: number, count: number): number[] {
   return [...new Set(Array.from({ length: count }, (_, i) => Math.min(numPages, Math.floor(i * step) + 1)))];
 }
 
+/** Removes chunks and their vectors: vectors first, so a failure can be retried from D1. */
+async function removeChunks(deps: IndexDeps, ids: string[]): Promise<void> {
+  for (let i = 0; i < ids.length; i += 500) {
+    const batch = ids.slice(i, i + 500);
+    await deps.deleteVectors(batch);
+    await deps.deleteChunks(batch);
+  }
+}
+
+function isCurrent(doc: IndexDoc | null, file: string): doc is IndexDoc {
+  return !!doc && doc.file === file && !doc.removedAt;
+}
+
 /**
  * Indexes one range of pages of one document version. A job for a version
- * that is no longer current is dropped. The last range removes the chunks and
- * vectors of older versions, which is when the new rules fully replace the old.
+ * that is no longer current (or a removed document) is dropped, and if the
+ * document changed while the job ran, whatever it wrote is removed again.
+ * The last range removes older versions, which is when new rules replace old.
  */
 export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: IndexOptions = DEFAULT_INDEX_OPTIONS): Promise<IndexOutcome> {
   const doc = await deps.getDocument(msg.objectId);
-  if (!doc || doc.file !== msg.file) return "stale";
+  if (!isCurrent(doc, msg.file)) return "stale";
   if (SKIP_CATEGORIES.has(doc.category)) {
     await deps.saveProgress(doc.objectId, { file: doc.file, status: "skipped", error: null });
     return "skipped";
@@ -80,49 +97,57 @@ export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: Index
   if (job && job.file === msg.file && (job.status === "done" || job.nextPage > msg.fromPage)) return "stale";
 
   const pdf = await deps.openPdf(doc.r2Key);
+  let body: number;
+  let chunks: Chunk[];
+  let lastHeading: string | null;
+  let numPages: number;
+  let to: number;
   try {
+    numPages = pdf.numPages;
     const firstRange = msg.fromPage === 1;
-    let body = firstRange ? null : job?.bodySize ?? null;
-    if (body === null) {
+    let known = firstRange ? null : job?.bodySize ?? null;
+    if (known === null) {
       const sample: PageText[] = [];
-      for (const n of samplePageNumbers(pdf.numPages, opts.samplePages)) sample.push(await pdf.page(n));
-      body = bodySize(sample);
+      for (const n of samplePageNumbers(numPages, opts.samplePages)) sample.push(await pdf.page(n));
+      known = bodySize(sample);
     }
-
-    const from = msg.fromPage;
-    const to = Math.min(pdf.numPages, from + opts.pagesPerJob - 1);
+    body = known;
+    to = Math.min(numPages, msg.fromPage + opts.pagesPerJob - 1);
     const pages: PageText[] = [];
-    for (let n = from; n <= to; n++) pages.push(await pdf.page(n));
-
-    const carry = firstRange ? null : job?.lastHeading ?? null;
-    const { chunks, lastHeading } = chunkPages(doc.objectId, doc.file, pages, body, carry);
-
-    for (let i = 0; i < chunks.length; i += opts.embedBatch) {
-      const batch = chunks.slice(i, i + opts.embedBatch);
-      const vectors = await deps.embed(batch.map((c) => embeddingText(doc.title, c)));
-      if (vectors.length !== batch.length) throw new Error(`Embedding returned ${vectors.length} vectors for ${batch.length} chunks`);
-      await deps.upsertVectors(batch.map((c, j) => ({ id: c.id, values: vectors[j]!, metadata: { doc_id: c.docId, page: c.page } })));
-    }
-    await deps.saveChunks(chunks);
-
-    const total = (firstRange ? 0 : job?.chunks ?? 0) + chunks.length;
-    if (to < pdf.numPages) {
-      await deps.saveProgress(doc.objectId, {
-        file: doc.file, status: "pending", nextPage: to + 1, numPages: pdf.numPages, bodySize: body, lastHeading, chunks: total, error: null,
-      });
-      await deps.enqueue({ objectId: doc.objectId, file: doc.file, fromPage: to + 1 });
-      return "continued";
-    }
-
-    const old = await deps.deleteOtherVersions(doc.objectId, doc.file);
-    for (let i = 0; i < old.length; i += 500) await deps.deleteVectors(old.slice(i, i + 500));
-    await deps.saveProgress(doc.objectId, {
-      file: doc.file, status: "done", nextPage: pdf.numPages + 1, numPages: pdf.numPages, bodySize: body, lastHeading, chunks: total, error: null,
-    });
-    return "done";
+    for (let n = msg.fromPage; n <= to; n++) pages.push(await pdf.page(n));
+    ({ chunks, lastHeading } = chunkPages(doc.objectId, doc.file, pages, body, firstRange ? null : job?.lastHeading ?? null));
   } finally {
     await pdf.close();
   }
+
+  for (let i = 0; i < chunks.length; i += opts.embedBatch) {
+    const batch = chunks.slice(i, i + opts.embedBatch);
+    const vectors = await deps.embed(batch.map((c) => embeddingText(doc.title, c)));
+    if (vectors.length !== batch.length) throw new Error(`Embedding returned ${vectors.length} vectors for ${batch.length} chunks`);
+    await deps.upsertVectors(batch.map((c, j) => ({ id: c.id, values: vectors[j]!, metadata: { doc_id: c.docId, page: c.page } })));
+  }
+  await deps.saveChunks(chunks);
+
+  // The document may have been updated or removed while we parsed: undo our writes.
+  if (!isCurrent(await deps.getDocument(msg.objectId), msg.file)) {
+    await removeChunks(deps, await deps.versionIds(msg.objectId, msg.file));
+    return "stale";
+  }
+
+  const total = (msg.fromPage === 1 ? 0 : job?.chunks ?? 0) + chunks.length;
+  if (to < numPages) {
+    await deps.saveProgress(doc.objectId, {
+      file: doc.file, status: "pending", nextPage: to + 1, numPages, bodySize: body, lastHeading, chunks: total, error: null,
+    });
+    await deps.enqueue({ objectId: doc.objectId, file: doc.file, fromPage: to + 1 });
+    return "continued";
+  }
+
+  await removeChunks(deps, await deps.otherVersionIds(doc.objectId, doc.file));
+  await deps.saveProgress(doc.objectId, {
+    file: doc.file, status: "done", nextPage: numPages + 1, numPages, bodySize: body, lastHeading, chunks: total, error: null,
+  });
+  return "done";
 }
 
 export interface PlanRow {
@@ -135,24 +160,36 @@ export interface PlanRow {
   updatedAt: string | null;
 }
 
+/** Attempts per document version, counting failures and runs that died mid-job. */
 export const MAX_ATTEMPTS = 3;
-/** A job that has not moved for this long is assumed lost and started again. */
+/** A job that has not moved for this long is assumed lost (killed by a CPU or memory limit). */
 export const STUCK_AFTER_MS = 2 * 3600_000;
+
+export type PlanAction =
+  | { kind: "queue"; msg: IndexMessage; resetAttempts: boolean; countAttempt: boolean }
+  | { kind: "give-up"; objectId: string; file: string; error: string };
 
 /**
  * Decides which live documents need (re)indexing: never indexed, a new
- * version, a failure with attempts left, or a job that stalled.
+ * version, a failure with attempts left, or a job that stalled. A stalled job
+ * counts as an attempt, so a PDF that keeps killing the Worker stops after
+ * MAX_ATTEMPTS and shows up as failed.
  */
-export function planIndexing(rows: PlanRow[], now: number, limit: number): { msg: IndexMessage; resetAttempts: boolean }[] {
-  const out: { msg: IndexMessage; resetAttempts: boolean }[] = [];
+export function planIndexing(rows: PlanRow[], now: number, limit: number): PlanAction[] {
+  const out: PlanAction[] = [];
   for (const r of rows) {
     if (out.length >= limit) break;
     if (!r.status || r.jobFile !== r.file) {
-      out.push({ msg: { objectId: r.objectId, file: r.file, fromPage: 1 }, resetAttempts: true });
+      out.push({ kind: "queue", msg: { objectId: r.objectId, file: r.file, fromPage: 1 }, resetAttempts: true, countAttempt: false });
     } else if (r.status === "failed" && r.attempts < MAX_ATTEMPTS) {
-      out.push({ msg: { objectId: r.objectId, file: r.file, fromPage: r.nextPage }, resetAttempts: false });
+      out.push({ kind: "queue", msg: { objectId: r.objectId, file: r.file, fromPage: r.nextPage }, resetAttempts: false, countAttempt: false });
     } else if (r.status === "pending" && r.updatedAt && now - Date.parse(r.updatedAt) > STUCK_AFTER_MS) {
-      out.push({ msg: { objectId: r.objectId, file: r.file, fromPage: r.nextPage }, resetAttempts: false });
+      if (r.attempts + 1 >= MAX_ATTEMPTS) {
+        out.push({ kind: "give-up", objectId: r.objectId, file: r.file,
+          error: `Stopped at page ${r.nextPage} after ${MAX_ATTEMPTS} attempts (the job keeps dying, probably a CPU or memory limit)` });
+      } else {
+        out.push({ kind: "queue", msg: { objectId: r.objectId, file: r.file, fromPage: r.nextPage }, resetAttempts: false, countAttempt: true });
+      }
     }
   }
   return out;

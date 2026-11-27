@@ -3,7 +3,7 @@
 import type { Line, PageText } from "./extract";
 
 export interface Chunk {
-  id: string; // "<doc_id>:<page>:<n>", also the Vectorize id
+  id: string; // "<doc key>:<version token>:<page>:<n>", also the Vectorize id
   docId: string;
   page: number;
   heading: string | null;
@@ -56,8 +56,29 @@ function utf8Length(s: string): number {
   return new TextEncoder().encode(s).length;
 }
 
-export function chunkId(docId: string, page: number, n: number): string {
-  const id = `${docId}:${page}:${n}`;
+/** 32-bit FNV-1a, as 8 hex characters. Not for security; just a short, stable token. */
+export function shortHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(s)) {
+    h ^= b;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+/** Feed ids look like "entry::<uuid>::english"; the uuid alone identifies the document. */
+export function docKey(docId: string): string {
+  const m = /^entry::([0-9a-f-]{36})::[a-z]+$/i.exec(docId);
+  if (m) return m[1]!;
+  return docId.length <= 36 ? docId : shortHash(docId) + shortHash(docId + "#");
+}
+
+/**
+ * Chunk ids carry a token of the PDF filename, so two versions of a document
+ * never share an id: a late job for an old version can't overwrite the new one.
+ */
+export function chunkId(docId: string, docVersion: string, page: number, n: number): string {
+  const id = `${docKey(docId)}:${shortHash(docVersion)}:${page}:${n}`;
   if (utf8Length(id) > MAX_ID_BYTES) throw new Error(`Chunk id too long for Vectorize: ${id}`);
   return id;
 }
@@ -92,8 +113,11 @@ export function chunkPages(
 
     const emit = () => {
       const text = buf.join("\n").trim();
-      if (text.length >= opts.minChars) {
-        chunks.push({ id: chunkId(docId, page, n), docId, page, heading, text, docVersion });
+      // Keep a short body when it sits under a heading (a one-line stratagem), but drop
+      // stray fragments such as page numbers and footers.
+      const hasWords = letters(text).length >= 3;
+      if (hasWords && (text.length >= opts.minChars || heading !== null)) {
+        chunks.push({ id: chunkId(docId, docVersion, page, n), docId, page, heading, text, docVersion });
         n++;
       }
       buf = [];

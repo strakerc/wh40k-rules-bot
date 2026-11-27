@@ -186,7 +186,7 @@ async function indexStatus(env: Env) {
   ).all<{ status: string; documents: number; chunks: number }>();
   const failed = await env.DB.prepare(
     `SELECT d.title, j.attempts, j.error FROM index_jobs j JOIN documents d ON d.object_id = j.object_id
-     WHERE j.status = 'failed' ORDER BY d.title`,
+     WHERE j.status = 'failed' AND j.file = d.file AND d.removed_at IS NULL ORDER BY d.title`,
   ).all<{ title: string; attempts: number; error: string }>();
   return { byStatus: results, failed: failed.results };
 }
@@ -221,7 +221,11 @@ export default {
     }
     if ((pathname === "/sync" || pathname === "/reindex") && req.method !== "POST") return new Response("Use POST", { status: 405 });
     try {
-      if (pathname === "/reindex") return Response.json({ queued: await scheduleIndexing(env) });
+      if (pathname === "/reindex") {
+        // ?force=all rebuilds everything; ?force=<object id> rebuilds one document.
+        const force = new URL(req.url).searchParams.get("force") ?? undefined;
+        return Response.json({ queued: await scheduleIndexing(env, { force }) });
+      }
       if (pathname === "/index-status") return Response.json(await indexStatus(env));
       return Response.json(pathname === "/check" ? await check(env) : await sync(env));
     } catch (err) {

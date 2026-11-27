@@ -35,7 +35,7 @@ After each check, every live document whose current PDF has not been indexed (ne
 5. Handles 25 pages per message and queues the next range, so a 40 MB faction pack never hits Worker limits.
 6. When the last range of a new version is done, deletes the previous version's chunks and vectors. Until then the bot ignores chunks that don't match the document's current file.
 
-Terrain footprint PDFs are maps, so they are skipped. Progress is in the `index_jobs` table; `GET /index-status` summarises it, and a failure is retried on the next run up to 3 times.
+Terrain footprint PDFs are maps, so they are skipped. Progress is in the `index_jobs` table; `GET /index-status` summarises it, and a document gets up to 3 attempts per version in total, counting jobs that died (for example on a CPU limit). `POST /reindex?force=all` rebuilds everything, or `?force=<object id>` one document.
 
 ## Copyright
 
