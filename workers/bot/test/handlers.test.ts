@@ -1,0 +1,198 @@
+import { describe, expect, it } from "vitest";
+import { Ids } from "../src/commands";
+import { MANAGE_MESSAGES, ResponseType } from "../src/discord";
+import { handle } from "../src/handlers";
+import { APP_ID, body, chunk, fakeDeps, interaction } from "./fakes";
+
+function ask(question: string, extra: { name: string; type: number; value: string | boolean }[] = []) {
+  return interaction({ data: { name: "rules", options: [{ name: "question", type: 3, value: question }, ...extra] } });
+}
+
+describe("PING", () => {
+  it("answers PONG", async () => {
+    const { deps } = fakeDeps();
+    expect(await body(await handle(interaction({ type: 1 }), deps))).toEqual({ type: ResponseType.PONG });
+  });
+});
+
+describe("/rules", () => {
+  it("defers, then edits in an answer with references and buttons", async () => {
+    const f = fakeDeps();
+    f.store.chunks.set("doc1:12:0", chunk("doc1:12:0"));
+    f.search.ruleHits = [{ id: "doc1:12:0", score: 0.9 }];
+
+    const res = await body(await handle(ask("Can I shoot a Lone Operative?"), f.deps));
+    expect(res.type).toBe(ResponseType.DEFERRED_CHANNEL_MESSAGE);
+    expect(res.data.flags).toBeUndefined();
+    await f.settle();
+
+    expect(f.asked[0]!.ctx.sources[0]!.key).toBe("S1");
+    const msg = f.edits[0] as any;
+    const refs = msg.embeds[0].fields[0];
+    expect(refs.name).toBe("References");
+    expect(refs.value).toContain("Core Rules: Lone Operative, p. 12");
+    expect(refs.value).toContain("https://assets.warhammer-community.com/core_v1.pdf#page=12");
+    expect(msg.components[0].components.map((c: any) => c.custom_id)).toEqual(["up:int1", "down:int1", "fix:int1"]);
+
+    const saved = f.store.answers.get("int1")!;
+    expect(saved.message_id).toBe("msg-1");
+    expect(JSON.parse(saved.sources)).toEqual([{ chunk_id: "doc1:12:0", doc_id: "doc1", doc_version: "core_v1.pdf", page: 12 }]);
+  });
+
+  it("is ephemeral when private is set", async () => {
+    const f = fakeDeps();
+    const res = await body(await handle(ask("q?", [{ name: "private", type: 5, value: true }]), f.deps));
+    expect(res.data.flags).toBe(64);
+  });
+
+  it("says the index is empty instead of asking Claude with nothing", async () => {
+    const f = fakeDeps();
+    await handle(ask("anything"), f.deps);
+    await f.settle();
+    expect(f.asked).toHaveLength(0);
+    expect(f.edits[0]!.content).toContain("couldn't find any rules text");
+  });
+
+  it("posts an apology rather than leaving Discord stuck on 'thinking' when Claude fails", async () => {
+    const f = fakeDeps({ ask: async () => { throw new Error("boom"); } });
+    f.store.chunks.set("doc1:1:0", chunk("doc1:1:0"));
+    f.search.ruleHits = [{ id: "doc1:1:0", score: 0.9 }];
+    await handle(ask("q"), f.deps);
+    await f.settle();
+    expect(f.edits[0]!.content).toContain("something went wrong");
+    expect(f.edits[0]!.content).not.toContain("boom");
+  });
+
+  it("only lists sources the answer cited", async () => {
+    const f = fakeDeps();
+    f.store.chunks.set("doc1:1:0", chunk("doc1:1:0"));
+    f.store.chunks.set("doc1:2:0", chunk("doc1:2:0", { heading: "Other" }));
+    f.search.ruleHits = [{ id: "doc1:1:0", score: 0.9 }, { id: "doc1:2:0", score: 0.8 }];
+    f.setAnswer({ sourceKeys: ["S2"] });
+    await handle(ask("q"), f.deps);
+    await f.settle();
+    const refs = (f.edits[0] as any).embeds[0].fields[0].value as string;
+    expect(refs).toContain("[S2]");
+    expect(refs).not.toContain("[S1]");
+  });
+});
+
+describe("corrections", () => {
+  async function answered() {
+    const f = fakeDeps();
+    f.store.chunks.set("doc1:12:0", chunk("doc1:12:0"));
+    f.search.ruleHits = [{ id: "doc1:12:0", score: 0.9 }];
+    await handle(ask("Can I shoot a Lone Operative?"), f.deps);
+    await f.settle();
+    return f;
+  }
+
+  it("the Correct this button opens a modal", async () => {
+    const f = await answered();
+    const res = await body(await handle(interaction({ type: 3, data: { custom_id: Ids.correct("int1") } }), f.deps));
+    expect(res.type).toBe(ResponseType.MODAL);
+    expect(res.data.custom_id).toBe("fixm:int1");
+  });
+
+  it("submitting the modal stores and indexes the correction, tied to the cited document versions", async () => {
+    const f = await answered();
+    const submit = interaction({
+      id: "int2", type: 5,
+      data: {
+        custom_id: Ids.correctModal("int1"),
+        components: [
+          { type: 1, components: [{ type: 4, custom_id: "correction", value: "Only within 12 inches." }] },
+          { type: 1, components: [{ type: 4, custom_id: "reference", value: "Core Rules p. 12" }] },
+        ],
+      },
+    });
+    const res = await body(await handle(submit, f.deps));
+    await f.settle();
+    expect(res.type).toBe(ResponseType.CHANNEL_MESSAGE);
+    expect(res.data.allowed_mentions).toEqual({ parse: [] });
+    const c = f.store.corrections.get(1)!;
+    expect(c).toMatchObject({ answer_id: "int1", correction: "Only within 12 inches.", reference: "Core Rules p. 12", author_name: "Alice" });
+    expect(JSON.parse(c.doc_versions)).toEqual({ doc1: "core_v1.pdf" });
+    expect(f.search.upserted).toEqual([1]);
+  });
+
+  it("later answers see the correction as a note, marked outdated once the document changes", async () => {
+    const f = await answered();
+    await f.store.addCorrection({
+      answerId: "int1", question: "q", correction: "fix", reference: null, authorId: "u1", authorName: "Alice",
+      docVersions: { doc1: "core_v1.pdf" }, createdAt: "x",
+    });
+    f.search.noteHits = [{ id: "c:1", score: 0.9 }];
+    f.store.files = { doc1: "core_v2.pdf" };
+    await handle(ask("Lone Operative again", []), { ...f.deps });
+    await f.settle();
+    const note = f.asked.at(-1)!.ctx.notes[0]!;
+    expect(note).toMatchObject({ key: "N1", id: 1, verified: false, outdated: true });
+  });
+
+  it("ignores weak note matches", async () => {
+    const f = await answered();
+    await f.store.addCorrection({
+      answerId: "int1", question: "q", correction: "fix", reference: null, authorId: "u1", authorName: "Alice",
+      docVersions: {}, createdAt: "x",
+    });
+    f.search.noteHits = [{ id: "c:1", score: 0.3 }];
+    await handle(ask("unrelated"), f.deps);
+    await f.settle();
+    expect(f.asked.at(-1)!.ctx.notes).toEqual([]);
+  });
+
+  it("the message menu command only works on this bot's answers", async () => {
+    const f = await answered();
+    const onOther = interaction({
+      data: { name: "Correct this answer", type: 3, target_id: "m9",
+        resolved: { messages: { m9: { id: "m9", author: { id: "someone-else", username: "x" } } } } },
+    });
+    expect((await body(await handle(onOther, f.deps))).data.content).toContain("only correct this bot's answers");
+
+    const onOurs = interaction({
+      data: { name: "Correct this answer", type: 3, target_id: "msg-1",
+        resolved: { messages: { "msg-1": { id: "msg-1", author: { id: APP_ID, username: "bot" } } } } },
+    });
+    expect((await body(await handle(onOurs, f.deps))).type).toBe(ResponseType.MODAL);
+  });
+
+  it("only moderators can verify, and rejected notes stop being used", async () => {
+    const f = await answered();
+    const id = await f.store.addCorrection({
+      answerId: "int1", question: "q", correction: "fix", reference: null, authorId: "u1", authorName: "Alice",
+      docVersions: {}, createdAt: "x",
+    });
+    const press = (perms: string, kind: "verify" | "reject") => interaction({
+      type: 3, data: { custom_id: Ids[kind](id) },
+      member: { user: { id: "mod", username: "mod" }, roles: [], permissions: perms },
+    });
+
+    const denied = await body(await handle(press("0", "verify"), f.deps));
+    expect(denied.data.content).toContain("Only moderators");
+    expect(f.store.corrections.get(id)!.status).toBe("active");
+
+    const res = await body(await handle(press(MANAGE_MESSAGES.toString(), "reject"), f.deps));
+    expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
+    expect(f.store.corrections.get(id)!.status).toBe("rejected");
+    expect(await f.store.getCorrections([id])).toEqual([]);
+  });
+
+  it("a judge role can verify without Manage Messages", async () => {
+    const f = fakeDeps({ judgeRoleId: "judges" });
+    const id = await f.store.addCorrection({
+      answerId: null, question: "q", correction: "fix", reference: null, authorId: "u1", authorName: "A",
+      docVersions: {}, createdAt: "x",
+    });
+    await handle(interaction({ type: 3, data: { custom_id: Ids.verify(id) },
+      member: { user: { id: "j", username: "j" }, roles: ["judges"], permissions: "0" } }), f.deps);
+    expect(f.store.corrections.get(id)!.status).toBe("verified");
+  });
+
+  it("records votes, one per member", async () => {
+    const f = await answered();
+    await handle(interaction({ type: 3, data: { custom_id: Ids.voteUp("int1") } }), f.deps);
+    await handle(interaction({ type: 3, data: { custom_id: Ids.voteDown("int1") } }), f.deps);
+    expect([...f.store.votes.entries()]).toEqual([["int1/u1", -1]]);
+  });
+});

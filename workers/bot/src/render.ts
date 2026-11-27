@@ -1,0 +1,112 @@
+// Turns an answer into a Discord message: embed with the ruling, a references list, and feedback buttons.
+
+import { Ids } from "./commands";
+import { truncate, type DiscordMessageBody } from "./discord";
+import type { Answer } from "./answer";
+import type { Context, Note, Source } from "./retrieve";
+
+const COLOR = { high: 0x2e8b57, medium: 0xd4a017, low: 0xb22222 } as const;
+const CONFIDENCE_LABEL = { high: "High confidence", medium: "Medium confidence", low: "Low confidence: check the rules yourself" };
+
+export function referenceLine(s: Source): string {
+  const name = s.heading ? `${s.docTitle}: ${s.heading}` : s.docTitle;
+  return `**[${s.key}]** [${truncate(name, 120)}, p. ${s.page}](${s.url})`;
+}
+
+export function noteLine(n: Note): string {
+  const tag = n.verified ? "verified correction" : "member correction";
+  const old = n.outdated ? ", rules updated since" : "";
+  return `**[${n.key}]** ${tag} by ${truncate(n.authorName, 40)}${old}`;
+}
+
+/** Discord limit: 1024 chars per field value. Splits lines across fields if needed. */
+function fields(name: string, lines: string[]): { name: string; value: string }[] {
+  const out: { name: string; value: string }[] = [];
+  let current = "";
+  for (const line of lines) {
+    if (current && current.length + 1 + line.length > 1024) {
+      out.push({ name: out.length ? `${name} (cont.)` : name, value: current });
+      current = "";
+    }
+    current = current ? `${current}\n${line}` : truncate(line, 1024);
+  }
+  if (current) out.push({ name: out.length ? `${name} (cont.)` : name, value: current });
+  return out;
+}
+
+export function buttons(answerId: string) {
+  return [
+    {
+      type: 1,
+      components: [
+        { type: 2, style: 2, emoji: { name: "👍" }, custom_id: Ids.voteUp(answerId) },
+        { type: 2, style: 2, emoji: { name: "👎" }, custom_id: Ids.voteDown(answerId) },
+        { type: 2, style: 1, label: "Correct this", emoji: { name: "✏️" }, custom_id: Ids.correct(answerId) },
+      ],
+    },
+  ];
+}
+
+export function renderAnswer(answerId: string, question: string, answer: Answer, ctx: Context): DiscordMessageBody {
+  const cited = ctx.sources.filter((s) => answer.sourceKeys.includes(s.key));
+  const notes = ctx.notes.filter((n) => answer.noteKeys.includes(n.key));
+  const embedFields = [
+    ...fields("References", cited.map(referenceLine)),
+    ...fields("Community corrections used", notes.map(noteLine)),
+  ].slice(0, 6);
+  return {
+    embeds: [
+      {
+        title: truncate(question, 256),
+        description: truncate(answer.answer, 3500),
+        color: COLOR[answer.confidence],
+        fields: embedFields,
+        footer: { text: `${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn.` },
+      },
+    ],
+    components: buttons(answerId),
+  };
+}
+
+export function renderNothingIndexed(): DiscordMessageBody {
+  return {
+    content:
+      "I couldn't find any rules text for that yet. The rules index may still be building; try again later, or check the official downloads: https://www.warhammer-community.com/en-gb/downloads/warhammer-40000/",
+  };
+}
+
+export function renderError(message: string): DiscordMessageBody {
+  return { content: `Sorry, something went wrong answering that: ${truncate(message, 300)}` };
+}
+
+export function renderCorrectionPosted(
+  correctionId: number,
+  authorName: string,
+  question: string,
+  correction: string,
+  reference: string | null,
+): DiscordMessageBody {
+  return {
+    embeds: [
+      {
+        title: "📝 Rules correction",
+        description: truncate(correction, 3000),
+        color: 0x5865f2,
+        fields: [
+          { name: "About", value: truncate(question, 1024) },
+          ...(reference ? [{ name: "Reference", value: truncate(reference, 1024) }] : []),
+        ],
+        footer: { text: `From ${authorName} · Used in future answers. Moderators can verify or reject it.` },
+      },
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 3, label: "Verify", custom_id: Ids.verify(correctionId) },
+          { type: 2, style: 4, label: "Reject", custom_id: Ids.reject(correctionId) },
+        ],
+      },
+    ],
+  };
+}

@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { buildUserMessage, citedKeys } from "../src/answer";
+import { truncate, verifySignature } from "../src/discord";
+import { isOutdated, pageUrl } from "../src/retrieve";
+import { renderAnswer } from "../src/render";
+
+function toHex(buf: ArrayBuffer | Uint8Array): string {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+describe("verifySignature", () => {
+  it("accepts Discord-style Ed25519 signatures and rejects tampering", async () => {
+    const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const pub = toHex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+    const ts = "1700000000";
+    const bodyText = '{"type":1}';
+    const sig = toHex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(ts + bodyText)));
+
+    expect(await verifySignature(pub, sig, ts, bodyText)).toBe(true);
+    expect(await verifySignature(pub, sig, ts, '{"type":2}')).toBe(false);
+    expect(await verifySignature(pub, sig, "1700000001", bodyText)).toBe(false);
+    expect(await verifySignature(pub, null, ts, bodyText)).toBe(false);
+    expect(await verifySignature(pub, "zz", ts, bodyText)).toBe(false);
+  });
+});
+
+describe("helpers", () => {
+  it("pageUrl replaces any existing fragment", () => {
+    expect(pageUrl("https://x/a.pdf#page=3", 7)).toBe("https://x/a.pdf#page=7");
+  });
+
+  it("isOutdated only when a cited document has a newer file", () => {
+    const c = { doc_versions: JSON.stringify({ a: "a1.pdf", b: "b1.pdf" }) };
+    expect(isOutdated(c, { a: "a1.pdf", b: "b1.pdf" })).toBe(false);
+    expect(isOutdated(c, { a: "a1.pdf", b: "b2.pdf" })).toBe(true);
+    expect(isOutdated(c, {})).toBe(false); // removed docs don't count as updated
+  });
+
+  it("citedKeys keeps listed or inline-cited keys that exist, in source order", () => {
+    const known = [{ key: "S1" }, { key: "S2" }, { key: "S3" }];
+    expect(citedKeys("per [S3] and [S9]", ["S1", "S7"], known)).toEqual(["S1", "S3"]);
+  });
+
+  it("truncate respects the limit", () => {
+    expect(truncate("abcdef", 4)).toHaveLength(4);
+    expect(truncate("abc", 4)).toBe("abc");
+  });
+});
+
+describe("prompt", () => {
+  it("wraps sources and notes as tagged reference material", () => {
+    const msg = buildUserMessage("Q?", {
+      sources: [{ key: "S1", chunkId: "d:1:0", docId: "d", docTitle: "Core Rules", docVersion: "v", page: 1, heading: "Cover", text: "T", url: "u" }],
+      notes: [{ key: "N1", id: 1, question: "q", correction: "c", reference: null, verified: true, authorName: "A", outdated: true }],
+    });
+    expect(msg).toContain('<source id="S1">\nCore Rules | page 1 | Cover\nT\n</source>');
+    expect(msg).toContain('<note id="N1" status="verified, outdated">');
+    expect(msg.endsWith("<question>\nQ?\n</question>")).toBe(true);
+  });
+});
+
+describe("renderAnswer", () => {
+  it("stays inside Discord embed limits for long answers", () => {
+    const sources = Array.from({ length: 10 }, (_, i) => ({
+      key: `S${i + 1}`, chunkId: `c${i}`, docId: "d", docTitle: "A very long document title ".repeat(5), docVersion: "v",
+      page: i + 1, heading: "Heading ".repeat(10), text: "", url: "https://assets.warhammer-community.com/x.pdf#page=1",
+    }));
+    const msg = renderAnswer("id", "q".repeat(400), {
+      answer: "a".repeat(9000), sourceKeys: sources.map((s) => s.key), noteKeys: [], confidence: "low", model: "m",
+    }, { sources, notes: [] }) as any;
+    const e = msg.embeds[0];
+    expect(e.title.length).toBeLessThanOrEqual(256);
+    expect(e.description.length).toBeLessThanOrEqual(4096);
+    for (const f of e.fields) expect(f.value.length).toBeLessThanOrEqual(1024);
+    const total = e.title.length + e.description.length + e.footer.text.length
+      + e.fields.reduce((n: number, f: any) => n + f.name.length + f.value.length, 0);
+    expect(total).toBeLessThanOrEqual(6000);
+  });
+});
