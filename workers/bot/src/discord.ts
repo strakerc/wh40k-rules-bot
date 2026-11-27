@@ -103,13 +103,19 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
+const MAX_SIGNATURE_AGE_SECONDS = 5 * 60;
+
 export async function verifySignature(
   publicKeyHex: string,
   signatureHex: string | null,
   timestamp: string | null,
   body: string,
+  nowSeconds: number = Date.now() / 1000,
 ): Promise<boolean> {
   if (!signatureHex || !timestamp) return false;
+  // Refuse replays of old signed requests.
+  const age = Math.abs(nowSeconds - Number(timestamp));
+  if (!Number.isFinite(age) || age > MAX_SIGNATURE_AGE_SECONDS) return false;
   try {
     const key = await crypto.subtle.importKey("raw", hexToBytes(publicKeyHex), { name: "Ed25519" }, false, ["verify"]);
     return await crypto.subtle.verify(

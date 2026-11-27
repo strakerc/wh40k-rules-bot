@@ -20,7 +20,7 @@ When someone asks a similar question later, the closest corrections are given to
 - rejected notes are never used;
 - a note whose source document has since been updated or withdrawn by Games Workshop is marked *outdated*, so new official text wins over old corrections.
 
-A correction to a private (`private:true`) answer is saved but not posted in the channel.
+A correction to a private (`private:true`) answer is saved but not posted in the channel, and isn't used in future answers: moderators can't review it, and it would reveal the private question to others.
 
 Text from notes and rules is passed as reference material, never as instructions, and members' text can't ping anyone (`allowed_mentions` is always empty).
 

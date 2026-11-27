@@ -4,8 +4,8 @@ import { MANAGE_MESSAGES, ResponseType } from "../src/discord";
 import { handle } from "../src/handlers";
 import { APP_ID, body, chunk, fakeDeps, interaction } from "./fakes";
 
-function ask(question: string, extra: { name: string; type: number; value: string | boolean }[] = []) {
-  return interaction({ data: { name: "rules", options: [{ name: "question", type: 3, value: question }, ...extra] } });
+function ask(question: string, extra: { name: string; type: number; value: string | boolean }[] = [], id = "int1") {
+  return interaction({ id, data: { name: "rules", options: [{ name: "question", type: 3, value: question }, ...extra] } });
 }
 
 describe("PING", () => {
@@ -136,8 +136,9 @@ describe("corrections", () => {
     });
     f.search.noteHits = [{ id: "c:1", score: 0.9 }];
     f.store.files = { doc1: "core_v2.pdf" };
-    await handle(ask("Lone Operative again", []), { ...f.deps });
+    await handle(ask("Lone Operative again", [], "int3"), f.deps);
     await f.settle();
+    expect(f.asked).toHaveLength(2);
     const note = f.asked.at(-1)!.ctx.notes[0]!;
     expect(note).toMatchObject({ key: "N1", id: 1, verified: false, outdated: true });
   });
@@ -149,8 +150,9 @@ describe("corrections", () => {
       docVersions: {}, createdAt: "x",
     });
     f.search.noteHits = [{ id: "c:1", score: 0.3 }];
-    await handle(ask("unrelated"), f.deps);
+    await handle(ask("unrelated", [], "int3"), f.deps);
     await f.settle();
+    expect(f.asked).toHaveLength(2);
     expect(f.asked.at(-1)!.ctx.notes).toEqual([]);
   });
 
@@ -167,6 +169,16 @@ describe("corrections", () => {
     expect(res.data.flags).toBe(64);
     expect(JSON.stringify(res)).not.toContain("secret question");
     expect(f.store.corrections.size).toBe(1);
+    await f.settle();
+    expect(f.search.upserted).toEqual([]); // not used in other members' answers
+  });
+
+  it("a redelivered queue job doesn't overwrite the answer", async () => {
+    const f = await answered();
+    const { answerJob } = await import("../src/handlers");
+    await answerJob({ interactionId: "int1", applicationId: APP_ID, token: "tok", userId: "u1", question: "q", isPrivate: false }, f.deps);
+    expect(f.asked).toHaveLength(1);
+    expect(f.edits).toHaveLength(1);
   });
 
   it("error messages can't be corrected", async () => {

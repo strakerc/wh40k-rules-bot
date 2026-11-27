@@ -13,14 +13,16 @@ describe("verifySignature", () => {
     const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
     const pub = toHex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
     const ts = "1700000000";
+    const now = 1700000010;
     const bodyText = '{"type":1}';
     const sig = toHex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(ts + bodyText)));
 
-    expect(await verifySignature(pub, sig, ts, bodyText)).toBe(true);
-    expect(await verifySignature(pub, sig, ts, '{"type":2}')).toBe(false);
-    expect(await verifySignature(pub, sig, "1700000001", bodyText)).toBe(false);
-    expect(await verifySignature(pub, null, ts, bodyText)).toBe(false);
-    expect(await verifySignature(pub, "zz", ts, bodyText)).toBe(false);
+    expect(await verifySignature(pub, sig, ts, bodyText, now)).toBe(true);
+    expect(await verifySignature(pub, sig, ts, '{"type":2}', now)).toBe(false);
+    expect(await verifySignature(pub, sig, "1700000001", bodyText, now)).toBe(false);
+    expect(await verifySignature(pub, null, ts, bodyText, now)).toBe(false);
+    expect(await verifySignature(pub, "zz", ts, bodyText, now)).toBe(false);
+    expect(await verifySignature(pub, sig, ts, bodyText, now + 3600)).toBe(false); // replayed an hour later
   });
 });
 

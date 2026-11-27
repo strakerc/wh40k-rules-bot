@@ -87,6 +87,9 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
   let body: DiscordMessageBody;
   let answered = false;
   try {
+    // Queues deliver at least once. If this job already produced an answer, don't redo or overwrite it.
+    const existing = await deps.store.getAnswer(id);
+    if (existing?.answer) return;
     await deps.store.startAnswer({
       id, guildId: job.guildId, channelId: job.channelId, userId: job.userId, question, isPrivate: job.isPrivate,
       createdAt: deps.now(),
@@ -96,8 +99,10 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
       body = renderNothingIndexed();
     } else {
       const answer = await deps.ask(question, ctx);
-      const sources: SourceRef[] = ctx.sources
-        .filter((s) => answer.sourceKeys.includes(s.key))
+      // Record what was cited; if nothing was, record everything retrieved, so corrections to this
+      // answer still know which document versions they were made against.
+      const cited = ctx.sources.filter((s) => answer.sourceKeys.includes(s.key));
+      const sources: SourceRef[] = (cited.length ? cited : ctx.sources)
         .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page }));
       const noteIds = ctx.notes.filter((n) => answer.noteKeys.includes(n.key)).map((n) => n.id);
       await deps.store.finishAnswer({
@@ -112,15 +117,20 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
       ? { content: "I can't answer that one. Try rephrasing it as a rules question." }
       : renderError("please try again in a minute.");
   }
+  let messageId: string;
   try {
-    const msg = await deps.editOriginal(job.applicationId, job.token, body);
-    // Only real answers can be corrected, so only they are linked to their Discord message.
-    if (answered) await deps.store.setAnswerMessage(id, msg.id);
+    messageId = (await deps.editOriginal(job.applicationId, job.token, body)).id;
   } catch (err) {
     console.error(JSON.stringify({ event: "edit_failed", interaction: id, error: String(err) }));
     // Don't leave the member staring at "thinking…": fall back to a plain message.
     await deps.editOriginal(job.applicationId, job.token, renderError("please try again in a minute."))
       .catch((e) => console.error(JSON.stringify({ event: "edit_fallback_failed", interaction: id, error: String(e) })));
+    return;
+  }
+  // Only real answers can be corrected, so only they are linked to their Discord message.
+  if (answered) {
+    await deps.store.setAnswerMessage(id, messageId)
+      .catch((err) => console.error(JSON.stringify({ event: "save_message_id_failed", interaction: id, error: String(err) })));
   }
 }
 
@@ -155,10 +165,11 @@ function correctionModal(answerId: string, question: string) {
 async function correctMessageCommand(i: Interaction, deps: Deps): Promise<Response> {
   const targetId = i.data?.target_id;
   const target = targetId ? i.data?.resolved?.messages?.[targetId] : undefined;
-  if (!target || target.author.id !== i.application_id) return ephemeral("You can only correct this bot's answers.");
+  if (!target) return ephemeral("You can only correct this bot's answers.");
+  // Looking the message up in our own table is what proves it is one of our answers.
   const answer = (await deps.store.getAnswerByMessage(target.id))
     ?? (target.interaction_metadata ? await deps.store.getAnswer(target.interaction_metadata.id) : null);
-  if (!answer?.answer) return ephemeral("I don't have a record of that answer, so I can't attach a correction to it.");
+  if (!answer?.answer) return ephemeral("You can only correct this bot's answers.");
   return correctionModal(answer.id, answer.question);
 }
 
@@ -218,16 +229,19 @@ async function modalSubmit(i: Interaction, deps: Deps): Promise<Response> {
     answerId: answer.id, question: answer.question, correction, reference,
     authorId: user.id, authorName: name, docVersions, createdAt: deps.now(),
   });
+  // A correction to a private answer stays private: it is kept on record but not posted or indexed,
+  // because moderators can't review it and it would leak the private question into other answers.
+  if (answer.is_private) {
+    return ephemeral(
+      "Thanks, your correction is saved. Because your question was private, it isn't posted and won't change future answers. Ask again without private:true and correct that answer if you'd like the bot to learn it.",
+    );
+  }
   // Index it so similar questions find it. If this fails the correction is still saved; log and move on.
   deps.defer(
     deps.search.embed(noteEmbeddingText(answer.question, correction))
       .then((v) => deps.search.upsertNote(id, v))
       .catch((err) => console.error(JSON.stringify({ event: "note_index_failed", id, error: String(err) }))),
   );
-  // A correction to a private answer stays private, so the question isn't revealed to the channel.
-  if (answer.is_private) {
-    return ephemeral("Thanks, your correction is saved and will be used in future answers. Because your question was private, it isn't posted in the channel.");
-  }
   return json({
     type: ResponseType.CHANNEL_MESSAGE,
     data: { ...renderCorrectionPosted(id, name, answer.question, correction, reference), allowed_mentions: NO_MENTIONS },

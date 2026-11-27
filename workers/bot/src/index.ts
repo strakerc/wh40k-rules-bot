@@ -18,11 +18,15 @@ export interface Env {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
-/** Discord's interaction token lasts 15 minutes; give up on Claude well before that so we can still reply. */
-const CLAUDE_TIMEOUT_MS = 8 * 60 * 1000;
+/**
+ * Discord's interaction token lasts 15 minutes. Worst case the SDK spends timeout × (retries + 1) = 8 minutes,
+ * which leaves room for queue delay, retrieval and posting an error if it comes to that.
+ */
+const CLAUDE_TIMEOUT_MS = 4 * 60 * 1000;
+const CLAUDE_MAX_RETRIES = 1;
 
 function deps(env: Env, ctx: ExecutionContext): Deps {
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: 1 });
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
   const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
   return {
     store: d1Store(env.DB),

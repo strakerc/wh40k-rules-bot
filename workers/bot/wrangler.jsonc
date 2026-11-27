@@ -24,7 +24,8 @@
   // /rules answers run in a queue consumer: a Claude call can outlast waitUntil's 30 seconds.
   "queues": {
     "producers": [{ "binding": "ANSWERS", "queue": "wh40k-answers" }],
-    "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 0 }]
+    // Retries only happen if the consumer itself dies mid-job; answerJob skips questions already answered.
+    "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 2 }]
   },
   "vars": {
     "CLAUDE_MODEL": "claude-opus-5-5",

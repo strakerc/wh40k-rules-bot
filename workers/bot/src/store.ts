@@ -110,7 +110,7 @@ export function d1Store(db: D1Database): Store {
 
     async startAnswer(a) {
       await db
-        .prepare("INSERT INTO bot_answers (id, guild_id, channel_id, user_id, question, is_private, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
+        .prepare("INSERT OR IGNORE INTO bot_answers (id, guild_id, channel_id, user_id, question, is_private, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
         .bind(a.id, a.guildId ?? null, a.channelId ?? null, a.userId, a.question, a.isPrivate ? 1 : 0, a.createdAt)
         .run();
     },
