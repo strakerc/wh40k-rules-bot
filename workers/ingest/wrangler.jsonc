@@ -1,0 +1,32 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "wh40k-ingest",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Every 6 hours. A run with no changes costs one request to the feed; the extra
+  // runs let a big release (more than MAX_DOWNLOADS_PER_RUN files) finish the same day.
+  "triggers": { "crons": ["15 */6 * * *"] },
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wh40k-rules",
+      // Fill in after `wrangler d1 create wh40k-rules`.
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "../../migrations"
+    }
+  ],
+  // Private bucket. Never make it public: these PDFs belong to Games Workshop.
+  "r2_buckets": [{ "binding": "PDFS", "bucket_name": "wh40k-rules-pdfs" }],
+  "vars": {
+    "GAME_SYSTEM": "warhammer-40000",
+    "LOCALE": "en-gb",
+    "LANGUAGE": "english",
+    // Keeps each run inside Workers' subrequest limit; the rest roll over to the next run.
+    "MAX_DOWNLOADS_PER_RUN": "20"
+  }
+  // Secrets (set with `wrangler secret put`):
+  //   ADMIN_TOKEN          - required for the /check and /sync endpoints
+  //   DISCORD_WEBHOOK_URL  - optional; when set, changes are posted to Discord
+}
