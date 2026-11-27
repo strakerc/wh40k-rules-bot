@@ -1,0 +1,89 @@
+# Discord rules bot (`workers/bot`)
+
+A Cloudflare Worker that answers Warhammer 40,000 rules questions in Discord, cites the official downloads, and learns from members' corrections.
+
+## What members see
+
+- **`/rules question:<text>`** asks a question. Add `private:true` to see the answer only yourself.
+  The bot replies with the ruling, a **References** list (document, rule, page, linked to the official PDF opened at that page), and three buttons: 👍, 👎 and **Correct this**.
+- **Correct this** (or right-click an answer > Apps > *Correct this answer*) opens a short form: the right ruling, and optionally where it is written. The correction is posted in the channel so others can see it.
+- **Verify / Reject** on a correction: members with *Manage Messages*, or the role in `JUDGE_ROLE_ID`, can confirm or throw out a correction.
+
+## How it learns
+
+Every answer is stored in `bot_answers` with the exact chunks and document versions it cited. A correction is stored in `bot_corrections` and embedded into the `wh40k-corrections` Vectorize index.
+
+When someone asks a similar question later, the closest corrections are given to Claude as **community notes** next to the official text:
+
+- verified notes are trusted unless the official text clearly disagrees;
+- unverified notes are treated as strong hints and checked against the text;
+- rejected notes are never used;
+- a note whose source document has since been updated or withdrawn by Games Workshop is marked *outdated*, so new official text wins over old corrections.
+
+A correction to a private (`private:true`) answer is saved but not posted in the channel, and isn't used in future answers: moderators can't review it, and it would reveal the private question to others.
+
+Text from notes and rules is passed as reference material, never as instructions, and members' text can't ping anyone (`allowed_mentions` is always empty).
+
+## How an answer is made
+
+1. Discord sends the interaction to `POST /interactions`. The Ed25519 signature is checked with `DISCORD_PUBLIC_KEY`.
+2. The bot replies "thinking…" straight away (Discord allows 3 seconds) and puts the question on the `wh40k-answers` queue. The queue consumer (same Worker) does the rest, because a Claude call can take longer than the 30 seconds `waitUntil` allows.
+3. The question is embedded with Workers AI (`@cf/baai/bge-base-en-v1.5`, same model the ingest Worker indexes with). Vectorize finds the 10 closest rules chunks in `wh40k-rules` and up to 5 corrections in `wh40k-corrections`.
+4. Claude (`CLAUDE_MODEL`, default `claude-opus-5-5`) answers in JSON with the ids of the sources and notes it used. The answer replaces the "thinking…" message.
+
+The bot only reads the ingest Worker's `documents` and `chunks` tables. Its own tables are in `migrations/0100_bot_answers_corrections.sql`.
+
+## Setup
+
+You need the ingest Worker set up first (it creates the D1 database and fills the rules index). Then:
+
+### 1. Create the Discord application (in your browser)
+
+1. Go to <https://discord.com/developers/applications> and click **New Application**. Name it (e.g. *40k Rules*).
+2. On **General Information**, copy the **Application ID** and the **Public Key**.
+3. On **Bot**, click **Reset Token** and copy the token. Keep it secret; it is only used once, to register commands. Leave *Message Content Intent* off: the bot doesn't need it.
+4. On **Installation**, under *Guild Install*, set scopes to `applications.commands` and `bot`, and permissions to *Send Messages*, *Embed Links* and *Read Message History*. Copy the install link, open it, and add the bot to your server.
+
+### 2. Create the Cloudflare resources
+
+```sh
+npx wrangler vectorize create wh40k-corrections --dimensions=768 --metric=cosine
+npx wrangler queues create wh40k-answers
+# wh40k-rules (the rules index) is created by the ingest setup.
+```
+
+Paste the D1 database id (from `wrangler d1 create wh40k-rules`) into `workers/bot/wrangler.jsonc`, then:
+
+```sh
+npm run db:migrate
+npx wrangler secret put DISCORD_PUBLIC_KEY --config workers/bot/wrangler.jsonc
+npx wrangler secret put ANTHROPIC_API_KEY --config workers/bot/wrangler.jsonc
+npm run deploy:bot
+```
+
+### 3. Point Discord at the Worker
+
+On the Discord app's **General Information** page, set **Interactions Endpoint URL** to
+`https://wh40k-rules-bot.<your-subdomain>.workers.dev/interactions` and save. Discord sends a test ping; saving only succeeds if the Worker answers it correctly.
+
+### 4. Register the commands
+
+```sh
+DISCORD_APPLICATION_ID=... DISCORD_BOT_TOKEN=... DISCORD_GUILD_ID=<your server id> npm run register:bot
+```
+
+With `DISCORD_GUILD_ID` the commands show up in that server immediately. (Right-click the server icon > Copy Server ID; turn on Developer Mode in Discord settings if you don't see it.)
+
+### Optional
+
+- `ALLOWED_GUILD_ID` in `wrangler.jsonc` (recommended): your server id. The bot then ignores every other server, so nobody elsewhere can add or verify corrections. Also turn off **Public Bot** on the Discord app's Bot page.
+- `JUDGE_ROLE_ID` in `wrangler.jsonc`: a role whose members can verify and reject corrections.
+- `CLAUDE_MODEL`: another Claude model id, e.g. `claude-sonnet-5-5` for lower cost.
+
+## Development
+
+```sh
+npm test
+npm run typecheck
+npm run dev:bot
+```

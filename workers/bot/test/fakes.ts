@@ -1,0 +1,105 @@
+import type { Answer } from "../src/answer";
+import type { DiscordMessageBody, Interaction } from "../src/discord";
+import { answerJob, type Deps } from "../src/handlers";
+import type { Context, Search } from "../src/retrieve";
+import type { AnswerRow, ChunkRow, CorrectionRow, Store } from "../src/store";
+
+export const APP_ID = "app1";
+
+export function chunk(id: string, over: Partial<ChunkRow> = {}): ChunkRow {
+  const [doc_id = "doc1", page = "1"] = id.split(":");
+  return {
+    id, doc_id, page: Number(page), heading: "Lone Operative", text: `text of ${id}`, doc_version: "core_v1.pdf",
+    title: "Core Rules", url: "https://assets.warhammer-community.com/core_v1.pdf", current_file: "core_v1.pdf", ...over,
+  };
+}
+
+export class MemoryStore implements Store {
+  chunks = new Map<string, ChunkRow>();
+  files: Record<string, string> = {};
+  answers = new Map<string, AnswerRow & Record<string, unknown>>();
+  corrections = new Map<number, CorrectionRow>();
+  votes = new Map<string, number>();
+  private nextId = 1;
+
+  async getChunks(ids: string[]) { return ids.flatMap((id) => this.chunks.get(id) ?? []); }
+  async currentFiles(docIds: string[]) {
+    return Object.fromEntries(docIds.filter((d) => d in this.files).map((d) => [d, this.files[d]!]));
+  }
+  async getCorrections(ids: number[]) {
+    return ids.flatMap((id) => { const c = this.corrections.get(id); return c && c.status !== "rejected" ? [c] : []; });
+  }
+  async getCorrection(id: number) { return this.corrections.get(id) ?? null; }
+  async startAnswer(a: { id: string; question: string; isPrivate: boolean }) {
+    this.answers.set(a.id, { id: a.id, question: a.question, is_private: a.isPrivate ? 1 : 0, answer: null, sources: "[]", message_id: null });
+  }
+  async finishAnswer(a: { id: string; answer: string; sources: unknown[]; noteIds: number[] }) {
+    const row = this.answers.get(a.id)!;
+    Object.assign(row, { answer: a.answer, sources: JSON.stringify(a.sources), note_ids: a.noteIds });
+  }
+  async setAnswerMessage(id: string, messageId: string) { this.answers.get(id)!.message_id = messageId; }
+  async getAnswer(id: string) { return this.answers.get(id) ?? null; }
+  async getAnswerByMessage(messageId: string) {
+    return [...this.answers.values()].find((a) => a.message_id === messageId) ?? null;
+  }
+  async addCorrection(c: Parameters<Store["addCorrection"]>[0]) {
+    const id = this.nextId++;
+    this.corrections.set(id, {
+      id, answer_id: c.answerId, question: c.question, correction: c.correction, reference: c.reference,
+      author_id: c.authorId, author_name: c.authorName, status: "active", doc_versions: JSON.stringify(c.docVersions),
+      created_at: c.createdAt,
+    });
+    return id;
+  }
+  async reviewCorrection(id: number, status: "verified" | "rejected") { this.corrections.get(id)!.status = status; }
+  async vote(answerId: string, userId: string, vote: 1 | -1) { this.votes.set(`${answerId}/${userId}`, vote); }
+}
+
+export class FakeSearch implements Search {
+  ruleHits: { id: string; score: number }[] = [];
+  noteHits: { id: string; score: number }[] = [];
+  upserted: number[] = [];
+  deleted: number[] = [];
+  async embed() { return [0.1, 0.2]; }
+  async queryRules() { return this.ruleHits; }
+  async queryNotes() { return this.noteHits; }
+  async upsertNote(id: number) { this.upserted.push(id); }
+  async deleteNote(id: number) { this.deleted.push(id); }
+}
+
+export function fakeDeps(over: Partial<Deps> = {}) {
+  const store = new MemoryStore();
+  const search = new FakeSearch();
+  const edits: DiscordMessageBody[] = [];
+  const pending: Promise<unknown>[] = [];
+  const asked: { question: string; ctx: Context }[] = [];
+  let answer: Answer = { answer: "Yes, see [S1].", sourceKeys: ["S1"], noteKeys: [], confidence: "high", model: "claude-opus-5-5" };
+  const deps: Deps = {
+    store, search,
+    ask: async (question, ctx) => { asked.push({ question, ctx }); return answer; },
+    editOriginal: async (_a, _t, body) => { edits.push(body); return { id: `msg-${edits.length}` }; },
+    // Stands in for the queue: the job runs after the interaction response, like the real consumer.
+    enqueueAnswer: async (job) => void pending.push(Promise.resolve().then(() => answerJob(job, deps))),
+    defer: (p) => void pending.push(p),
+    now: () => "2026-11-27T00:00:00.000Z",
+    nowMs: () => 1_000_000,
+    ...over,
+  };
+  return {
+    deps, store, search, edits, asked,
+    setAnswer: (a: Partial<Answer>) => { answer = { ...answer, ...a }; },
+    settle: async () => { while (pending.length) await pending.shift(); },
+  };
+}
+
+export function interaction(over: Partial<Interaction>): Interaction {
+  return {
+    id: "int1", application_id: APP_ID, type: 2, token: "tok", guild_id: "g1", channel_id: "c1",
+    member: { user: { id: "u1", username: "alice", global_name: "Alice" }, roles: [], permissions: "0" },
+    ...over,
+  };
+}
+
+export async function body(res: Response): Promise<any> {
+  return res.json();
+}

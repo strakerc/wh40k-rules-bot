@@ -1,0 +1,40 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "wh40k-rules-bot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wh40k-rules",
+      // Same database as the ingest Worker. Fill in after `wrangler d1 create wh40k-rules`.
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "../../migrations"
+    }
+  ],
+  "ai": { "binding": "AI" },
+  "vectorize": [
+    // Written by the ingest Worker; the bot only queries it.
+    { "binding": "VECTORIZE", "index_name": "wh40k-rules" },
+    // Members' corrections, written by the bot.
+    { "binding": "NOTES_INDEX", "index_name": "wh40k-corrections" }
+  ],
+  // /rules answers run in a queue consumer: a Claude call can outlast waitUntil's 30 seconds.
+  "queues": {
+    "producers": [{ "binding": "ANSWERS", "queue": "wh40k-answers" }],
+    // Retries only happen if the consumer itself dies mid-job; answerJob skips questions already answered.
+    "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 2 }]
+  },
+  "vars": {
+    "CLAUDE_MODEL": "claude-opus-5-5",
+    // Optional: Discord role id whose members can verify/reject corrections (besides Manage Messages).
+    "JUDGE_ROLE_ID": "",
+    // Recommended: your Discord server id. The bot then refuses to work in any other server.
+    "ALLOWED_GUILD_ID": ""
+  }
+  // Secrets (set with `wrangler secret put <NAME> --config workers/bot/wrangler.jsonc`):
+  //   DISCORD_PUBLIC_KEY  - from the Discord developer portal, General Information
+  //   ANTHROPIC_API_KEY   - from console.anthropic.com
+}
