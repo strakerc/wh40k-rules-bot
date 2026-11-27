@@ -15,6 +15,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261127.1",
     "@types/node": "26.6.11",
+    "pdf-lib": "1.17.1",
     "typescript": "5.9.3",
     "vitest": "3.2.7",
     "wrangler": "4.169.0"
@@ -23,6 +24,7 @@
     "@types/node": "$@types/node"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.14.0"
+    "@anthropic-ai/sdk": "1.14.0",
+    "unpdf": "2.2.3"
   }
 }

@@ -20,6 +20,16 @@
   ],
   // Private bucket. Never make it public: these PDFs belong to Games Workshop.
   "r2_buckets": [{ "binding": "PDFS", "bucket_name": "wh40k-rules-pdfs" }],
+  "ai": { "binding": "AI" },
+  // Shared with the bot, which only queries it. 768 dimensions, cosine (bge-base-en-v1.5).
+  "vectorize": [{ "binding": "VECTORIZE", "index_name": "wh40k-rules" }],
+  // PDF parsing runs in a queue consumer, a range of pages per message.
+  "queues": {
+    "producers": [{ "binding": "INDEX_QUEUE", "queue": "wh40k-index" }],
+    "consumers": [{ "queue": "wh40k-index", "max_batch_size": 1, "max_retries": 0 }]
+  },
+  // Parsing a big faction pack is CPU-heavy; allow up to 5 minutes of CPU per invocation (paid plan).
+  "limits": { "cpu_ms": 300000 },
   "vars": {
     "GAME_SYSTEM": "warhammer-40000",
     "LOCALE": "en-gb",

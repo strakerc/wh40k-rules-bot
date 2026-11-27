@@ -5,6 +5,8 @@ import {
   claimMessage, loadDocuments, markNotified, markRemoved, markRestored, pendingRuns, releaseMessage, saveDocument, storePdf,
 } from "./store";
 import { runSync } from "./sync";
+import { indexRange, type IndexMessage } from "./indexer";
+import { indexDeps, markFailed, scheduleIndexing } from "./indexStore";
 
 export interface Env {
   DB: D1Database;
@@ -15,6 +17,9 @@ export interface Env {
   MAX_DOWNLOADS_PER_RUN?: string;
   ADMIN_TOKEN?: string;
   DISCORD_WEBHOOK_URL?: string;
+  AI: Ai;
+  VECTORIZE: VectorizeIndex;
+  INDEX_QUEUE: Queue<IndexMessage>;
 }
 
 function feedOptions(env: Env) {
@@ -100,6 +105,15 @@ async function sync(env: Env) {
     errors: report?.errors,
     notifyError,
   };
+  // Index anything new, changed, failed or stalled. Runs even after a failed sync,
+  // so documents stored earlier still get indexed.
+  let queuedForIndexing: number | string = 0;
+  try {
+    queuedForIndexing = await scheduleIndexing(env);
+  } catch (err) {
+    queuedForIndexing = `error: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  Object.assign(summary, { queuedForIndexing });
   if (failure || notifyError) console.error(JSON.stringify(summary));
   else console.log(JSON.stringify(summary));
   if (failure) throw failure;
@@ -164,23 +178,58 @@ export async function authorised(header: string | null, token: string | undefine
   return crypto.subtle.timingSafeEqual(a, b);
 }
 
+async function indexStatus(env: Env) {
+  const { results } = await env.DB.prepare(
+    `SELECT j.status, COUNT(*) AS documents, SUM(j.chunks) AS chunks FROM documents d
+     JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file
+     WHERE d.removed_at IS NULL GROUP BY j.status`,
+  ).all<{ status: string; documents: number; chunks: number }>();
+  const failed = await env.DB.prepare(
+    `SELECT d.title, j.attempts, j.error FROM index_jobs j JOIN documents d ON d.object_id = j.object_id
+     WHERE j.status = 'failed' AND j.file = d.file AND d.removed_at IS NULL ORDER BY d.title`,
+  ).all<{ title: string; attempts: number; error: string }>();
+  return { byStatus: results, failed: failed.results };
+}
+
 export default {
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(sync(env));
   },
 
+  async queue(batch: MessageBatch<IndexMessage>, env: Env) {
+    for (const msg of batch.messages) {
+      const job = msg.body;
+      try {
+        const outcome = await indexRange(indexDeps(env), job);
+        console.log(JSON.stringify({ event: "index", objectId: job.objectId, fromPage: job.fromPage, outcome }));
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        console.error(JSON.stringify({ event: "index", objectId: job.objectId, fromPage: job.fromPage, error }));
+        // Our own retry count (index_jobs.attempts) drives retries from the next scheduled run.
+        await markFailed(env.DB, job.objectId, job.file, error);
+      }
+      msg.ack();
+    }
+  },
+
   async fetch(req, env) {
     const { pathname } = new URL(req.url);
     if (pathname === "/health") return Response.json({ ok: true });
-    if (pathname !== "/check" && pathname !== "/sync") return new Response("Not found", { status: 404 });
+    if (!["/check", "/sync", "/reindex", "/index-status"].includes(pathname)) return new Response("Not found", { status: 404 });
     if (!(await authorised(req.headers.get("authorization"), env.ADMIN_TOKEN))) {
       return new Response("Unauthorised", { status: 401 });
     }
-    if (pathname === "/sync" && req.method !== "POST") return new Response("Use POST", { status: 405 });
+    if ((pathname === "/sync" || pathname === "/reindex") && req.method !== "POST") return new Response("Use POST", { status: 405 });
     try {
+      if (pathname === "/reindex") {
+        // ?force=all rebuilds everything; ?force=<object id> rebuilds one document.
+        const force = new URL(req.url).searchParams.get("force") ?? undefined;
+        return Response.json({ queued: await scheduleIndexing(env, { force }) });
+      }
+      if (pathname === "/index-status") return Response.json(await indexStatus(env));
       return Response.json(pathname === "/check" ? await check(env) : await sync(env));
     } catch (err) {
       return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 502 });
     }
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env, IndexMessage>;

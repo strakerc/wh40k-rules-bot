@@ -8,10 +8,10 @@ Built on Cloudflare Workers.
 
 | Piece | State |
 | --- | --- |
-| `workers/ingest`: daily check of the downloads page, store PDFs, post changes to Discord | **This PR** |
-| PDF text extraction, chunking and search index (D1 + Vectorize) | Next |
+| `workers/ingest`: check of the downloads page every 6 hours, store PDFs, post changes to Discord | Done |
+| `workers/ingest`: PDF text extraction, chunking and search index (D1 + Vectorize) | Done |
+| `workers/bot`: Discord Q&A bot with citations and corrections | Done |
 | Rule-level diffs and change summaries | Next |
-| Discord Q&A bot with citations and corrections | Later |
 
 ## How the daily check works
 
@@ -24,6 +24,19 @@ The [40k downloads page](https://www.warhammer-community.com/en-gb/downloads/war
 
 An empty feed is treated as an error, never as "every rule was deleted".
 
+## How indexing works
+
+After each check, every live document whose current PDF has not been indexed (new, updated, failed with attempts left, or stalled) is queued on `wh40k-index`. The queue consumer, in the same Worker:
+
+1. Reads the PDF from R2 with pdf.js (`unpdf`) and joins its text into lines with their font sizes.
+2. Finds the body-text size from a sample of pages; lines noticeably larger, or slightly larger and in capitals, are headings (rule, stratagem and datasheet names).
+3. Cuts each page into chunks under the heading in force (a heading carries over page breaks), at most ~1,500 characters, and keeps the page number for citations. Chunk ids are `<doc_id>:<page>:<n>`.
+4. Embeds `title + heading + text` with `@cf/baai/bge-base-en-v1.5` into the `wh40k-rules` Vectorize index and writes the chunks to D1.
+5. Handles 25 pages per message and queues the next range, so a 40 MB faction pack never hits Worker limits.
+6. When the last range of a new version is done, deletes the previous version's chunks and vectors. Until then the bot ignores chunks that don't match the document's current file.
+
+Terrain footprint PDFs are maps, so they are skipped. Progress is in the `index_jobs` table; `GET /index-status` summarises it, and a document gets up to 3 attempts per version in total, counting jobs that died (for example on a CPU limit). `POST /reindex?force=all` rebuilds everything, or `?force=<object id>` one document.
+
 ## Copyright
 
 The rules PDFs belong to Games Workshop. This repo never contains them or text extracted from them: they live only in a private R2 bucket. Discord posts link to the official downloads rather than attaching files. Keep the bucket private.
@@ -35,6 +48,8 @@ npm install
 npx wrangler login
 # The D1 database (wh40k-rules) already exists; its id is in the wrangler configs.
 npx wrangler r2 bucket create wh40k-rules-pdfs
+npx wrangler queues create wh40k-index
+# The wh40k-rules Vectorize index (768 dimensions, cosine) is shared with the bot; see workers/bot/README.md.
 npm run db:migrate
 npx wrangler secret put ADMIN_TOKEN --config workers/ingest/wrangler.jsonc
 npx wrangler secret put DISCORD_WEBHOOK_URL --config workers/ingest/wrangler.jsonc   # optional
@@ -53,7 +68,12 @@ and run the first full sync without waiting for the cron:
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://wh40k-ingest.<your-subdomain>.workers.dev/sync
 ```
 
-The first sync downloads about 435 MB (39 files), which fits in R2's free tier.
+The first sync downloads about 435 MB (39 files), which fits in R2's free tier. Indexing needs the Workers paid plan (queues and up to 5 minutes of CPU per job). To queue indexing straight away, and to watch it:
+
+```sh
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://wh40k-ingest.<your-subdomain>.workers.dev/reindex
+curl -H "Authorization: Bearer $ADMIN_TOKEN" https://wh40k-ingest.<your-subdomain>.workers.dev/index-status
+```
 
 ## Development
 
