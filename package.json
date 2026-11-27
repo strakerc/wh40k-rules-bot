@@ -1,0 +1,18 @@
+{
+  "name": "wh40k-rules-bot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "dev:ingest": "wrangler dev --config workers/ingest/wrangler.jsonc --test-scheduled",
+    "deploy:ingest": "wrangler deploy --config workers/ingest/wrangler.jsonc",
+    "db:migrate": "wrangler d1 migrations apply wh40k-rules --remote --config workers/ingest/wrangler.jsonc"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261127.1",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7",
+    "wrangler": "4.169.0"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "wh40k-ingest",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Daily at 06:00 UTC.
+  "triggers": { "crons": ["0 6 * * *"] },
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wh40k-rules",
+      // Fill in after `wrangler d1 create wh40k-rules`.
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "../../migrations"
+    }
+  ],
+  // Private bucket. Never make it public: these PDFs belong to Games Workshop.
+  "r2_buckets": [{ "binding": "PDFS", "bucket_name": "wh40k-rules-pdfs" }],
+  "vars": {
+    "GAME_SYSTEM": "warhammer-40000",
+    "LOCALE": "en-gb",
+    "LANGUAGE": "english"
+  }
+  // Secrets (set with `wrangler secret put`):
+  //   ADMIN_TOKEN          - required for the /check and /sync endpoints
+  //   DISCORD_WEBHOOK_URL  - optional; when set, changes are posted to Discord
+}
