@@ -10,13 +10,24 @@ export interface SyncDeps {
   storePdf(entry: DownloadEntry): Promise<{ r2Key: string; sha256: string }>;
   saveDocument(entry: DownloadEntry, stored: { r2Key: string; sha256: string }): Promise<void>;
   markRemoved(objectId: string): Promise<void>;
+  markRestored(objectId: string): Promise<void>;
+}
+
+export interface SyncOptions {
+  /** Most PDFs to download in one run; the rest are picked up by the next run. */
+  maxDownloads: number;
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /**
- * One daily check. A document is only saved to D1 after its PDF is safely in
- * R2, so a failed download is simply retried on the next run.
+ * One check of the downloads feed. A document is only saved to D1 after its
+ * PDF is safely in R2, so a failed or deferred download is retried next run.
+ * Per-document failures are collected in report.errors and never abort the run.
  */
-export async function runSync(deps: SyncDeps): Promise<SyncReport & { feedCount: number }> {
+export async function runSync(deps: SyncDeps, opts: SyncOptions): Promise<SyncReport & { feedCount: number }> {
   const feed = await deps.fetchFeed();
   if (feed.length === 0) {
     // An empty feed almost certainly means the site changed, not that every rule was deleted.
@@ -27,27 +38,45 @@ export async function runSync(deps: SyncDeps): Promise<SyncReport & { feedCount:
     feedCount: feed.length,
     added: [],
     changed: [],
+    restored: [],
     removed: [],
     errors: [],
+    deferred: 0,
   };
 
+  // Updates first: they matter more to players than brand-new files.
   const work: { entry: DownloadEntry; previousFile: string | null }[] = [
-    ...changes.added.map((entry) => ({ entry, previousFile: null })),
     ...changes.changed.map((c) => ({ entry: c.entry, previousFile: c.previous.file })),
+    ...changes.added.map((entry) => ({ entry, previousFile: null })),
   ];
-  for (const { entry, previousFile } of work) {
+  const limit = Math.max(0, opts.maxDownloads);
+  report.deferred = Math.max(0, work.length - limit);
+
+  for (const { entry, previousFile } of work.slice(0, limit)) {
     try {
       const stored = await deps.storePdf(entry);
       await deps.saveDocument(entry, stored);
       if (previousFile === null) report.added.push(entry);
       else report.changed.push({ entry, previousFile });
     } catch (err) {
-      report.errors.push({ title: entry.title, error: err instanceof Error ? err.message : String(err) });
+      report.errors.push({ objectId: entry.objectId, title: entry.title, error: message(err) });
+    }
+  }
+  for (const entry of changes.restored) {
+    try {
+      await deps.markRestored(entry.objectId);
+      report.restored.push(entry);
+    } catch (err) {
+      report.errors.push({ objectId: entry.objectId, title: entry.title, error: message(err) });
     }
   }
   for (const doc of changes.removed) {
-    await deps.markRemoved(doc.objectId);
-    report.removed.push({ title: doc.title });
+    try {
+      await deps.markRemoved(doc.objectId);
+      report.removed.push({ title: doc.title });
+    } catch (err) {
+      report.errors.push({ objectId: doc.objectId, title: doc.title, error: message(err) });
+    }
   }
   return report;
 }

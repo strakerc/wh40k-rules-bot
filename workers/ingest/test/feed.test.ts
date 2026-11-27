@@ -43,6 +43,12 @@ describe("parseFeed", () => {
 });
 
 describe("assetUrl", () => {
+  it("encodes characters that would break a Markdown link", () => {
+    expect(assetUrl("Codex (Space Marines)!.pdf")).toBe(
+      "https://assets.warhammer-community.com/Codex%20%28Space%20Marines%29%21.pdf",
+    );
+  });
+
   it("encodes commas and ampersands", () => {
     expect(assetUrl("eng_22-07_warhammer_40,000_x.pdf")).toBe(
       "https://assets.warhammer-community.com/eng_22-07_warhammer_40%2C000_x.pdf",

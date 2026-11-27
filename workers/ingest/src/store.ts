@@ -19,11 +19,13 @@ export async function loadDocuments(db: D1Database): Promise<StoredDocument[]> {
 }
 
 export async function sha256Hex(data: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return toHex(await crypto.subtle.digest("SHA-256", data));
 }
 
-/** Downloads one PDF into R2 and returns its key and hash. */
+/**
+ * Streams one PDF into R2 (faction packs reach ~40 MB, so it is never held in
+ * memory when the size is known) while hashing it, then checks it is a PDF.
+ */
 export async function storePdf(
   bucket: R2Bucket,
   entry: DownloadEntry,
@@ -31,16 +33,43 @@ export async function storePdf(
 ): Promise<{ r2Key: string; sha256: string; bytes: number }> {
   const res = await fetcher(entry.url);
   if (!res.ok) throw new Error(`PDF download returned HTTP ${res.status}`);
-  const data = await res.arrayBuffer();
-  const head = new Uint8Array(data.slice(0, 5));
-  if (String.fromCharCode(...head) !== "%PDF-") throw new Error("Downloaded file is not a PDF");
-  const sha256 = await sha256Hex(data);
   const r2Key = r2KeyFor(entry);
-  await bucket.put(r2Key, data, {
+  const options: R2PutOptions = {
     httpMetadata: { contentType: "application/pdf" },
-    customMetadata: { objectId: entry.objectId, title: entry.title, lastUpdated: entry.lastUpdated ?? "", sha256 },
-  });
-  return { r2Key, sha256, bytes: data.byteLength };
+    customMetadata: { objectId: entry.objectId, lastUpdated: entry.lastUpdated ?? "" },
+  };
+  const length = Number(res.headers.get("content-length"));
+
+  let sha256: string;
+  let bytes: number;
+  if (res.body && Number.isSafeInteger(length) && length > 0) {
+    const [toR2, toHash] = res.body.tee();
+    const digest = new crypto.DigestStream("SHA-256");
+    const fixed = new FixedLengthStream(length);
+    const [, , digestBytes] = await Promise.all([
+      toR2.pipeTo(fixed.writable),
+      bucket.put(r2Key, fixed.readable, options),
+      toHash.pipeTo(digest).then(() => digest.digest),
+    ]);
+    sha256 = toHex(digestBytes);
+    bytes = length;
+  } else {
+    const data = await res.arrayBuffer();
+    await bucket.put(r2Key, data, options);
+    sha256 = await sha256Hex(data);
+    bytes = data.byteLength;
+  }
+
+  const head = await bucket.get(r2Key, { range: { offset: 0, length: 5 } });
+  if (!head || (await head.text()) !== "%PDF-") {
+    await bucket.delete(r2Key);
+    throw new Error("Downloaded file is not a PDF");
+  }
+  return { r2Key, sha256, bytes };
+}
+
+function toHex(buf: ArrayBuffer): string {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export async function saveDocument(
@@ -74,4 +103,28 @@ export async function saveDocument(
 
 export async function markRemoved(db: D1Database, objectId: string, now: string): Promise<void> {
   await db.prepare("UPDATE documents SET removed_at = ?1 WHERE object_id = ?2").bind(now, objectId).run();
+}
+
+export async function markRestored(db: D1Database, objectId: string): Promise<void> {
+  await db.prepare("UPDATE documents SET removed_at = NULL WHERE object_id = ?1").bind(objectId).run();
+}
+
+/** Runs from the last week whose Discord messages have not all been delivered. */
+export async function pendingRuns(db: D1Database): Promise<{ id: number; messages: string[]; sent: number }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, messages, messages_sent FROM sync_runs
+       WHERE notified_at IS NULL AND messages IS NOT NULL AND started_at >= ?1
+       ORDER BY id`,
+    )
+    .bind(new Date(Date.now() - 7 * 86400_000).toISOString())
+    .all<{ id: number; messages: string; messages_sent: number }>();
+  return results.map((r) => ({ id: r.id, messages: JSON.parse(r.messages) as string[], sent: r.messages_sent }));
+}
+
+export async function markSent(db: D1Database, runId: number, sent: number, done: boolean): Promise<void> {
+  await db
+    .prepare("UPDATE sync_runs SET messages_sent = ?1, notified_at = CASE WHEN ?2 THEN ?3 ELSE NULL END WHERE id = ?4")
+    .bind(sent, done ? 1 : 0, new Date().toISOString(), runId)
+    .run();
 }

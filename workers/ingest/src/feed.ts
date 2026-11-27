@@ -51,8 +51,9 @@ export function parseFeedDate(value: unknown): string | null {
 }
 
 export function assetUrl(file: string): string {
-  // Filenames can contain characters such as "&" and ",": encode each one.
-  return ASSET_BASE + encodeURIComponent(file);
+  // Filenames can contain "&", "," and more. encodeURIComponent leaves !'()* alone,
+  // and ")" would end a Markdown link in Discord, so encode those too.
+  return ASSET_BASE + encodeURIComponent(file).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 }
 
 export function parseFeed(raw: RawFeed): DownloadEntry[] {

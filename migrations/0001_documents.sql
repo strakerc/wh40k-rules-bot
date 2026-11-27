@@ -36,5 +36,9 @@ CREATE TABLE sync_runs (
   added         INTEGER DEFAULT 0,
   changed       INTEGER DEFAULT 0,
   removed       INTEGER DEFAULT 0,
-  errors        TEXT                      -- JSON array of {object_id, error}
+  errors        TEXT,                     -- JSON array of {objectId, title, error} for files that failed
+  error         TEXT,                     -- set when the whole run failed
+  messages      TEXT,                     -- JSON array of Discord messages for this run
+  messages_sent INTEGER NOT NULL DEFAULT 0,
+  notified_at   TEXT                      -- when every message was delivered (or nothing to send)
 );

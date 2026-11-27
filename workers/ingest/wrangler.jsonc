@@ -4,8 +4,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  // Daily at 06:00 UTC.
-  "triggers": { "crons": ["0 6 * * *"] },
+  // Every 6 hours. A run with no changes costs one request to the feed; the extra
+  // runs let a big release (more than MAX_DOWNLOADS_PER_RUN files) finish the same day.
+  "triggers": { "crons": ["15 */6 * * *"] },
   "observability": { "enabled": true },
   "d1_databases": [
     {
@@ -21,7 +22,9 @@
   "vars": {
     "GAME_SYSTEM": "warhammer-40000",
     "LOCALE": "en-gb",
-    "LANGUAGE": "english"
+    "LANGUAGE": "english",
+    // Keeps each run inside Workers' subrequest limit; the rest roll over to the next run.
+    "MAX_DOWNLOADS_PER_RUN": "20"
   }
   // Secrets (set with `wrangler secret put`):
   //   ADMIN_TOKEN          - required for the /check and /sync endpoints

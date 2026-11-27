@@ -1,6 +1,7 @@
 import { fetchFeed } from "./feed";
-import { formatReport, postToDiscord } from "./discord";
-import { loadDocuments, markRemoved, saveDocument, storePdf } from "./store";
+import { formatFailure, formatReport } from "./discord";
+import { deliverPending } from "./notify";
+import { loadDocuments, markRemoved, markRestored, markSent, pendingRuns, saveDocument, storePdf } from "./store";
 import { runSync } from "./sync";
 
 export interface Env {
@@ -9,6 +10,7 @@ export interface Env {
   GAME_SYSTEM: string;
   LOCALE: string;
   LANGUAGE: string;
+  MAX_DOWNLOADS_PER_RUN?: string;
   ADMIN_TOKEN?: string;
   DISCORD_WEBHOOK_URL?: string;
 }
@@ -17,35 +19,99 @@ function feedOptions(env: Env) {
   return { gameSystem: env.GAME_SYSTEM, locale: env.LOCALE, language: env.LANGUAGE };
 }
 
+const now = () => new Date().toISOString();
+
 async function sync(env: Env) {
-  const startedAt = new Date().toISOString();
   const run = await env.DB.prepare("INSERT INTO sync_runs (started_at) VALUES (?1) RETURNING id")
-    .bind(startedAt)
+    .bind(now())
     .first<{ id: number }>();
-  const now = () => new Date().toISOString();
+  const runId = run?.id ?? null;
+  const maxDownloads = Number(env.MAX_DOWNLOADS_PER_RUN ?? 20) || 20;
 
-  const report = await runSync({
-    fetchFeed: () => fetchFeed(feedOptions(env)),
-    loadDocuments: () => loadDocuments(env.DB),
-    storePdf: (entry) => storePdf(env.PDFS, entry),
-    saveDocument: (entry, stored) => saveDocument(env.DB, entry, stored, now()),
-    markRemoved: (objectId) => markRemoved(env.DB, objectId, now()),
-  });
+  let failure: unknown = null;
+  let report: Awaited<ReturnType<typeof runSync>> | null = null;
+  try {
+    report = await runSync(
+      {
+        fetchFeed: () => fetchFeed(feedOptions(env)),
+        loadDocuments: () => loadDocuments(env.DB),
+        storePdf: (entry) => storePdf(env.PDFS, entry),
+        saveDocument: (entry, stored) => saveDocument(env.DB, entry, stored, now()),
+        markRemoved: (objectId) => markRemoved(env.DB, objectId, now()),
+        markRestored: (objectId) => markRestored(env.DB, objectId),
+      },
+      { maxDownloads },
+    );
+  } catch (err) {
+    failure = err;
+  }
 
+  // Only announce a failing file the first time, not on every run until it is fixed.
+  const alreadyFailing = await previousErrorIds(env.DB, runId);
+  const messages = report
+    ? formatReport({ ...report, errors: report.errors.filter((e) => !alreadyFailing.has(e.objectId)) })
+    : formatFailure(failure);
+  // Save the messages with the run before posting, so a failed post is retried later.
   await env.DB.prepare(
-    "UPDATE sync_runs SET finished_at = ?1, feed_count = ?2, added = ?3, changed = ?4, removed = ?5, errors = ?6 WHERE id = ?7",
+    `UPDATE sync_runs SET finished_at = ?1, feed_count = ?2, added = ?3, changed = ?4, removed = ?5,
+       errors = ?6, error = ?7, messages = ?8, notified_at = ?9 WHERE id = ?10`,
   )
-    .bind(now(), report.feedCount, report.added.length, report.changed.length, report.removed.length,
-      JSON.stringify(report.errors), run?.id ?? null)
+    .bind(
+      now(),
+      report?.feedCount ?? null,
+      report?.added.length ?? 0,
+      report?.changed.length ?? 0,
+      report?.removed.length ?? 0,
+      JSON.stringify(report?.errors ?? []),
+      failure ? (failure instanceof Error ? failure.message : String(failure)) : null,
+      JSON.stringify(messages),
+      messages.length ? null : now(),
+      runId,
+    )
     .run();
 
+  let notifyError: string | null = null;
   if (env.DISCORD_WEBHOOK_URL) {
-    const messages = formatReport(report);
-    if (messages.length) await postToDiscord(env.DISCORD_WEBHOOK_URL, messages);
+    try {
+      await deliverPending(env.DISCORD_WEBHOOK_URL, {
+        pendingRuns: () => pendingRuns(env.DB),
+        markSent: (id, sent, done) => markSent(env.DB, id, sent, done),
+      });
+    } catch (err) {
+      notifyError = err instanceof Error ? err.message : String(err);
+    }
   }
-  console.log(JSON.stringify({ event: "sync", feedCount: report.feedCount, added: report.added.length,
-    changed: report.changed.length, removed: report.removed.length, errors: report.errors }));
-  return report;
+
+  const summary = {
+    event: "sync",
+    runId,
+    ok: !failure,
+    error: failure ? String(failure instanceof Error ? failure.message : failure) : undefined,
+    feedCount: report?.feedCount,
+    added: report?.added.length,
+    changed: report?.changed.length,
+    restored: report?.restored.length,
+    removed: report?.removed.length,
+    deferred: report?.deferred,
+    errors: report?.errors,
+    notifyError,
+  };
+  if (failure || notifyError) console.error(JSON.stringify(summary));
+  else console.log(JSON.stringify(summary));
+  if (failure) throw failure;
+  return summary;
+}
+
+async function previousErrorIds(db: D1Database, runId: number | null): Promise<Set<string>> {
+  const prev = await db
+    .prepare("SELECT errors FROM sync_runs WHERE id < ?1 AND finished_at IS NOT NULL AND error IS NULL ORDER BY id DESC LIMIT 1")
+    .bind(runId ?? Number.MAX_SAFE_INTEGER)
+    .first<{ errors: string | null }>();
+  try {
+    return new Set((JSON.parse(prev?.errors ?? "[]") as { objectId?: string }[]).map((e) => e.objectId ?? ""));
+  } catch {
+    return new Set();
+  }
 }
 
 /** Read-only probe: can this Worker reach the feed and a PDF from Cloudflare's network? */
@@ -72,8 +138,16 @@ function countBy(values: string[]): Record<string, number> {
   return values.reduce<Record<string, number>>((acc, v) => ((acc[v] = (acc[v] ?? 0) + 1), acc), {});
 }
 
-function authorised(req: Request, env: Env): boolean {
-  return !!env.ADMIN_TOKEN && req.headers.get("authorization") === `Bearer ${env.ADMIN_TOKEN}`;
+/** Constant-time check of the bearer token. Endpoints stay closed when no token is set. */
+export async function authorised(header: string | null, token: string | undefined): Promise<boolean> {
+  if (!token || !header) return false;
+  const enc = new TextEncoder();
+  // Hash both sides so the comparison is always over equal-length buffers.
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(header)),
+    crypto.subtle.digest("SHA-256", enc.encode(`Bearer ${token}`)),
+  ]);
+  return crypto.subtle.timingSafeEqual(a, b);
 }
 
 export default {
@@ -85,7 +159,9 @@ export default {
     const { pathname } = new URL(req.url);
     if (pathname === "/health") return Response.json({ ok: true });
     if (pathname !== "/check" && pathname !== "/sync") return new Response("Not found", { status: 404 });
-    if (!authorised(req, env)) return new Response("Unauthorised", { status: 401 });
+    if (!(await authorised(req.headers.get("authorization"), env.ADMIN_TOKEN))) {
+      return new Response("Unauthorised", { status: 401 });
+    }
     if (pathname === "/sync" && req.method !== "POST") return new Response("Use POST", { status: 405 });
     try {
       return Response.json(pathname === "/check" ? await check(env) : await sync(env));

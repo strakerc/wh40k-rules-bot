@@ -12,6 +12,8 @@ export interface StoredDocument {
 export interface FeedChanges {
   added: DownloadEntry[];
   changed: { entry: DownloadEntry; previous: StoredDocument }[];
+  /** Back in the feed after being removed, with the same PDF we already hold. */
+  restored: DownloadEntry[];
   removed: StoredDocument[];
   unchanged: number;
 }
@@ -24,13 +26,14 @@ export interface FeedChanges {
 export function diffFeed(feed: DownloadEntry[], stored: StoredDocument[]): FeedChanges {
   const byId = new Map(stored.map((d) => [d.objectId, d]));
   const inFeed = new Set<string>();
-  const out: FeedChanges = { added: [], changed: [], removed: [], unchanged: 0 };
+  const out: FeedChanges = { added: [], changed: [], restored: [], removed: [], unchanged: 0 };
 
   for (const entry of feed) {
     inFeed.add(entry.objectId);
     const prev = byId.get(entry.objectId);
     if (!prev) out.added.push(entry);
-    else if (prev.file !== entry.file || prev.removedAt) out.changed.push({ entry, previous: prev });
+    else if (prev.file !== entry.file) out.changed.push({ entry, previous: prev });
+    else if (prev.removedAt) out.restored.push(entry);
     else out.unchanged++;
   }
   for (const doc of stored) {
