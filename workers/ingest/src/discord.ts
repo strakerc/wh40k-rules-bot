@@ -96,7 +96,8 @@ export async function postMessage(webhookUrl: string, content: string, opts: Pos
     if (res.ok) return;
     if (res.status === 429 && attempt < maxRetries) {
       const body = (await res.json().catch(() => ({}))) as { retry_after?: number };
-      const seconds = Number(body.retry_after ?? res.headers.get("retry-after") ?? 1);
+      const raw = Number(body.retry_after ?? res.headers.get("retry-after"));
+      const seconds = Number.isFinite(raw) ? raw : 1;
       await sleep(Math.min(Math.max(seconds, 0.5), 30) * 1000);
       continue;
     }

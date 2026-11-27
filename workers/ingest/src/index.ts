@@ -1,7 +1,9 @@
 import { fetchFeed } from "./feed";
 import { formatFailure, formatReport } from "./discord";
 import { deliverPending } from "./notify";
-import { loadDocuments, markRemoved, markRestored, markSent, pendingRuns, saveDocument, storePdf } from "./store";
+import {
+  claimMessage, loadDocuments, markNotified, markRemoved, markRestored, pendingRuns, releaseMessage, saveDocument, storePdf,
+} from "./store";
 import { runSync } from "./sync";
 
 export interface Env {
@@ -26,7 +28,7 @@ async function sync(env: Env) {
     .bind(now())
     .first<{ id: number }>();
   const runId = run?.id ?? null;
-  const maxDownloads = Number(env.MAX_DOWNLOADS_PER_RUN ?? 20) || 20;
+  const maxDownloads = positiveInt(env.MAX_DOWNLOADS_PER_RUN, 20);
 
   let failure: unknown = null;
   let report: Awaited<ReturnType<typeof runSync>> | null = null;
@@ -75,7 +77,9 @@ async function sync(env: Env) {
     try {
       await deliverPending(env.DISCORD_WEBHOOK_URL, {
         pendingRuns: () => pendingRuns(env.DB),
-        markSent: (id, sent, done) => markSent(env.DB, id, sent, done),
+        claim: (id, i) => claimMessage(env.DB, id, i),
+        release: (id, i) => releaseMessage(env.DB, id, i),
+        markNotified: (id) => markNotified(env.DB, id),
       });
     } catch (err) {
       notifyError = err instanceof Error ? err.message : String(err);
@@ -102,16 +106,26 @@ async function sync(env: Env) {
   return summary;
 }
 
+export function positiveInt(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+}
+
+/** Files that already failed in any run of the last week; they are not announced again. */
 async function previousErrorIds(db: D1Database, runId: number | null): Promise<Set<string>> {
-  const prev = await db
-    .prepare("SELECT errors FROM sync_runs WHERE id < ?1 AND finished_at IS NOT NULL AND error IS NULL ORDER BY id DESC LIMIT 1")
-    .bind(runId ?? Number.MAX_SAFE_INTEGER)
-    .first<{ errors: string | null }>();
-  try {
-    return new Set((JSON.parse(prev?.errors ?? "[]") as { objectId?: string }[]).map((e) => e.objectId ?? ""));
-  } catch {
-    return new Set();
+  const { results } = await db
+    .prepare("SELECT errors FROM sync_runs WHERE id < ?1 AND started_at >= ?2 AND errors IS NOT NULL")
+    .bind(runId ?? Number.MAX_SAFE_INTEGER, new Date(Date.now() - 7 * 86400_000).toISOString())
+    .all<{ errors: string }>();
+  const ids = new Set<string>();
+  for (const r of results) {
+    try {
+      for (const e of JSON.parse(r.errors) as { objectId?: string }[]) if (e.objectId) ids.add(e.objectId);
+    } catch {
+      // ignore a malformed row
+    }
   }
+  return ids;
 }
 
 /** Read-only probe: can this Worker reach the feed and a PDF from Cloudflare's network? */

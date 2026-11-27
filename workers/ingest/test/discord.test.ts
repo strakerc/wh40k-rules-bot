@@ -65,6 +65,17 @@ describe("postMessage", () => {
     expect(waits).toEqual([1500]);
   });
 
+  it("waits a second when Retry-After is a date", async () => {
+    let n = 0;
+    const waits: number[] = [];
+    const fetcher = (async () =>
+      ++n === 1
+        ? new Response("", { status: 429, headers: { "retry-after": "Wed, 27 Nov 2026 06:15:03 GMT" } })
+        : new Response(null, { status: 204 })) as unknown as typeof fetch;
+    await postMessage("https://d/h", "hi", { fetcher, sleep: async (ms) => void waits.push(ms) });
+    expect(waits).toEqual([1000]);
+  });
+
   it("gives up after the retry limit", async () => {
     const fetcher = (async () => Response.json({ retry_after: 1 }, { status: 429 })) as unknown as typeof fetch;
     await expect(postMessage("https://d/h", "hi", { fetcher, sleep: async () => {}, maxRetries: 2 })).rejects.toThrow(/429/);
