@@ -5,6 +5,7 @@ import { truncate, type DiscordMessageBody } from "./discord";
 import type { Answer } from "./answer";
 import type { Context, Note, Source } from "./retrieve";
 
+const EMBED_TOTAL_LIMIT = 6000;
 const COLOR = { high: 0x2e8b57, medium: 0xd4a017, low: 0xb22222 } as const;
 const CONFIDENCE_LABEL = { high: "High confidence", medium: "Medium confidence", low: "Low confidence: check the rules yourself" };
 
@@ -50,18 +51,25 @@ export function buttons(answerId: string) {
 export function renderAnswer(answerId: string, question: string, answer: Answer, ctx: Context): DiscordMessageBody {
   const cited = ctx.sources.filter((s) => answer.sourceKeys.includes(s.key));
   const notes = ctx.notes.filter((n) => answer.noteKeys.includes(n.key));
+  const title = truncate(question, 256);
+  const footer = `${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn.`;
   const embedFields = [
     ...fields("References", cited.map(referenceLine)),
     ...fields("Community corrections used", notes.map(noteLine)),
   ].slice(0, 6);
+  // Discord rejects a message whose embed text adds up to more than 6000 characters.
+  // Keep at least 1500 for the answer itself, dropping trailing reference fields if needed.
+  const size = () => title.length + footer.length + embedFields.reduce((n, f) => n + f.name.length + f.value.length, 0);
+  while (embedFields.length > 1 && size() > EMBED_TOTAL_LIMIT - 1500) embedFields.pop();
+  const description = truncate(answer.answer, Math.min(4000, EMBED_TOTAL_LIMIT - size() - 1));
   return {
     embeds: [
       {
-        title: truncate(question, 256),
-        description: truncate(answer.answer, 3500),
+        title,
+        description,
         color: COLOR[answer.confidence],
         fields: embedFields,
-        footer: { text: `${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn.` },
+        footer: { text: footer },
       },
     ],
     components: buttons(answerId),

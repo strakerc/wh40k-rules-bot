@@ -28,6 +28,7 @@ export interface CorrectionRow {
 export interface AnswerRow {
   id: string;
   question: string;
+  is_private: number;
   answer: string | null;
   sources: string; // JSON SourceRef[]
   message_id: string | null;
@@ -56,7 +57,7 @@ export interface Store {
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
-  startAnswer(a: { id: string; guildId?: string; channelId?: string; userId: string; question: string; createdAt: string }): Promise<void>;
+  startAnswer(a: { id: string; guildId?: string; channelId?: string; userId: string; question: string; isPrivate: boolean; createdAt: string }): Promise<void>;
   finishAnswer(a: { id: string; answer: string; sources: SourceRef[]; noteIds: number[]; confidence: string; model: string }): Promise<void>;
   setAnswerMessage(id: string, messageId: string): Promise<void>;
   getAnswer(id: string): Promise<AnswerRow | null>;
@@ -78,7 +79,7 @@ export function d1Store(db: D1Database): Store {
         .prepare(
           `SELECT c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file
            FROM chunks c JOIN documents d ON d.object_id = c.doc_id
-           WHERE c.id IN (${placeholders(ids.length)}) AND d.removed_at IS NULL`,
+           WHERE c.id IN (${placeholders(ids.length)}) AND d.removed_at IS NULL AND c.doc_version = d.file`,
         )
         .bind(...ids)
         .all<ChunkRow>();
@@ -109,8 +110,8 @@ export function d1Store(db: D1Database): Store {
 
     async startAnswer(a) {
       await db
-        .prepare("INSERT INTO bot_answers (id, guild_id, channel_id, user_id, question, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
-        .bind(a.id, a.guildId ?? null, a.channelId ?? null, a.userId, a.question, a.createdAt)
+        .prepare("INSERT INTO bot_answers (id, guild_id, channel_id, user_id, question, is_private, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
+        .bind(a.id, a.guildId ?? null, a.channelId ?? null, a.userId, a.question, a.isPrivate ? 1 : 0, a.createdAt)
         .run();
     },
 
@@ -126,12 +127,12 @@ export function d1Store(db: D1Database): Store {
     },
 
     async getAnswer(id) {
-      return db.prepare("SELECT id, question, answer, sources, message_id FROM bot_answers WHERE id = ?1").bind(id).first<AnswerRow>();
+      return db.prepare("SELECT id, question, is_private, answer, sources, message_id FROM bot_answers WHERE id = ?1").bind(id).first<AnswerRow>();
     },
 
     async getAnswerByMessage(messageId) {
       return db
-        .prepare("SELECT id, question, answer, sources, message_id FROM bot_answers WHERE message_id = ?1")
+        .prepare("SELECT id, question, is_private, answer, sources, message_id FROM bot_answers WHERE message_id = ?1")
         .bind(messageId)
         .first<AnswerRow>();
     },

@@ -18,14 +18,16 @@ When someone asks a similar question later, the closest corrections are given to
 - verified notes are trusted unless the official text clearly disagrees;
 - unverified notes are treated as strong hints and checked against the text;
 - rejected notes are never used;
-- a note whose source document has since been updated by Games Workshop is marked *outdated*, so new official text wins over old corrections.
+- a note whose source document has since been updated or withdrawn by Games Workshop is marked *outdated*, so new official text wins over old corrections.
+
+A correction to a private (`private:true`) answer is saved but not posted in the channel.
 
 Text from notes and rules is passed as reference material, never as instructions, and members' text can't ping anyone (`allowed_mentions` is always empty).
 
 ## How an answer is made
 
 1. Discord sends the interaction to `POST /interactions`. The Ed25519 signature is checked with `DISCORD_PUBLIC_KEY`.
-2. The bot replies "thinking…" straight away (Discord allows 3 seconds), then works in `waitUntil`.
+2. The bot replies "thinking…" straight away (Discord allows 3 seconds) and puts the question on the `wh40k-answers` queue. The queue consumer (same Worker) does the rest, because a Claude call can take longer than the 30 seconds `waitUntil` allows.
 3. The question is embedded with Workers AI (`@cf/baai/bge-base-en-v1.5`, same model the ingest Worker indexes with). Vectorize finds the 10 closest rules chunks in `wh40k-rules` and up to 5 corrections in `wh40k-corrections`.
 4. Claude (`CLAUDE_MODEL`, default `claude-opus-5-5`) answers in JSON with the ids of the sources and notes it used. The answer replaces the "thinking…" message.
 
@@ -46,6 +48,7 @@ You need the ingest Worker set up first (it creates the D1 database and fills th
 
 ```sh
 npx wrangler vectorize create wh40k-corrections --dimensions=768 --metric=cosine
+npx wrangler queues create wh40k-answers
 # wh40k-rules (the rules index) is created by the ingest setup.
 ```
 

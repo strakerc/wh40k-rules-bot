@@ -9,6 +9,7 @@ export interface Search {
   queryRules(vector: number[], topK: number): Promise<{ id: string; score: number }[]>;
   queryNotes(vector: number[], topK: number): Promise<{ id: string; score: number }[]>;
   upsertNote(id: number, vector: number[]): Promise<void>;
+  deleteNote(id: number): Promise<void>;
 }
 
 export interface Source {
@@ -41,7 +42,9 @@ export interface Context {
 }
 
 export const RULES_TOP_K = 10;
+/** Notes used per answer. We fetch more hits than this so stale vectors can't crowd out good notes. */
 export const NOTES_TOP_K = 5;
+const NOTES_QUERY_K = 15;
 /** Below this cosine score a note is about something else. Tuned for bge-base; revisit with real data. */
 export const NOTE_MIN_SCORE = 0.72;
 
@@ -53,16 +56,17 @@ export function pageUrl(url: string, page: number): string {
   return `${url.split("#")[0]}#page=${page}`;
 }
 
+/** `current` holds live documents only, so a cited document that was removed also counts as outdated. */
 export function isOutdated(c: Pick<CorrectionRow, "doc_versions">, current: Record<string, string>): boolean {
   const then = JSON.parse(c.doc_versions || "{}") as Record<string, string>;
-  return Object.entries(then).some(([docId, file]) => current[docId] !== undefined && current[docId] !== file);
+  return Object.entries(then).some(([docId, file]) => current[docId] !== file);
 }
 
 export async function retrieve(question: string, search: Search, store: Store): Promise<Context> {
   const vector = await search.embed(question);
   const [ruleHits, noteHits] = await Promise.all([
     search.queryRules(vector, RULES_TOP_K),
-    search.queryNotes(vector, NOTES_TOP_K),
+    search.queryNotes(vector, NOTES_QUERY_K),
   ]);
 
   const order = new Map(ruleHits.map((h, i) => [h.id, i]));
@@ -88,6 +92,7 @@ export async function retrieve(question: string, search: Search, store: Store): 
   const noteOrder = new Map(noteIds.map((id, i) => [id, i]));
   const notes: Note[] = rows
     .sort((a, b) => (noteOrder.get(a.id) ?? 0) - (noteOrder.get(b.id) ?? 0))
+    .slice(0, NOTES_TOP_K)
     .map((r, i) => ({
       key: `N${i + 1}`,
       id: r.id,
@@ -121,6 +126,9 @@ export function cloudflareSearch(env: { AI: Ai; VECTORIZE: VectorizeIndex; NOTES
     },
     async upsertNote(id, vector) {
       await env.NOTES_INDEX.upsert([{ id: `c:${id}`, values: vector }]);
+    },
+    async deleteNote(id) {
+      await env.NOTES_INDEX.deleteByIds([`c:${id}`]);
     },
   };
 }

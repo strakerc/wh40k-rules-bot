@@ -21,6 +21,11 @@
     // Members' corrections, written by the bot.
     { "binding": "NOTES_INDEX", "index_name": "wh40k-corrections" }
   ],
+  // /rules answers run in a queue consumer: a Claude call can outlast waitUntil's 30 seconds.
+  "queues": {
+    "producers": [{ "binding": "ANSWERS", "queue": "wh40k-answers" }],
+    "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 0 }]
+  },
   "vars": {
     "CLAUDE_MODEL": "claude-opus-5-5",
     // Optional: Discord role id whose members can verify/reject corrections (besides Manage Messages).

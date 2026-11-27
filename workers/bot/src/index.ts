@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { askClaude, DEFAULT_MODEL } from "./answer";
 import { editOriginal, verifySignature, type Interaction } from "./discord";
-import { handle } from "./handlers";
+import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
 import { cloudflareSearch } from "./retrieve";
 import { d1Store } from "./store";
 
@@ -10,6 +10,7 @@ export interface Env {
   AI: Ai;
   VECTORIZE: VectorizeIndex;
   NOTES_INDEX: VectorizeIndex;
+  ANSWERS: Queue<AnswerJob>;
   DISCORD_PUBLIC_KEY: string;
   ANTHROPIC_API_KEY: string;
   CLAUDE_MODEL?: string;
@@ -17,6 +18,23 @@ export interface Env {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
+/** Discord's interaction token lasts 15 minutes; give up on Claude well before that so we can still reply. */
+const CLAUDE_TIMEOUT_MS = 8 * 60 * 1000;
+
+function deps(env: Env, ctx: ExecutionContext): Deps {
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: 1 });
+  const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
+  return {
+    store: d1Store(env.DB),
+    search: cloudflareSearch(env),
+    ask: (question, context) => askClaude(client, question, context, model),
+    editOriginal: (appId, token, msg) => editOriginal(appId, token, msg),
+    enqueueAnswer: async (job) => void (await env.ANSWERS.send(job)),
+    defer: (work) => ctx.waitUntil(work),
+    now: () => new Date().toISOString(),
+    judgeRoleId: env.JUDGE_ROLE_ID || undefined,
+  };
+}
 
 export default {
   async fetch(req, env, ctx): Promise<Response> {
@@ -24,8 +42,10 @@ export default {
     if (req.method === "GET" && url.pathname === "/") return new Response("wh40k rules bot is running");
     if (req.method !== "POST" || url.pathname !== "/interactions") return new Response("Not found", { status: 404 });
 
-    const body = await req.text();
-    if (body.length > MAX_BODY_BYTES) return new Response("Payload too large", { status: 413 });
+    if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return new Response("Payload too large", { status: 413 });
+    const bytes = await req.arrayBuffer();
+    if (bytes.byteLength > MAX_BODY_BYTES) return new Response("Payload too large", { status: 413 });
+    const body = new TextDecoder().decode(bytes);
     const ok = await verifySignature(
       env.DISCORD_PUBLIC_KEY,
       req.headers.get("x-signature-ed25519"),
@@ -34,17 +54,15 @@ export default {
     );
     if (!ok) return new Response("Bad signature", { status: 401 });
 
-    const interaction = JSON.parse(body) as Interaction;
-    const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-    const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
-    return handle(interaction, {
-      store: d1Store(env.DB),
-      search: cloudflareSearch(env),
-      ask: (question, context) => askClaude(client, question, context, model),
-      editOriginal: (appId, token, msg) => editOriginal(appId, token, msg),
-      defer: (work) => ctx.waitUntil(work),
-      now: () => new Date().toISOString(),
-      judgeRoleId: env.JUDGE_ROLE_ID || undefined,
-    });
+    return handle(JSON.parse(body) as Interaction, deps(env, ctx));
   },
-} satisfies ExportedHandler<Env>;
+
+  // Answers /rules questions. One message per batch so nobody waits on someone else's question.
+  async queue(batch, env, ctx): Promise<void> {
+    const d = deps(env, ctx);
+    for (const msg of batch.messages) {
+      await answerJob(msg.body, d); // never throws; failures are posted to Discord
+      msg.ack();
+    }
+  },
+} satisfies ExportedHandler<Env, AnswerJob>;

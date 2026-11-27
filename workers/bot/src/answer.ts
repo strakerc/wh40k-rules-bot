@@ -85,9 +85,8 @@ export async function askClaude(
   };
 }
 
-/** Drop any id the model made up, and add ids it cited inline but forgot to list. */
+/** Ids that exist and were either listed in the JSON or cited inline; made-up ids are dropped. */
 export function citedKeys(answer: string, listed: string[], known: { key: string }[]): string[] {
-  const inline = [...answer.matchAll(/\[([SN]\d+)\]/g)].map((m) => m[1]!);
-  const keys = new Set(known.map((k) => k.key));
-  return known.map((k) => k.key).filter((k) => keys.has(k) && (listed.includes(k) || inline.includes(k)));
+  const inline = new Set([...answer.matchAll(/\b([SN]\d+)\b/g)].map((m) => m[1]!));
+  return known.map((k) => k.key).filter((k) => listed.includes(k) || inline.has(k));
 }

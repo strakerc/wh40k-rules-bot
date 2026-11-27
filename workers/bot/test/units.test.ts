@@ -29,16 +29,18 @@ describe("helpers", () => {
     expect(pageUrl("https://x/a.pdf#page=3", 7)).toBe("https://x/a.pdf#page=7");
   });
 
-  it("isOutdated only when a cited document has a newer file", () => {
+  it("isOutdated when a cited document has a newer file or was removed", () => {
     const c = { doc_versions: JSON.stringify({ a: "a1.pdf", b: "b1.pdf" }) };
     expect(isOutdated(c, { a: "a1.pdf", b: "b1.pdf" })).toBe(false);
     expect(isOutdated(c, { a: "a1.pdf", b: "b2.pdf" })).toBe(true);
-    expect(isOutdated(c, {})).toBe(false); // removed docs don't count as updated
+    expect(isOutdated(c, { a: "a1.pdf" })).toBe(true); // b was withdrawn
+    expect(isOutdated({ doc_versions: "{}" }, {})).toBe(false);
   });
 
   it("citedKeys keeps listed or inline-cited keys that exist, in source order", () => {
     const known = [{ key: "S1" }, { key: "S2" }, { key: "S3" }];
     expect(citedKeys("per [S3] and [S9]", ["S1", "S7"], known)).toEqual(["S1", "S3"]);
+    expect(citedKeys("Yes [S1, S2]", [], known)).toEqual(["S1", "S2"]);
   });
 
   it("truncate respects the limit", () => {

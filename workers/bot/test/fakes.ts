@@ -1,6 +1,6 @@
 import type { Answer } from "../src/answer";
 import type { DiscordMessageBody, Interaction } from "../src/discord";
-import type { Deps } from "../src/handlers";
+import { answerJob, type Deps } from "../src/handlers";
 import type { Context, Search } from "../src/retrieve";
 import type { AnswerRow, ChunkRow, CorrectionRow, Store } from "../src/store";
 
@@ -30,8 +30,8 @@ export class MemoryStore implements Store {
     return ids.flatMap((id) => { const c = this.corrections.get(id); return c && c.status !== "rejected" ? [c] : []; });
   }
   async getCorrection(id: number) { return this.corrections.get(id) ?? null; }
-  async startAnswer(a: { id: string; question: string }) {
-    this.answers.set(a.id, { id: a.id, question: a.question, answer: null, sources: "[]", message_id: null });
+  async startAnswer(a: { id: string; question: string; isPrivate: boolean }) {
+    this.answers.set(a.id, { id: a.id, question: a.question, is_private: a.isPrivate ? 1 : 0, answer: null, sources: "[]", message_id: null });
   }
   async finishAnswer(a: { id: string; answer: string; sources: unknown[]; noteIds: number[] }) {
     const row = this.answers.get(a.id)!;
@@ -59,10 +59,12 @@ export class FakeSearch implements Search {
   ruleHits: { id: string; score: number }[] = [];
   noteHits: { id: string; score: number }[] = [];
   upserted: number[] = [];
+  deleted: number[] = [];
   async embed() { return [0.1, 0.2]; }
   async queryRules() { return this.ruleHits; }
   async queryNotes() { return this.noteHits; }
   async upsertNote(id: number) { this.upserted.push(id); }
+  async deleteNote(id: number) { this.deleted.push(id); }
 }
 
 export function fakeDeps(over: Partial<Deps> = {}) {
@@ -76,6 +78,8 @@ export function fakeDeps(over: Partial<Deps> = {}) {
     store, search,
     ask: async (question, ctx) => { asked.push({ question, ctx }); return answer; },
     editOriginal: async (_a, _t, body) => { edits.push(body); return { id: `msg-${edits.length}` }; },
+    // Stands in for the queue: the job runs after the interaction response, like the real consumer.
+    enqueueAnswer: async (job) => void pending.push(Promise.resolve().then(() => answerJob(job, deps))),
     defer: (p) => void pending.push(p),
     now: () => "2026-11-27T00:00:00.000Z",
     ...over,
@@ -83,7 +87,7 @@ export function fakeDeps(over: Partial<Deps> = {}) {
   return {
     deps, store, search, edits, asked,
     setAnswer: (a: Partial<Answer>) => { answer = { ...answer, ...a }; },
-    settle: () => Promise.all(pending),
+    settle: async () => { while (pending.length) await pending.shift(); },
   };
 }
 

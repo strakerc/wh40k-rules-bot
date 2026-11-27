@@ -4,7 +4,6 @@ import { CORRECT_MESSAGE_COMMAND, Ids, parseId, RULES_COMMAND } from "./commands
 import {
   canModerate,
   displayName,
-
   ephemeral,
   InteractionType,
   invoker,
@@ -24,12 +23,26 @@ import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrie
 import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed } from "./render";
 import type { SourceRef, Store } from "./store";
 
+/** Everything the queue consumer needs to answer a /rules call. The token is valid for 15 minutes. */
+export interface AnswerJob {
+  interactionId: string;
+  applicationId: string;
+  token: string;
+  guildId?: string;
+  channelId?: string;
+  userId: string;
+  question: string;
+  isPrivate: boolean;
+}
+
 export interface Deps {
   store: Store;
   search: Search;
   ask(question: string, ctx: Context): Promise<Answer>;
   editOriginal(applicationId: string, token: string, body: DiscordMessageBody): Promise<{ id: string }>;
-  /** Run work after the response is sent (ctx.waitUntil in the Worker). */
+  /** Answering can take longer than waitUntil allows, so it goes through a queue. */
+  enqueueAnswer(job: AnswerJob): Promise<void>;
+  /** Run short work after the response is sent (ctx.waitUntil in the Worker). */
   defer(work: Promise<unknown>): void;
   now(): string;
   judgeRoleId?: string;
@@ -54,23 +67,29 @@ export async function handle(i: Interaction, deps: Deps): Promise<Response> {
 
 // ---- /rules ----
 
-function rulesCommand(i: Interaction, deps: Deps): Response {
+async function rulesCommand(i: Interaction, deps: Deps): Promise<Response> {
   const question = option(i, "question")?.trim();
   if (!question) return ephemeral("Please include a question.");
   const isPrivate = option(i, "private") === "true";
-  deps.defer(answerLater(i, question, deps));
+  await deps.enqueueAnswer({
+    interactionId: i.id, applicationId: i.application_id, token: i.token, guildId: i.guild_id,
+    channelId: i.channel_id, userId: invoker(i).id, question, isPrivate,
+  });
   return json({
     type: ResponseType.DEFERRED_CHANNEL_MESSAGE,
     data: isPrivate ? { flags: MessageFlags.EPHEMERAL } : {},
   });
 }
 
-export async function answerLater(i: Interaction, question: string, deps: Deps): Promise<void> {
-  const user = invoker(i);
+/** Runs in the queue consumer. Never throws: on any failure it posts an apology instead. */
+export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
+  const { interactionId: id, question } = job;
   let body: DiscordMessageBody;
+  let answered = false;
   try {
     await deps.store.startAnswer({
-      id: i.id, guildId: i.guild_id, channelId: i.channel_id, userId: user.id, question, createdAt: deps.now(),
+      id, guildId: job.guildId, channelId: job.channelId, userId: job.userId, question, isPrivate: job.isPrivate,
+      createdAt: deps.now(),
     });
     const ctx = await retrieve(question, deps.search, deps.store);
     if (!ctx.sources.length && !ctx.notes.length) {
@@ -82,21 +101,26 @@ export async function answerLater(i: Interaction, question: string, deps: Deps):
         .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page }));
       const noteIds = ctx.notes.filter((n) => answer.noteKeys.includes(n.key)).map((n) => n.id);
       await deps.store.finishAnswer({
-        id: i.id, answer: answer.answer, sources, noteIds, confidence: answer.confidence, model: answer.model,
+        id, answer: answer.answer, sources, noteIds, confidence: answer.confidence, model: answer.model,
       });
-      body = renderAnswer(i.id, question, answer, ctx);
+      body = renderAnswer(id, question, answer, ctx);
+      answered = true;
     }
   } catch (err) {
-    console.error(JSON.stringify({ event: "answer_failed", interaction: i.id, error: String(err) }));
+    console.error(JSON.stringify({ event: "answer_failed", interaction: id, error: String(err) }));
     body = err instanceof RefusedError
       ? { content: "I can't answer that one. Try rephrasing it as a rules question." }
       : renderError("please try again in a minute.");
   }
   try {
-    const msg = await deps.editOriginal(i.application_id, i.token, body);
-    await deps.store.setAnswerMessage(i.id, msg.id);
+    const msg = await deps.editOriginal(job.applicationId, job.token, body);
+    // Only real answers can be corrected, so only they are linked to their Discord message.
+    if (answered) await deps.store.setAnswerMessage(id, msg.id);
   } catch (err) {
-    console.error(JSON.stringify({ event: "edit_failed", interaction: i.id, error: String(err) }));
+    console.error(JSON.stringify({ event: "edit_failed", interaction: id, error: String(err) }));
+    // Don't leave the member staring at "thinking…": fall back to a plain message.
+    await deps.editOriginal(job.applicationId, job.token, renderError("please try again in a minute."))
+      .catch((e) => console.error(JSON.stringify({ event: "edit_fallback_failed", interaction: id, error: String(e) })));
   }
 }
 
@@ -134,7 +158,7 @@ async function correctMessageCommand(i: Interaction, deps: Deps): Promise<Respon
   if (!target || target.author.id !== i.application_id) return ephemeral("You can only correct this bot's answers.");
   const answer = (await deps.store.getAnswerByMessage(target.id))
     ?? (target.interaction_metadata ? await deps.store.getAnswer(target.interaction_metadata.id) : null);
-  if (!answer) return ephemeral("I don't have a record of that answer, so I can't attach a correction to it.");
+  if (!answer?.answer) return ephemeral("I don't have a record of that answer, so I can't attach a correction to it.");
   return correctionModal(answer.id, answer.question);
 }
 
@@ -150,7 +174,7 @@ async function component(i: Interaction, deps: Deps): Promise<Response> {
     }
     case "fix": {
       const answer = await deps.store.getAnswer(arg);
-      if (!answer) return ephemeral("That answer is no longer on record.");
+      if (!answer?.answer) return ephemeral("That answer is no longer on record.");
       return correctionModal(answer.id, answer.question);
     }
     case "ok":
@@ -161,6 +185,10 @@ async function component(i: Interaction, deps: Deps): Promise<Response> {
       if (!c) return ephemeral("That correction is no longer on record.");
       const status = kind === "ok" ? "verified" : "rejected";
       await deps.store.reviewCorrection(id, status, user.id, deps.now());
+      if (status === "rejected") {
+        deps.defer(deps.search.deleteNote(id)
+          .catch((err) => console.error(JSON.stringify({ event: "note_delete_failed", id, error: String(err) }))));
+      }
       const label = status === "verified" ? `✅ Verified by ${displayName(i)}` : `❌ Rejected by ${displayName(i)}`;
       // Replace the buttons with the outcome so it can't be reviewed twice by accident.
       return json({
@@ -177,7 +205,7 @@ async function modalSubmit(i: Interaction, deps: Deps): Promise<Response> {
   const { kind, arg } = parseId(i.data?.custom_id ?? "");
   if (kind !== "fixm") return ephemeral("That form has expired.");
   const answer = await deps.store.getAnswer(arg);
-  if (!answer) return ephemeral("That answer is no longer on record.");
+  if (!answer?.answer) return ephemeral("That answer is no longer on record.");
   const correction = modalValue(i, "correction")?.trim();
   const reference = modalValue(i, "reference")?.trim() || null;
   if (!correction) return ephemeral("The correction was empty.");
@@ -196,6 +224,10 @@ async function modalSubmit(i: Interaction, deps: Deps): Promise<Response> {
       .then((v) => deps.search.upsertNote(id, v))
       .catch((err) => console.error(JSON.stringify({ event: "note_index_failed", id, error: String(err) }))),
   );
+  // A correction to a private answer stays private, so the question isn't revealed to the channel.
+  if (answer.is_private) {
+    return ephemeral("Thanks, your correction is saved and will be used in future answers. Because your question was private, it isn't posted in the channel.");
+  }
   return json({
     type: ResponseType.CHANNEL_MESSAGE,
     data: { ...renderCorrectionPosted(id, name, answer.question, correction, reference), allowed_mentions: NO_MENTIONS },

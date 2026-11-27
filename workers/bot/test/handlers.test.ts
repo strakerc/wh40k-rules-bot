@@ -63,6 +63,18 @@ describe("/rules", () => {
     expect(f.edits[0]!.content).not.toContain("boom");
   });
 
+  it("falls back to a plain message when Discord rejects the answer", async () => {
+    let calls = 0;
+    const f = fakeDeps({
+      editOriginal: async () => { if (calls++ === 0) throw new Error("HTTP 400"); return { id: "m" }; },
+    });
+    f.store.chunks.set("doc1:1:0", chunk("doc1:1:0"));
+    f.search.ruleHits = [{ id: "doc1:1:0", score: 0.9 }];
+    await handle(ask("q"), f.deps);
+    await f.settle();
+    expect(calls).toBe(2);
+  });
+
   it("only lists sources the answer cited", async () => {
     const f = fakeDeps();
     f.store.chunks.set("doc1:1:0", chunk("doc1:1:0"));
@@ -142,6 +154,32 @@ describe("corrections", () => {
     expect(f.asked.at(-1)!.ctx.notes).toEqual([]);
   });
 
+  it("a correction to a private answer is saved but not posted in the channel", async () => {
+    const f = fakeDeps();
+    f.store.chunks.set("doc1:1:0", chunk("doc1:1:0"));
+    f.search.ruleHits = [{ id: "doc1:1:0", score: 0.9 }];
+    await handle(ask("secret question", [{ name: "private", type: 5, value: true }]), f.deps);
+    await f.settle();
+    const res = await body(await handle(interaction({
+      type: 5,
+      data: { custom_id: Ids.correctModal("int1"), components: [{ type: 1, components: [{ type: 4, custom_id: "correction", value: "Right ruling here" }] }] },
+    }), f.deps));
+    expect(res.data.flags).toBe(64);
+    expect(JSON.stringify(res)).not.toContain("secret question");
+    expect(f.store.corrections.size).toBe(1);
+  });
+
+  it("error messages can't be corrected", async () => {
+    const f = fakeDeps({ ask: async () => { throw new Error("boom"); } });
+    f.store.chunks.set("doc1:1:0", chunk("doc1:1:0"));
+    f.search.ruleHits = [{ id: "doc1:1:0", score: 0.9 }];
+    await handle(ask("q"), f.deps);
+    await f.settle();
+    const res = await body(await handle(interaction({ type: 3, data: { custom_id: Ids.correct("int1") } }), f.deps));
+    expect(res.type).toBe(ResponseType.CHANNEL_MESSAGE);
+    expect(f.store.answers.get("int1")!.message_id).toBeNull();
+  });
+
   it("the message menu command only works on this bot's answers", async () => {
     const f = await answered();
     const onOther = interaction({
@@ -176,6 +214,8 @@ describe("corrections", () => {
     expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
     expect(f.store.corrections.get(id)!.status).toBe("rejected");
     expect(await f.store.getCorrections([id])).toEqual([]);
+    await f.settle();
+    expect(f.search.deleted).toEqual([id]);
   });
 
   it("a judge role can verify without Manage Messages", async () => {

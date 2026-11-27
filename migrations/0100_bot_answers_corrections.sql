@@ -7,6 +7,7 @@ CREATE TABLE bot_answers (
   channel_id    TEXT,
   user_id       TEXT NOT NULL,
   question      TEXT NOT NULL,
+  is_private    INTEGER NOT NULL DEFAULT 0, -- 1 when asked with private:true (ephemeral reply)
   answer        TEXT,                     -- null until Claude has answered
   sources       TEXT NOT NULL DEFAULT '[]', -- JSON [{chunk_id, doc_id, doc_version, page}] that were cited
   note_ids      TEXT NOT NULL DEFAULT '[]', -- JSON [correction id] that were used
