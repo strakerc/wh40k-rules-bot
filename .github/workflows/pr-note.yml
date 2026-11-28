@@ -1,0 +1,23 @@
+# Every pull request must fill in "What will members notice?" (or say "Nothing"): the bot announces live changes
+# from that section only, so a forgotten one means a change goes live unannounced. Re-runs when the description
+# is edited, so fixing the description is enough.
+name: Release note
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  note:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The body goes through an environment variable, never into the script itself.
+      - run: node workers/bot/scripts/check-pr-note.ts
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
