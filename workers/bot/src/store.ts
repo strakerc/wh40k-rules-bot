@@ -10,6 +10,7 @@ export interface ChunkRow {
   title: string;
   url: string;
   current_file: string;
+  category: string;
 }
 
 export interface CorrectionRow {
@@ -40,7 +41,9 @@ export interface SourceRef {
   chunk_id: string;
   doc_id: string;
   doc_version: string;
+  /** Summaries are web pages with no real page number; their page is a placeholder. */
   page: number;
+  unofficial?: true;
 }
 
 export interface NewCorrection {
@@ -82,7 +85,7 @@ export function d1Store(db: D1Database): Store {
       if (!ids.length) return [];
       const { results } = await db
         .prepare(
-          `SELECT c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file
+          `SELECT c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category
            FROM chunks c JOIN documents d ON d.object_id = c.doc_id
            WHERE c.id IN (${placeholders(ids.length)}) AND d.removed_at IS NULL AND c.doc_version = d.file`,
         )

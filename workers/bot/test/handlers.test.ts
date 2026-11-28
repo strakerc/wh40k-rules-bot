@@ -42,6 +42,24 @@ describe("/rules", () => {
     expect(JSON.parse(saved.sources)).toEqual([{ chunk_id: "doc1:12:0", doc_id: "doc1", doc_version: "core_v1.pdf", page: 12 }]);
   });
 
+  it("links a Rapid Ingress summary as its web page and marks it unofficial", async () => {
+    const f = fakeDeps();
+    f.store.chunks.set("ri::bd:1:0", chunk("ri::bd:1:0", {
+      doc_id: "ri::bd", page: 1,
+      title: "Rapid Ingress summary: Battlefield Dominance", heading: "How to play it: Game plan",
+      url: "https://rapidingress.com/40k-missions/bd", category: "rapid-ingress",
+    }));
+    f.search.ruleHits = [{ id: "ri::bd:1:0", score: 0.9 }];
+    await handle(ask("How do I play Battlefield Dominance?"), f.deps);
+    await f.settle();
+    const src = f.asked[0]!.ctx.sources[0]!;
+    expect(src.unofficial).toBe(true);
+    expect(src.url).toBe("https://rapidingress.com/40k-missions/bd");
+    const refs = (f.edits[0] as any).embeds[0].fields[0].value as string;
+    expect(refs).toContain("[Rapid Ingress summary: Battlefield Dominance, How to play it: Game plan](https://rapidingress.com/40k-missions/bd)");
+    expect(refs).not.toContain("p. 1");
+  });
+
   it("is ephemeral when private is set", async () => {
     const f = fakeDeps();
     const res = await body(await handle(ask("q?", [{ name: "private", type: 5, value: true }]), f.deps));

@@ -15,14 +15,26 @@ function linkText(s: string, max: number): string {
   return plain.replace(/[\\`*_~|]/g, "\\$&");
 }
 
-/** "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one. */
+/**
+ * "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one.
+ * A community summary is a web page, so it has no page number and always says it is a summary.
+ */
 export function citationLabel(s: Source, docMax = 60, headingMax = 60): string {
   const section = s.heading ? `, ${linkText(s.heading, headingMax)}` : "";
+  if (s.unofficial) {
+    const title = /^rapid ingress summary\b/i.test(s.docTitle) ? s.docTitle : `Rapid Ingress summary: ${s.docTitle}`;
+    return `${linkText(title, docMax)}${section}`;
+  }
   return `${linkText(s.docTitle, docMax)}, p. ${s.page}${section}`;
 }
 
+/** Parentheses and spaces would end a Markdown link early; summary links are third-party web addresses. */
+export function linkUrl(url: string): string {
+  return url.replace(/[()\s]/g, (c) => encodeURIComponent(c).replace("(", "%28").replace(")", "%29"));
+}
+
 export function referenceLine(s: Source): string {
-  return `[${citationLabel(s, 120, 120)}](${s.url})`;
+  return `[${citationLabel(s, 120, 120)}](${linkUrl(s.url)})`;
 }
 
 function noteTag(n: Note): string {
@@ -61,7 +73,7 @@ function keysIn(run: string): string[] {
 /**
  * Splits an answer into plain text and readable citations. Claude cites sources as [S1] and notes as [N1]; members
  * shouldn't have to decode those, so each run becomes "(Core Rules, p. 12, 3.2 Lone Operative)", linked to the PDF
- * at that page, or "(correction by Al)". Keys that don't match anything given to Claude are dropped.
+ * at that page (a Rapid Ingress summary links to its web page instead), or "(correction by Al)". Keys that don't match anything given to Claude are dropped.
  */
 function citationPieces(text: string, ctx: Context): { text: string; atomic: boolean }[] {
   const sources = new Map(ctx.sources.map((s) => [s.key, s]));
@@ -73,7 +85,7 @@ function citationPieces(text: string, ctx: Context): { text: string; atomic: boo
     last = m.index + m[0].length;
     const labels = keysIn(m[2]!).flatMap((key) => {
       const s = sources.get(key);
-      if (s) return [`[${citationLabel(s)}](${s.url})`];
+      if (s) return [`[${citationLabel(s)}](${linkUrl(s.url)})`];
       const n = notes.get(key);
       return n ? [noteTag(n)] : [];
     });
