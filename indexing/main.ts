@@ -3,7 +3,7 @@
 import { appendFileSync } from "node:fs";
 import { Cloudflare } from "./cloudflare";
 import { pdfLoader, r2Archive, restCardStore, restDeps, restJobStore } from "./deps";
-import { CATEGORY as FP_CATEGORY, faqPages, keptWhole } from "./factionPacks";
+import { CATEGORY as FP_CATEGORY, updatesAndFaqPages, keptWhole } from "./factionPacks";
 import { CATEGORY as RI_CATEGORY, cardLoader, checkRapidIngress, type Card } from "./rapidIngress";
 import { runIndexing, summary } from "./run";
 
@@ -50,10 +50,10 @@ else try {
 }
 const openPdf = pdfLoader({ archive: r2Archive(cf, warn), warn });
 const openCard = cardLoader(cards);
-// Faction packs are out of date apart from their FAQs (see factionPacks.ts).
+// Faction packs are out of date apart from their Rules Updates and FAQs (see factionPacks.ts).
 const open: Parameters<typeof restDeps>[1] = async (doc) =>
   doc.category === RI_CATEGORY ? openCard(doc)
-  : doc.category === FP_CATEGORY && !keptWhole(doc.title) ? faqPages(await openPdf(doc))
+  : doc.category === FP_CATEGORY && !keptWhole(doc.title) ? updatesAndFaqPages(await openPdf(doc))
   : openPdf(doc);
 
 const report = await runIndexing(restDeps(cf, open), restJobStore(cf), {

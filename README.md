@@ -38,7 +38,7 @@ Indexing runs in GitHub Actions ([`Index rules PDFs`](.github/workflows/index.ym
 
 Workers AI's free allowance is 10,000 neurons a day, so each run embeds at most `CHUNK_BUDGET` (850) chunks and then pauses; the next run carries on where it stopped. The first full index takes two to three days; after that, an update is usually indexed within six hours. Terrain footprint PDFs are maps, so they are skipped. A document gets up to 3 attempts per version, counting runs that died part-way. Progress is in the `index_jobs` table and on each run's summary page; `GET /index-status` on the Worker summarises it. To rebuild, run the workflow by hand with `force` set to `all` or one document id.
 
-Faction packs are indexed for their FAQ pages only, since their detachments and datasheets are out of date (Chaos Daemons is current and is indexed whole). Running the workflow with `force` set to `faction-packs` removes everything indexed for those packs and indexes them again.
+Faction packs are indexed for their Rules Updates and FAQ pages only, since their detachments and datasheets are out of date (Chaos Daemons is current and is indexed whole). Running the workflow with `force` set to `faction-packs` removes everything indexed for those packs and indexes them again.
 
 The repo and its Actions logs are public, so the script logs only titles and counts, and the workflow uploads no artifacts.
 

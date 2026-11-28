@@ -231,8 +231,8 @@ export function restJobStore(cf: Cloudflare): JobStore {
 }
 
 /**
- * Removes everything indexed for the faction packs that are now indexed for their FAQs
- * only (all but the packs kept whole), and forgets their progress so they are indexed
+ * Removes everything indexed for the faction packs that are now indexed for their Rules Updates and
+ * FAQs only (all but the packs kept whole), and forgets their progress so they are indexed
  * again from the start. Vectors go before their D1 rows, since the rows are how they're found.
  */
 export async function purgeFactionPacks(cf: Pick<Cloudflare, "query" | "deleteVectors">): Promise<number> {

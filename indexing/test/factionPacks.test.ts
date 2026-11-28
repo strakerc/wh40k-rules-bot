@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PageText, PdfHandle } from "../../workers/ingest/src/extract";
 import { purgeFactionPacks } from "../deps";
-import { faqPages, keptWhole } from "../factionPacks";
+import { keptWhole, updatesAndFaqPages } from "../factionPacks";
 
 const page = (n: number, ...texts: string[]): PageText => ({ page: n, lines: texts.map((text, i) => ({ text, size: i === 0 ? 18 : 10 })) });
 
@@ -27,25 +27,35 @@ const pack = [
   page(11, "FAQS", "Not reached"),
 ];
 
-describe("faqPages", () => {
-  it("keeps the FAQ heading onwards, up to the Legends pages, with real page numbers", async () => {
+describe("updatesAndFaqPages", () => {
+  it("keeps the Rules Updates heading onwards, up to the Legends pages, with real page numbers", async () => {
     const src = handle(pack);
-    const faq = await faqPages(src);
+    const kept = await updatesAndFaqPages(src);
     expect(src.closed).toBe(true);
-    expect(faq.numPages).toBe(2);
-    expect(await faq.page(1)).toEqual({ page: 8, lines: [{ text: "FAQS", size: 10 }, { text: "Q: Can this happen? A: Yes.", size: 10 }] });
-    expect((await faq.page(2)).page).toBe(9);
-    await expect(faq.page(3)).rejects.toThrow();
+    expect(kept.numPages).toBe(3);
+    expect(await kept.page(1)).toEqual(pack[2]);
+    expect((await kept.page(2)).page).toBe(8);
+    expect((await kept.page(3)).page).toBe(9);
+    await expect(kept.page(4)).rejects.toThrow();
   });
 
-  it("has no pages for a pack without FAQs", async () => {
-    const faq = await faqPages(handle([page(1, "CONTENTS", "FAQs 2"), page(2, "DETACHMENT", "Rules")]));
-    expect(faq.numPages).toBe(0);
+  it("starts at an FAQ heading part-way down a page when there are no Rules Updates", async () => {
+    const kept = await updatesAndFaqPages(handle([page(1, "CONTENTS", "FAQs 2"), page(2, "DATASHEETS", "Old text", "FAQS", "Q: A?")]));
+    expect(kept.numPages).toBe(1);
+    expect(await kept.page(1)).toEqual({ page: 2, lines: [{ text: "FAQS", size: 10 }, { text: "Q: A?", size: 10 }] });
   });
 
-  it("doesn't take a sentence that starts with FAQs as the heading", async () => {
-    const faq = await faqPages(handle([page(1, "X"), page(2, "DETACHMENT", "FAQs for this detachment are published separately on the website")]));
-    expect(faq.numPages).toBe(0);
+  it("has no pages for a pack with neither", async () => {
+    const kept = await updatesAndFaqPages(handle([page(1, "CONTENTS", "FAQs 2"), page(2, "DETACHMENT", "Rules")]));
+    expect(kept.numPages).toBe(0);
+  });
+
+  it("doesn't take a sentence that mentions FAQs or rules updates as the heading", async () => {
+    const kept = await updatesAndFaqPages(handle([
+      page(1, "X"),
+      page(2, "DETACHMENT", "FAQs for this detachment are published separately on the website", "See the latest balance dataslate for rules updates"),
+    ]));
+    expect(kept.numPages).toBe(0);
   });
 });
 
