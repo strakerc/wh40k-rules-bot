@@ -60,6 +60,8 @@ export interface FeedbackStore {
   /** Replies not sorted yet, and corrections whose review card still has to be shown (fewer than maxAttempts failures). */
   unsortedReplies(limit: number, maxAttempts: number): Promise<ReplyToSort[]>;
   markReply(messageId: string, kind: ReplyKind, at: string, correctionId?: number): Promise<void>;
+  /** Marks every unsorted reply with no text (the Message Content intent is off) as unreadable. One query. */
+  markEmptyRepliesUnreadable(at: string): Promise<void>;
   /** Counts a failed attempt to sort a reply; returns the attempts so far. */
   replySortFailed(messageId: string): Promise<number>;
   /** A token if this run now holds the lock, else null. A crashed holder's lock expires after ttlMs. */
@@ -187,6 +189,13 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
            WHERE message_id = ?1`,
         )
         .bind(messageId, kind, at, correctionId ?? null)
+        .run();
+    },
+
+    async markEmptyRepliesUnreadable(at) {
+      await db
+        .prepare("UPDATE bot_replies SET kind = 'unreadable', classified_at = ?1 WHERE classified_at IS NULL AND trim(content) = ''")
+        .bind(at)
         .run();
     },
 

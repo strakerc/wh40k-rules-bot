@@ -75,13 +75,15 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Check the new version is healthy
         if: steps.deploy.outcome == 'success'
+        # Well inside the 10 minutes a version waits before announcing anything.
+        timeout-minutes: 4
         env:
           VERSION: ${{ steps.deploy.outputs.version }}
         run: |
           # Wait for the new version itself to answer: for a few seconds the old one may still serve requests.
           if [ -z "$VERSION" ]; then echo "::warning::Couldn't read the new version id; checking health only."; fi
           for i in $(seq 1 12); do
-            body=$(curl -fsS "$BOT_URL/health" || true)
+            body=$(curl -fsS --connect-timeout 5 --max-time 10 "$BOT_URL/health" || true)
             if echo "$body" | grep -q '"ok":true' && { [ -z "$VERSION" ] || echo "$body" | grep -q "\"version\":\"$VERSION\""; }; then
               echo "Healthy: $body"; exit 0
             fi

@@ -103,8 +103,8 @@ export function botApi(botToken: string, guildId: string, fetcher: typeof fetch 
 export function matchChannel(channels: Channel[], wanted: string): { channel: Channel } | { error: string; status: 404 | 409 } {
   const key = wanted.trim().replace(/^#/, "").toLowerCase();
   const matches = channels.filter((c) => POSTABLE_CHANNEL_TYPES.has(c.type) && (c.id === key || c.name.toLowerCase() === key));
-  if (matches.length > 1) return { error: `Several channels are named "${key}"; use the channel id`, status: 409 };
+  if (matches.length > 1) return { error: `Several channels are named "${wanted.trim()}"; use the channel id`, status: 409 };
   const channel = matches[0];
-  if (!channel) return { error: `No text channel "${key}" in the server`, status: 404 };
+  if (!channel) return { error: `No text channel "${wanted.trim()}" in the server`, status: 404 };
   return { channel };
 }

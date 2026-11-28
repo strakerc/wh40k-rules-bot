@@ -71,7 +71,8 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
 
 async function health(env: Env): Promise<Response> {
   try {
-    await env.DB.prepare("SELECT (SELECT count(*) FROM bot_answers) + (SELECT count(*) FROM bot_releases) AS n").first();
+    // Both tables exist (the migrations ran); constant cost, whatever their size.
+    await env.DB.prepare("SELECT (SELECT 1 FROM bot_answers LIMIT 1) AS a, (SELECT 1 FROM bot_releases LIMIT 1) AS r").first();
     return Response.json({ ok: true, version: env.CF_VERSION_METADATA?.id ?? null });
   } catch {
     return Response.json({ ok: false }, { status: 503 });

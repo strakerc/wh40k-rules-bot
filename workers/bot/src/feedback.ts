@@ -59,7 +59,7 @@ export interface FeedbackSummary {
   reactionsChecked: number;
   sorted: number;
   corrections: number;
-  stoppedEarly?: "rate_limited" | "budget";
+  stoppedEarly?: "rate_limited" | "budget" | "error";
 }
 
 class OutOfBudget extends Error {}
@@ -75,18 +75,24 @@ function spend(d: FeedbackDeps, requests: number, queries: number): void {
   d.budget.queries -= queries;
 }
 
+/** Takes what an earlier `has` check already set aside, so a step under way is never cut off half done. */
+function take(d: FeedbackDeps, requests: number, queries: number): void {
+  d.budget.requests -= requests;
+  d.budget.queries -= queries;
+}
+
 function log(event: string, data: Record<string, unknown>): void {
   console.log(JSON.stringify({ event, ...data }));
 }
 
 /** Kept back while replies are read, so sorting them always gets a turn. */
-const SORT_RESERVE: Budget = { requests: REPLIES_SORTED_PER_RUN * 3, queries: 1 + REPLIES_SORTED_PER_RUN * 4 };
+const SORT_RESERVE: Budget = { requests: REPLIES_SORTED_PER_RUN * 3, queries: 2 + REPLIES_SORTED_PER_RUN * 4 };
 /** Kept back while replies are read and sorted, so at least one reaction check gets a turn. */
 const REACTIONS_RESERVE: Budget = { requests: 1, queries: 2 + MAX_EMOJI + 2 };
 
 /**
  * Runs one stage with `reserve` held back for the stages after it. A stage that runs out of budget or time,
- * or that Discord rate limits, stops there (it carries on next run) and the later stages still run.
+ * that Discord rate limits, or that fails stops there (it carries on next run), and the later stages still run.
  */
 async function stage(d: FeedbackDeps, reserve: Budget, summary: FeedbackSummary, run: () => Promise<void>): Promise<void> {
   d.budget.requests -= reserve.requests;
@@ -96,7 +102,10 @@ async function stage(d: FeedbackDeps, reserve: Budget, summary: FeedbackSummary,
   } catch (err) {
     if (err instanceof OutOfBudget) summary.stoppedEarly ??= "budget";
     else if (err instanceof RateLimitedError) summary.stoppedEarly = "rate_limited";
-    else throw err;
+    else {
+      log("feedback_stage_failed", { error: String(err) });
+      summary.stoppedEarly = "error";
+    }
   } finally {
     d.budget.requests += reserve.requests;
     d.budget.queries += reserve.queries;
@@ -212,8 +221,20 @@ async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSu
   }
 }
 
+function parseSources(json: string): SourceRef[] {
+  try {
+    const v = JSON.parse(json || "[]") as unknown;
+    return Array.isArray(v) ? (v as SourceRef[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<void> {
-  spend(d, 0, 1);
+  // Discord hides other people's text from bots without the Message Content intent: those are set aside
+  // all at once, so they don't take the places of replies Claude can sort.
+  spend(d, 0, 2);
+  await d.feedback.markEmptyRepliesUnreadable(d.now());
   for (const r of await d.feedback.unsortedReplies(REPLIES_SORTED_PER_RUN, MAX_SORT_ATTEMPTS)) {
     if (r.kind === "correction_unshown") {
       await retryCard(d, r);
@@ -237,7 +258,7 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       // Claude may just be busy: try again on later runs, but don't retry a refusal or loop forever.
       const attempts = err instanceof RefusedError ? MAX_SORT_ATTEMPTS : await d.feedback.replySortFailed(r.message_id);
       if (attempts >= MAX_SORT_ATTEMPTS) {
-        if (!(err instanceof RefusedError)) spend(d, 0, 1);
+        if (!(err instanceof RefusedError)) take(d, 0, 1);
         await d.feedback.markReply(r.message_id, "other", d.now());
       }
       continue;
@@ -249,12 +270,12 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
     }
     // Marked as sorted before the note is made, so a crash can lose a note but never make one twice.
     await d.feedback.markReply(r.message_id, "correction", d.now());
-    spend(d, 2, 2);
+    take(d, 2, 2); // set aside by the check before Claude
     // Credit the member by their server nickname, like corrections made with the button.
     const name = (await d.api.memberName(r.author_id).catch(() => null)) || r.author_name;
     const correction = verdict.correction.slice(0, 1500);
     const reference = verdict.reference ? verdict.reference.slice(0, 200) : null;
-    const cited = JSON.parse(r.sources || "[]") as SourceRef[];
+    const cited = parseSources(r.sources);
     const id = await d.store.addCorrection({
       answerId: r.answer_id, question: r.question, correction, reference, authorId: r.author_id, authorName: name,
       docVersions: Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version])), createdAt: d.now(), source: "reply",
@@ -282,6 +303,13 @@ async function showCard(
     });
   } catch (err) {
     log("correction_post_failed", { id, error: String(err) });
+    // No answer or a 5xx may come after Discord took the card: count it as shown rather than post it twice.
+    const refused = err instanceof RateLimitedError || (err instanceof DiscordHttpError && err.status >= 400 && err.status < 500);
+    if (!refused) {
+      await d.feedback.markReply(r.message_id, "correction", d.now(), id);
+      await indexNote(d, id, r.question, c.correction);
+      return;
+    }
     if (c.retry) {
       // Never shown, so never used in answers. Logged so the weekly review can see it.
       if ((await d.feedback.replySortFailed(r.message_id)) >= MAX_SORT_ATTEMPTS) log("correction_card_given_up", { id, reply: r.message_id });
@@ -290,8 +318,12 @@ async function showCard(
     return;
   }
   await d.feedback.markReply(r.message_id, "correction", d.now(), id);
+  await indexNote(d, id, r.question, c.correction);
+}
+
+async function indexNote(d: FeedbackDeps, id: number, question: string, correction: string): Promise<void> {
   try {
-    await d.search.upsertNote(id, await d.search.embed(noteEmbeddingText(r.question, c.correction)));
+    await d.search.upsertNote(id, await d.search.embed(noteEmbeddingText(question, correction)));
   } catch (err) {
     log("note_index_failed", { id, error: String(err) });
   }

@@ -36,6 +36,7 @@ class MemoryFeedbackStore implements FeedbackStore {
   async setReactions(id: string, counts: { emoji: string; count: number }[]) { this.reactions.set(id, counts); this.checked.add(id); }
   async markReactionsChecked(id: string, at: string) { this.checked.add(id); this.checkedAt.set(id, at); }
   async pauseChannel(c: string, _from: string, until: string) { this.paused.set(c, until); }
+  async markEmptyRepliesUnreadable() { for (const r of this.replies.values()) if (!r.kind && !r.content.trim()) r.kind = "unreadable"; }
   async replySortFailed(id: string) { const r = this.replies.get(id)!; r.attempts = (r.attempts ?? 0) + 1; return r.attempts; }
   notes = new Map<number, { correction: string; reference: string | null; author_name: string }>();
   async unsortedReplies(limit: number, max: number): Promise<ReplyToSort[]> {
@@ -113,7 +114,7 @@ describe("collectFeedback", () => {
     expect(f.feedback.cursors.get("c1")).toBe("104");
     expect(f.api.afterCalls).toEqual(["100"]); // started from the answer itself
 
-    await collectFeedback(f.d);
+    await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } }); // the next run has a new budget
     expect(f.api.afterCalls).toEqual(["100", "104"]);
     expect(f.feedback.replies.size).toBe(1);
   });
@@ -237,8 +238,8 @@ describe("collectFeedback", () => {
   });
 
   it("saves only the replies its database budget allows and starts the next run at the first one left", async () => {
-    // 5 for reading; 27 are kept back for sorting and a reaction check.
-    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 + 27 } });
+    // 5 for reading; 28 are kept back for sorting and a reaction check.
+    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 + 28 } });
     f.api.channel = ["101", "102", "103", "104", "105"].map((id) => msg(id, { content: "x", message_reference: { message_id: "100" } }));
     await collectFeedback(f.d);
     expect([...f.feedback.replies.keys()]).toEqual(["101", "102"]); // 2 reads + 2 replies + the cursor
@@ -263,6 +264,22 @@ describe("collectFeedback", () => {
     expect(f.api.posted).toHaveLength(1);
     expect(f.search.upserted).toEqual([1]);
     expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
+  });
+
+  it("counts a card Discord didn't answer for as shown, so it is never posted twice", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
+    f.api.postMessage = async () => { throw new DiscordHttpError(0, "timed out"); };
+    f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
+    expect(f.search.upserted).toEqual([1]);
+  });
+
+  it("still checks reactions when sorting fails unexpectedly", async () => {
+    const f = feedbackDeps();
+    f.feedback.unsortedReplies = async () => { throw new Error("D1 hiccup"); };
+    const s = await collectFeedback(f.d);
+    expect(s).toMatchObject({ stoppedEarly: "error", reactionsChecked: 1 });
   });
 
   it("stops trying a review card after three failures", async () => {
