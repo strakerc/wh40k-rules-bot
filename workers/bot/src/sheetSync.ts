@@ -11,13 +11,13 @@
 //
 // Who wins: names and armies are compared with what both sides last agreed on (sheet_real_name, sheet_armies), so a
 // change on one side is copied to the other. If both changed, the sheet wins, unless the member set it themselves with
-// /me, which always wins. Tidbits added in Discord are copied into the sheet once; deleting one from the sheet then
+// /me, which always wins. An empty cell never clears anything (it is refilled); typing "none" clears it. Tidbits added in Discord are copied into the sheet once; deleting one from the sheet then
 // deletes it from the bot. Tidbits a member removed in Discord are cleared from the sheet. A member missing from the
 // sheet gets a row with everything the bot has, so deleting a row never deletes anything (clear the cells instead).
 // Members wiped with /roster forget get their cells cleared and never come back as a row.
 
 import { LIMITS, normalizeArmies, tidbitKey } from "./members.ts";
-import { SHEET_SYNC_SQL, sheetRowsFromGrid, withKeys, type SheetRow } from "./sheet.ts";
+import { SHEET_TIDBIT_STATEMENTS, sheetRowsFromGrid, withKeys, type SheetRow } from "./sheet.ts";
 
 export interface SnapshotMember {
   id: string;
@@ -28,10 +28,9 @@ export interface SnapshotMember {
   armies: string | null;
   armiesSource: string | null;
   forgotten: number;
+  /** What both sides last agreed on, JSON-encoded ('"Alex"' or 'null'); null if they never have. */
   baseName: string | null;
   baseArmies: string | null;
-  /** When the sheet and the bot last agreed on this member; null before the first two-way sync. */
-  synced: string | null;
 }
 export interface SnapshotTidbit { tid: number; member: string; text: string; fromSheet: number; syncedAt: string | null }
 export interface Snapshot { members: SnapshotMember[]; tidbits: SnapshotTidbit[]; removals: { member: string; key: string }[] }
@@ -41,7 +40,7 @@ export const SNAPSHOT_SQL = `SELECT json_object(
   'members', json((SELECT json_group_array(json_object(
       'id', user_id, 'username', username, 'display', display_name, 'name', real_name, 'nameSource', real_name_source,
       'armies', armies, 'armiesSource', armies_source, 'forgotten', forgotten,
-      'baseName', sheet_real_name, 'baseArmies', sheet_armies, 'synced', sheet_synced_at)) FROM bot_members)),
+      'baseName', sheet_real_name, 'baseArmies', sheet_armies)) FROM bot_members)),
   'tidbits', json((SELECT json_group_array(json_object('tid', id, 'member', user_id, 'text', text, 'fromSheet', from_sheet, 'syncedAt', sheet_synced_at))
       FROM (SELECT t.id, m.user_id, t.text, t.source_ref IS 'sheet' AS from_sheet, t.sheet_synced_at
             FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id ORDER BY t.id))),
@@ -53,10 +52,10 @@ export const SNAPSHOT_SQL = `SELECT json_object(
 export interface Plan {
   /** Names and armies the sheet changed. `from` is the bot's value when the snapshot was taken: nothing is written if it changed since. */
   fields: { id: string; name?: { from: string | null; to: string | null }; armies?: { from: string | null; to: string | null } }[];
-  /** What both sides hold once the sync is done, for every member with a row. */
-  base: { id: string; name: string | null; armies: string | null }[];
-  /** Tidbits from Discord the admin deleted from the sheet, with the fingerprint that keeps them from coming back. */
-  drop: { tid: number; key: string }[];
+  /** What both sides hold once the sync is done, for every member with a row. No armies when the sheet has no Armies column. */
+  base: { id: string; name: string | null; armies?: string | null }[];
+  /** Tidbits from Discord the admin deleted from the sheet. */
+  drop: { tid: number }[];
   /** Tidbits from Discord now in the sheet. */
   exported: number[];
 }
@@ -75,7 +74,7 @@ export interface MergeResult {
 }
 
 /** The tidbit statements of SHEET_SYNC_SQL: drop sheet tidbits no longer in the sheet, add new ones. ?1 = rows, ?2 = now. */
-export const SHEET_TIDBIT_SQL = SHEET_SYNC_SQL.slice(3);
+export const SHEET_TIDBIT_SQL = SHEET_TIDBIT_STATEMENTS;
 
 /** Run in order with ?1 = JSON.stringify(plan) and ?2 = now. Each write re-checks that the member hasn't changed it meanwhile. */
 export const TWO_WAY_SQL = [
@@ -91,19 +90,16 @@ export const TWO_WAY_SQL = [
      AND bot_members.forgotten = 0 AND bot_members.armies_source IS NOT 'self'
      AND bot_members.armies IS json_extract(c.value, '$.armies.from')`,
   // What both sides now agree on. Only where the bot really holds it, so a change that raced the sync is seen next time.
-  `UPDATE bot_members SET sheet_real_name = real_name, sheet_synced_at = ?2
+  // Each field on its own, so a field that raced the sync keeps its old base and is looked at again next time.
+  `UPDATE bot_members SET sheet_real_name = json_quote(real_name), sheet_synced_at = ?2
    FROM json_each(?1, '$.base') b
    WHERE bot_members.user_id = json_extract(b.value, '$.id') AND bot_members.forgotten = 0
      AND bot_members.real_name IS json_extract(b.value, '$.name')`,
-  `UPDATE bot_members SET sheet_armies = armies, sheet_synced_at = ?2
+  `UPDATE bot_members SET sheet_armies = json_quote(armies), sheet_synced_at = ?2
    FROM json_each(?1, '$.base') b
    WHERE bot_members.user_id = json_extract(b.value, '$.id') AND bot_members.forgotten = 0
-     AND bot_members.armies IS json_extract(b.value, '$.armies')`,
-  // Discord tidbits deleted from the sheet: keep a fingerprint only, then delete them.
-  `INSERT OR IGNORE INTO bot_member_tidbit_removals (member_id, text_key, removed_at)
-   SELECT t.member_id, json_extract(d.value, '$.key'), ?2
-   FROM json_each(?1, '$.drop') d JOIN bot_member_tidbits t ON t.id = json_extract(d.value, '$.tid')
-   WHERE t.sheet_synced_at IS NOT NULL AND t.source_ref IS NOT 'sheet'`,
+     AND json_type(b.value, '$.armies') IS NOT NULL AND bot_members.armies IS json_extract(b.value, '$.armies')`,
+  // Discord tidbits the admin deleted from the sheet. No removal fingerprint: the admin may type one back in later.
   `DELETE FROM bot_member_tidbits
    WHERE sheet_synced_at IS NOT NULL AND source_ref IS NOT 'sheet' AND ?2 IS NOT NULL
      AND id IN (SELECT json_extract(value, '$.tid') FROM json_each(?1, '$.drop'))`,
@@ -114,16 +110,22 @@ export const TWO_WAY_SQL = [
 const WIPED_NOTE = "Wiped from the bot";
 const DISCORD_ID = /^\d{17,20}$/;
 
-/** Which side's value both end up with. */
-function decide(sheet: string | null, bot: string | null, source: string | null, m: SnapshotMember, base: string | null, newRow: boolean): "sheet" | "bot" {
-  if (sheet === bot || newRow || source === "self") return "bot";
-  if (m.synced) {
+/**
+ * Which side's value both end up with. `sheet` is undefined for an empty cell, which never clears anything (a sort or
+ * a retyped row can't wipe a name); "none" in the cell is null, which does. `base` is undefined before the first sync.
+ */
+function decide(sheet: string | null | undefined, bot: string | null, source: string | null, base: string | null | undefined, newRow: boolean): "sheet" | "bot" {
+  if (sheet === undefined || sheet === bot || newRow || source === "self") return "bot";
+  if (base !== undefined) {
     if (sheet === base) return "bot"; // only the bot changed
     return "sheet"; // only the sheet changed, or both did: the admin's sheet wins
   }
-  // First two-way sync: the one-way rules. An empty cell takes the bot's value, and so does /roster name or /roster armies.
-  return sheet === null || source === "admin" ? "bot" : "sheet";
+  // First two-way sync: the one-way rules, where /roster name and /roster armies beat the sheet.
+  return source === "admin" ? "bot" : "sheet";
 }
+
+/** A stored base: undefined if never synced. */
+const baseOf = (stored: string | null): string | null | undefined => (stored === null ? undefined : (JSON.parse(stored) as string | null));
 
 const lower = (s: string) => s.toLowerCase();
 
@@ -169,7 +171,9 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
   // Each row's new cells, in the sheet's current columns plus a tidbit list of any length.
   type Out = { row: number; cells: string[]; tidbits: string[] };
   const outs: Out[] = [];
-  const cellsOf = (row: number) => Array.from({ length: width }, (_, i) => (grid[row]?.[i] ?? "").trim());
+  // Only the columns the sync manages are trimmed; Notes and any other column are kept exactly as typed.
+  const managed = new Set([idCol, nameCol, armiesCol, userCol, displayCol, ...tidbitCols].filter((c) => c >= 0));
+  const cellsOf = (row: number) => Array.from({ length: width }, (_, i) => (managed.has(i) ? (grid[row]?.[i] ?? "").trim() : grid[row]?.[i] ?? ""));
   let nextRow = grid.length;
   const plan: Plan = { fields: [], base: [], drop: [], exported: [] };
   const counts = { added: 0, toSheet: 0, toBot: 0, tidbitsOut: 0, tidbitsDropped: 0, tidbitsCleared: 0, wiped: 0 };
@@ -186,7 +190,8 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
       const cells = cellsOf(existing);
       const had = [nameCol, armiesCol, userCol, displayCol, ...tidbitCols].some((c) => c >= 0 && cells[c]);
       for (const c of [nameCol, armiesCol, userCol, displayCol, ...tidbitCols]) if (c >= 0) cells[c] = "";
-      if (had && notesCol >= 0) cells[notesCol] = WIPED_NOTE;
+      // The admin's own note is kept; the reminder only goes in an empty Notes cell.
+      if (had && notesCol >= 0 && !cells[notesCol]!.trim()) cells[notesCol] = WIPED_NOTE;
       if (had) counts.wiped++;
       outs.push({ row: existing, cells, tidbits: [] });
       continue;
@@ -200,28 +205,28 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
 
     // Real name and armies.
     const typedName = cells[nameCol]!.slice(0, LIMITS.realName);
-    const sheetName = !typedName || /^none$/i.test(typedName) ? null : typedName;
+    const sheetName = !typedName ? undefined : /^none$/i.test(typedName) ? null : typedName;
     let name = m.name;
-    if (decide(sheetName, m.name, m.nameSource, m, m.baseName, newRow) === "sheet") {
+    if (sheetName !== undefined && decide(sheetName, m.name, m.nameSource, baseOf(m.baseName), newRow) === "sheet") {
       name = sheetName;
       plan.fields.push({ id: m.id, name: { from: m.name, to: sheetName } });
       counts.toBot++;
-    } else if (sheetName !== m.name) counts.toSheet++;
+    } else if ((sheetName ?? null) !== m.name) counts.toSheet++;
     cells[nameCol] = name ?? "";
     let armies = m.armies;
     if (armiesCol >= 0) {
       const typed = cells[armiesCol]!;
-      const sheetArmies = /^\s*none\s*$/i.test(typed) ? null : normalizeArmies(typed);
-      if (decide(sheetArmies, m.armies, m.armiesSource, m, m.baseArmies, newRow) === "sheet") {
+      const sheetArmies = /^\s*none\s*$/i.test(typed) ? null : (normalizeArmies(typed) ?? undefined);
+      if (sheetArmies !== undefined && decide(sheetArmies, m.armies, m.armiesSource, baseOf(m.baseArmies), newRow) === "sheet") {
         armies = sheetArmies;
         const f = plan.fields.find((x) => x.id === m.id);
         if (f) f.armies = { from: m.armies, to: sheetArmies };
         else plan.fields.push({ id: m.id, armies: { from: m.armies, to: sheetArmies } });
         counts.toBot++;
-      } else if (sheetArmies !== m.armies) counts.toSheet++;
+      } else if ((sheetArmies ?? null) !== m.armies) counts.toSheet++;
       cells[armiesCol] = armies ?? "";
     }
-    plan.base.push({ id: m.id, name, armies });
+    plan.base.push(armiesCol >= 0 ? { id: m.id, name, armies } : { id: m.id, name });
 
     // Tidbits: keep the sheet's own order, drop what members removed in Discord, then add what's new from Discord.
     const mine = tidbitsBy.get(m.id) ?? [];
@@ -240,7 +245,7 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
       }
       if (t.fromSheet && !newRow) continue; // deleted from the sheet: SHEET_TIDBIT_SQL drops it
       if (!t.fromSheet && t.syncedAt && !newRow) {
-        plan.drop.push({ tid: t.tid, key: await tidbitKey(t.text) });
+        plan.drop.push({ tid: t.tid });
         counts.tidbitsDropped++;
         continue;
       }

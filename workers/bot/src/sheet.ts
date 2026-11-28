@@ -114,6 +114,30 @@ export function sheetRowsFromGrid(grid: string[][]): { rows: SheetRow[]; errors:
 export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id FROM json_each(?1) j
    WHERE NOT EXISTS (SELECT 1 FROM bot_members m WHERE m.user_id = json_extract(j.value, '$.id'))`;
 
+/** The tidbit half of the import, shared with the two-way sync: drop sheet tidbits no longer in the sheet, add new ones. */
+export const SHEET_TIDBIT_STATEMENTS = [
+  // Drop sheet tidbits that are no longer in the sheet (a cell or a whole row deleted).
+  `DELETE FROM bot_member_tidbits
+   WHERE source_ref = 'sheet' AND json_array_length(?1) > 0 AND ?2 IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM json_each(?1) j JOIN json_each(j.value, '$.tidbits') t
+       JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id')
+       WHERE m.id = bot_member_tidbits.member_id AND lower(t.value) = lower(bot_member_tidbits.text))`,
+  // Add the new ones, skipping any the member already has from anywhere, or that someone removed in Discord.
+  `INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at)
+   SELECT m.id, t.value, 'admin', NULL, 'sheet', ?2
+   FROM json_each(?1) j
+   JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id') AND m.forgotten = 0
+   JOIN json_each(j.value, '$.tidbits') t
+   -- Rows must come through withKeys, or removed tidbits couldn't be recognised.
+   WHERE json_array_length(j.value, '$.keys') = json_array_length(j.value, '$.tidbits')
+     AND NOT EXISTS (SELECT 1 FROM bot_member_tidbits x WHERE x.member_id = m.id AND lower(x.text) = lower(t.value))
+     AND NOT EXISTS (
+       SELECT 1 FROM bot_member_tidbit_removals r
+       WHERE r.member_id = m.id AND r.text_key = json_extract(j.value, '$.keys[' || t.key || ']'))
+   ORDER BY j.key, t.key`,
+] as const;
+
 /**
  * Run in order, each with ?1 = JSON.stringify(rows) and ?2 = an ISO timestamp. Safe to re-run.
  * Sheet tidbits keep their # across syncs: only ones that left the sheet are deleted and only new ones are added.
@@ -148,24 +172,5 @@ export const SHEET_SYNC_SQL = [
    WHERE armies_source = 'sheet' AND forgotten = 0 AND ?2 IS NOT NULL
      AND EXISTS (SELECT 1 FROM json_each(?1) WHERE json_type(value, '$.armies') IS NOT NULL)
      AND user_id NOT IN (SELECT json_extract(value, '$.id') FROM json_each(?1))`,
-  // Drop sheet tidbits that are no longer in the sheet (a cell or a whole row deleted).
-  `DELETE FROM bot_member_tidbits
-   WHERE source_ref = 'sheet' AND json_array_length(?1) > 0 AND ?2 IS NOT NULL
-     AND NOT EXISTS (
-       SELECT 1 FROM json_each(?1) j JOIN json_each(j.value, '$.tidbits') t
-       JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id')
-       WHERE m.id = bot_member_tidbits.member_id AND lower(t.value) = lower(bot_member_tidbits.text))`,
-  // Add the new ones, skipping any the member already has from anywhere, or that someone removed in Discord.
-  `INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at)
-   SELECT m.id, t.value, 'admin', NULL, 'sheet', ?2
-   FROM json_each(?1) j
-   JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id') AND m.forgotten = 0
-   JOIN json_each(j.value, '$.tidbits') t
-   -- Rows must come through withKeys, or removed tidbits couldn't be recognised.
-   WHERE json_array_length(j.value, '$.keys') = json_array_length(j.value, '$.tidbits')
-     AND NOT EXISTS (SELECT 1 FROM bot_member_tidbits x WHERE x.member_id = m.id AND lower(x.text) = lower(t.value))
-     AND NOT EXISTS (
-       SELECT 1 FROM bot_member_tidbit_removals r
-       WHERE r.member_id = m.id AND r.text_key = json_extract(j.value, '$.keys[' || t.key || ']'))
-   ORDER BY j.key, t.key`,
+  ...SHEET_TIDBIT_STATEMENTS,
 ] as const;

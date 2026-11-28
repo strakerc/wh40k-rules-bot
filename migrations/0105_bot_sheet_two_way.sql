@@ -5,7 +5,8 @@
 ALTER TABLE bot_member_tidbits ADD COLUMN sheet_synced_at TEXT;
 
 -- The real name and armies the sheet and the bot last agreed on, and when. The next sync compares both sides with
--- these to tell which side changed: a change on one side is copied to the other. Cleared when a member is wiped.
+-- these to tell which side changed: a change on one side is copied to the other. Stored JSON-encoded ('"Alex"', or
+-- 'null' for agreed-empty); NULL means never synced. sheet_synced_at is when. All three are cleared when a member is wiped.
 ALTER TABLE bot_members ADD COLUMN sheet_real_name TEXT;
 ALTER TABLE bot_members ADD COLUMN sheet_armies TEXT;
 ALTER TABLE bot_members ADD COLUMN sheet_synced_at TEXT;

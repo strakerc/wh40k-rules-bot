@@ -93,11 +93,16 @@ describe("two-way sheet sync", () => {
     expect(rowOf(sheet, ALEX.id)[3]).toBe("Mine");
   });
 
-  it("clearing a name in the sheet sticks, even though the server name has one in brackets", async () => {
+  it("an empty cell is refilled, and none clears a name for good, despite the brackets in the server name", async () => {
     const f = setup();
     await f.members.syncServer([ALEX], "t0");
+    await f.members.setArmies(ALEX, "Orks", "admin", "t0");
     let { sheet } = await sync(f, [HEADER], "t1");
     rowOf(sheet, ALEX.id)[3] = "";
+    rowOf(sheet, ALEX.id)[4] = "";
+    ({ sheet } = await sync(f, sheet, "t1b"));
+    expect(rowOf(sheet, ALEX.id).slice(3, 5)).toEqual(["Alex", "Orks"]);
+    rowOf(sheet, ALEX.id)[3] = "None";
     ({ sheet } = await sync(f, sheet, "t2"));
     await f.members.syncServer([ALEX], "t3");
     expect((await f.members.get(ALEX.id))?.realName).toBeNull();
@@ -127,11 +132,12 @@ describe("two-way sheet sync", () => {
     ({ sheet } = await sync(f, sheet, "t3"));
     expect(await tidbitsOf(f, ALEX.id)).toEqual(["two", '=HYPERLINK("x")']);
     expect(rowOf(sheet, ALEX.id).slice(5, 9)).toEqual(["two", '=HYPERLINK("x")', "", ""]);
-    // Deleted from the sheet means removed: a fingerprint keeps the sheet or learning from bringing it back.
-    expect(f.raw.prepare("SELECT count(*) AS n FROM bot_member_tidbit_removals").get()).toEqual({ n: 2 });
-    rowOf(sheet, ALEX.id)[7] = "ONE";
-    await sync(f, sheet, "t4");
-    expect(await tidbitsOf(f, ALEX.id)).toEqual(["two", '=HYPERLINK("x")']);
+    // The admin can type a deleted one back in; a tidbit the member removed stays cleared.
+    rowOf(sheet, ALEX.id)[7] = "one";
+    rowOf(sheet, ALEX.id)[8] = "from sheet";
+    ({ sheet } = await sync(f, sheet, "t4"));
+    expect(await tidbitsOf(f, ALEX.id)).toEqual(["two", '=HYPERLINK("x")', "one"]);
+    expect(rowOf(sheet, ALEX.id).slice(5, 9)).toEqual(["two", '=HYPERLINK("x")', "one", ""]);
   });
 
   it("a deleted row comes back whole instead of deleting anything", async () => {
@@ -150,12 +156,31 @@ describe("two-way sheet sync", () => {
     await f.members.forget(GONE.id, "t0");
     await f.members.forget(ALEX.id, "t0");
     const { sheet } = await sync(f, [HEADER, [ALEX.id, "standish", "Standish", "Alex", "Orks", "secret", "", "a note"]], "t1");
-    expect(rowOf(sheet, ALEX.id)).toEqual([ALEX.id, "", "", "", "", "", "", "Wiped from the bot"]);
+    // The admin's own note stays.
+    expect(rowOf(sheet, ALEX.id)).toEqual([ALEX.id, "", "", "", "", "", "", "a note"]);
     expect(sheet.find((r) => r[0] === GONE.id)).toBeUndefined();
     expect(await f.members.get(ALEX.id)).toMatchObject({ forgotten: true, realName: null, armies: null, tidbits: [] });
     // The wipe clears what the sync remembered too.
     expect(f.raw.prepare("SELECT sheet_real_name, sheet_armies, sheet_synced_at FROM bot_members WHERE user_id = ?").get(ALEX.id))
       .toEqual({ sheet_real_name: null, sheet_armies: null, sheet_synced_at: null });
+  });
+
+  it("a sheet without an Armies column leaves armies alone, also once the column is added", async () => {
+    const f = setup();
+    await f.members.syncServer([ALEX], "t0");
+    await f.members.setArmies(ALEX, "Orks", "admin", "t0");
+    const noArmies = HEADER.filter((h) => h !== "Armies");
+    await sync(f, [noArmies], "t1");
+    const { sheet } = await sync(f, [HEADER, [ALEX.id]], "t2");
+    expect(rowOf(sheet, ALEX.id)[4]).toBe("Orks");
+    expect((await f.members.get(ALEX.id))?.armies).toBe("Orks");
+  });
+
+  it("leaves Notes and other columns exactly as typed", async () => {
+    const f = setup();
+    await f.members.syncServer([ALEX], "t0");
+    const { result } = await sync(f, [HEADER, [ALEX.id, "standish", "Standish (Alex): Fascist 2", "Alex", "", "", "", "  line one\nline two\n"]], "t1");
+    expect(result.writes[1]![7]).toBeNull();
   });
 
   it("refuses a sheet with bad ids, and an empty snapshot", async () => {
