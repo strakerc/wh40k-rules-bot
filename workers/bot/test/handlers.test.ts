@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RefusedError } from "../src/answer";
 import { Ids } from "../src/commands";
 import { MANAGE_MESSAGES, ResponseType } from "../src/discord";
 import { handle } from "../src/handlers";
@@ -28,6 +29,7 @@ describe("/rules", () => {
 
     expect(f.asked[0]!.ctx.sources[0]!.key).toBe("S1");
     const msg = f.edits[0] as any;
+    expect(msg.content).toBe("**<@u1> asked:**\n> Can I shoot a Lone Operative?");
     const refs = msg.embeds[0].fields[0];
     expect(refs.name).toBe("References");
     expect(refs.value).toContain("Core Rules: Lone Operative, p. 12");
@@ -51,6 +53,7 @@ describe("/rules", () => {
     await f.settle();
     expect(f.asked).toHaveLength(0);
     expect(f.edits[0]!.content).toContain("couldn't find any rules text");
+    expect(f.edits[0]!.content!.startsWith("**<@u1> asked:**\n> anything")).toBe(true);
   });
 
   it("posts an apology rather than leaving Discord stuck on 'thinking' when Claude fails", async () => {
@@ -61,6 +64,15 @@ describe("/rules", () => {
     await f.settle();
     expect(f.edits[0]!.content).toContain("something went wrong");
     expect(f.edits[0]!.content).not.toContain("boom");
+  });
+
+  it("doesn't repeat a question Claude refused", async () => {
+    const f = fakeDeps({ ask: async () => { throw new RefusedError("refused"); } });
+    f.store.chunks.set("doc1:1:0", chunk("doc1:1:0"));
+    f.search.ruleHits = [{ id: "doc1:1:0", score: 0.9 }];
+    await handle(ask("something nasty"), f.deps);
+    await f.settle();
+    expect(f.edits[0]!.content).toBe("I can't answer that one. Try rephrasing it as a rules question.");
   });
 
   it("falls back to a plain message when Discord rejects the answer", async () => {

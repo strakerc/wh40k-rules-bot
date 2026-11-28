@@ -20,7 +20,7 @@ import {
 import type { Answer } from "./answer";
 import { RefusedError } from "./answer";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
-import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed } from "./render";
+import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed, withQuestion } from "./render";
 import type { MemberStore } from "./members";
 import { isRosterInteraction, rosterInteraction } from "./roster";
 import type { SourceRef, Store } from "./store";
@@ -113,6 +113,7 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
   const { interactionId: id, question } = job;
   let body: DiscordMessageBody;
   let answered = false;
+  let refused = false;
   try {
     if (deps.nowMs() - job.enqueuedAt > TOKEN_LIFETIME_MS) {
       console.error(JSON.stringify({ event: "answer_expired", interaction: id }));
@@ -138,21 +139,25 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
       await deps.store.finishAnswer({
         id, answer: answer.answer, sources, noteIds, confidence: answer.confidence, model: answer.model,
       });
-      body = renderAnswer(id, question, answer, ctx);
+      body = renderAnswer(id, answer, ctx);
       answered = true;
     }
   } catch (err) {
     console.error(JSON.stringify({ event: "answer_failed", interaction: id, error: String(err) }));
-    body = err instanceof RefusedError
+    refused = err instanceof RefusedError;
+    body = refused
       ? { content: "I can't answer that one. Try rephrasing it as a rules question." }
       : renderError("please try again in a minute.");
   }
   let messageId: string;
   try {
-    messageId = (await deps.editOriginal(job.applicationId, job.token, body)).id;
+    // Quote the question so others can review it, except when Claude refused it: don't repeat that text.
+    const reply = refused ? body : withQuestion(body, job.userId, question);
+    messageId = (await deps.editOriginal(job.applicationId, job.token, reply)).id;
   } catch (err) {
     console.error(JSON.stringify({ event: "edit_failed", interaction: id, error: String(err) }));
     // Don't leave the member staring at "thinking…": fall back to a plain message.
+    // No quoted question here: the question's content may be what Discord rejected.
     await deps.editOriginal(job.applicationId, job.token, renderError("please try again in a minute."))
       .catch((e) => console.error(JSON.stringify({ event: "edit_fallback_failed", interaction: id, error: String(e) })));
     return;

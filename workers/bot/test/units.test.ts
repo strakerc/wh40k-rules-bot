@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildUserMessage, citedKeys } from "../src/answer";
 import { truncate, verifySignature } from "../src/discord";
 import { isOutdated, pageUrl } from "../src/retrieve";
-import { renderAnswer } from "../src/render";
+import { renderAnswer, withQuestion } from "../src/render";
 
 function toHex(buf: ArrayBuffer | Uint8Array): string {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -69,7 +69,7 @@ describe("renderAnswer", () => {
       key: `S${i + 1}`, chunkId: `c${i}`, docId: "d", docTitle: "A very long document title ".repeat(5), docVersion: "v",
       page: i + 1, heading: "Heading ".repeat(10), text: "", url: "https://assets.warhammer-community.com/x.pdf#page=1",
     }));
-    const msg = renderAnswer("id", "q".repeat(400), {
+    const msg = renderAnswer("id", {
       answer: "a".repeat(9000), sourceKeys: sources.map((s) => s.key), noteKeys: [], confidence: "low", model: "m",
     }, { sources, notes: [] }) as any;
     const e = msg.embeds[0];
@@ -79,5 +79,35 @@ describe("renderAnswer", () => {
     const total = e.title.length + e.description.length + e.footer.text.length
       + e.fields.reduce((n: number, f: any) => n + f.name.length + f.value.length, 0);
     expect(total).toBeLessThanOrEqual(6000);
+  });
+});
+
+describe("withQuestion", () => {
+  it("escapes markdown so the question can't change how the reply renders", () => {
+    const msg = withQuestion({ content: "See https://x/y_z" }, "u1", "Does ```Lone || *Operative* [stack](http://e)?");
+    expect(msg.content).toBe("**<@u1> asked:**\n> Does \\`\\`\\`Lone \\|\\| \\*Operative\\* \\[stack\\]\\(http://e\\)?\n\nSee https://x/y_z");
+  });
+
+  it("quotes the question and the asker above the reply", () => {
+    const msg = withQuestion({ content: "No rules text yet." }, "u1", "Can I shoot\ninto melee?");
+    expect(msg.content).toBe("**<@u1> asked:**\n> Can I shoot\n> into melee?\n\nNo rules text yet.");
+  });
+
+  it("keeps embeds and buttons, and stays under Discord's 2000-character limit", () => {
+    const body = { embeds: [{ title: "Ruling" }], components: [{ type: 1 }] };
+    const msg = withQuestion(body, "123456789012345678", "q".repeat(5000));
+    expect(msg.embeds).toBe(body.embeds);
+    expect(msg.components).toBe(body.components);
+    expect(msg.content!.length).toBeLessThanOrEqual(2000);
+    const manyLines = withQuestion({ content: "x".repeat(300) }, "u1", "a\n".repeat(1500));
+    expect(manyLines.content!.length).toBeLessThanOrEqual(2000);
+  });
+});
+
+describe("truncate", () => {
+  it("never cuts an emoji in half", () => {
+    const out = truncate("ab😀cd", 4);
+    expect(out).toBe("ab…");
+    expect(truncate("abc😀", 5)).toBe("abc😀");
   });
 });

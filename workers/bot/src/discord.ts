@@ -197,7 +197,12 @@ export async function editOriginal(
 }
 
 export function truncate(s: string, max: number): string {
-  return s.length <= max ? s : s.slice(0, max - 1).trimEnd() + "…";
+  if (s.length <= max) return s;
+  let end = max - 1;
+  // Don't cut an emoji (a surrogate pair) in half: a lone surrogate can make Discord reject the message.
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return s.slice(0, end).trimEnd() + "…";
 }
 
 // ---- Bot-token calls (need the DISCORD_BOT_TOKEN secret) ----
