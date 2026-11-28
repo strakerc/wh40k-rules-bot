@@ -65,6 +65,7 @@ describe("reading shorthand", () => {
     expect(meanings("Does 'CSM' get it? Do ‘PBs’ have FNP?").map((h) => h[0])).toEqual(["CSM", "PBs", "FNP"]);
     expect(meanings("Can 10 AM Cadians shoot at 9 PM?")).toEqual([["Cadians", ["Cadian Shock Troops"]]]);
     expect(meanings("IF MY UNIT CHARGES CAN IT FIGHT FIRST?")).toEqual([]);
+    expect(meanings("WE vs DG CSM?").map((h) => h[0])).toEqual(["WE", "DG", "CSM"]);
     expect(meanings("I dread the bugs in this rule")).toEqual([]);
   });
 
@@ -93,6 +94,9 @@ describe("reading shorthand", () => {
     ];
     const g = Glossary.withMemberTerms(member);
     expect(meanings("PB?", g)).toEqual([["PB", ["Plaguebearers", "Plague Bombers"]]]);
+    // A member's "PBs" reads the same words as the built-in "PB" with its plural: both meanings count.
+    const plural = Glossary.withMemberTerms([{ term: "PBs", meaning: "Plague Brothers", kind: "member", factions: [], source: "member", verified: true }]);
+    expect(meanings("Can my PBs fight?", plural)).toEqual([["PBs", ["Plaguebearers", "Plague Brothers"]]]);
     expect(() => g.find("anything [")).not.toThrow();
     expect(g.expand("PB?").text).toBe("PB (Plaguebearers or Plague Bombers)?");
   });
@@ -164,6 +168,7 @@ describe("/glossary", () => {
   it("looks up shorthand both ways", async () => {
     const f = fakeDeps({ allowedGuildId: "g1" });
     expect((await body(await handle(cmd("lookup", { term: "pb" }), f.deps))).data.content).toBe("**PB** = Plaguebearers (Chaos Daemons)");
+    expect((await body(await handle(cmd("lookup", { term: "smurfs" }), f.deps))).data.content).toBe("**Smurfs** = Ultramarines");
     expect((await body(await handle(cmd("lookup", { term: "Plaguebearers" }), f.deps))).data.content).toContain("**PBs** = Plaguebearers");
     expect((await body(await handle(cmd("lookup", { term: "zzz" }), f.deps))).data.content).toContain("I don't know");
   });
@@ -204,6 +209,27 @@ describe("/glossary", () => {
     await f.deps.glossary.reviewTerm(1, "verified", "mod", "now");
     await f.members.forget("u9", "now");
     expect(await f.deps.glossary.activeTerms()).toEqual([expect.objectContaining({ term: "Zog", author_id: "forgotten", author_name: "a member" })]);
+  });
+
+  it("lets moderators withdraw a term later, verified or not", async () => {
+    const f = fakeDeps({ allowedGuildId: "g1" });
+    await handle(cmd("add", { term: "Zog", meaning: "Boss" }), f.deps);
+    await f.deps.glossary.reviewTerm(1, "verified", "mod", "now");
+    const asMod = (sub: string, o: Record<string, string>) => {
+      const i = cmd(sub, o);
+      i.member!.permissions = MANAGE_MESSAGES.toString();
+      return i;
+    };
+    expect((await body(await handle(cmd("reject", { term: "zog" }), f.deps))).data.content).toContain("Only moderators");
+    expect((await body(await handle(asMod("reject", { term: "zog" }), f.deps))).data.content).toContain("Rejected 1 meaning");
+    expect(await f.deps.glossary.activeTerms()).toEqual([]);
+  });
+
+  it("keeps nothing from a member who asked to be forgotten", async () => {
+    const f = fakeDeps({ allowedGuildId: "g1" });
+    await f.members.forget("u1", "now");
+    expect((await body(await handle(cmd("add", { term: "Zog", meaning: "Boss" }), f.deps))).data.content).toContain("asked me to forget you");
+    expect(await f.deps.glossary.activeTerms()).toEqual([]);
   });
 
   it("lets only one moderator review a term", async () => {

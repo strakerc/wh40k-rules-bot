@@ -24,13 +24,17 @@ export interface GlossaryStore {
   activeTerms(): Promise<MemberTermRow[]>;
   /**
    * null when it wasn't added: that term already has that meaning, a moderator rejected that meaning before (for any
-   * army), or the member has added `perDay` terms since `since`. Checked in the insert itself, so parallel adds can't
+   * army), the member has added `perDay` terms since `since`, or they asked the bot to forget them. Checked in the insert itself, so parallel adds can't
    * get past it.
    */
   addTerm(t: {
     term: string; meaning: string; faction: string | null; authorId: string; authorName: string; createdAt: string; since: string; perDay: number;
   }): Promise<number | null>;
   addedSince(authorId: string, since: string): Promise<number>;
+  /** They used /forget-me and haven't come back with /me since. */
+  isForgotten(userId: string): Promise<boolean>;
+  /** A moderator withdraws every member meaning of a term, verified ones too. How many were rejected. */
+  rejectTerm(term: string, reviewerId: string, at: string): Promise<number>;
   getTerm(id: number): Promise<MemberTermRow | null>;
   /** false if it was already reviewed. */
   reviewTerm(id: number, status: "verified" | "rejected", reviewerId: string, at: string): Promise<boolean>;
@@ -61,6 +65,8 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
           `INSERT INTO bot_glossary_terms (term, term_key, meaning, meaning_key, faction, author_id, author_name, created_at)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
            WHERE NOT EXISTS (SELECT 1 FROM bot_glossary_terms WHERE term_key = ?2 AND meaning_key = ?4 AND status = 'rejected')
+             -- After /forget-me the bot keeps nothing from them (and their old terms no longer count towards the limit).
+             AND NOT EXISTS (SELECT 1 FROM bot_members WHERE user_id = ?6 AND forgotten = 1)
              AND (SELECT COUNT(*) FROM bot_glossary_terms WHERE author_id = ?6 AND created_at >= ?9) < ?10
            ON CONFLICT (term_key, meaning_key, faction) DO NOTHING RETURNING id`,
         )
@@ -75,6 +81,19 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
         .bind(authorId, since)
         .first<{ n: number }>();
       return row?.n ?? 0;
+    },
+
+    async isForgotten(userId) {
+      const row = await db.prepare("SELECT forgotten FROM bot_members WHERE user_id = ?1").bind(userId).first<{ forgotten: number }>();
+      return row?.forgotten === 1;
+    },
+
+    async rejectTerm(term, reviewerId, at) {
+      const res = await db
+        .prepare("UPDATE bot_glossary_terms SET status = 'rejected', reviewed_by = ?2, reviewed_at = ?3 WHERE term_key = ?1 AND status != 'rejected'")
+        .bind(termKey(term), reviewerId, at)
+        .run();
+      return res.meta.changes ?? 0;
     },
 
     async getTerm(id) {

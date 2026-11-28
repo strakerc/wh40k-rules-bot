@@ -8,7 +8,7 @@ A Cloudflare Worker that answers Warhammer 40,000 rules questions in Discord, ci
   The bot replies with the ruling, a **References** list (document, rule, page, linked to the official PDF opened at that page), and three buttons: 👍, 👎 and **Correct this**.
 - **Correct this** (or right-click an answer > Apps > *Correct this answer*) opens a short form: the right ruling, and optionally where it is written. The correction is posted in the channel so others can see it.
 - **Verify / Reject** on a correction: members with *Manage Messages*, or the role in `JUDGE_ROLE_ID`, can confirm or throw out a correction.
-- **`/glossary lookup term:<text>`** shows what a piece of shorthand means (`PB`, `CSM`, `Smurfs`, `LoS`), or the shorthand for a full name. **`/glossary add term meaning [army]`** teaches the bot a new one; it posts a card with **Verify / Reject** for moderators, like a correction.
+- **`/glossary lookup term:<text>`** shows what a piece of shorthand means (`PB`, `CSM`, `Smurfs`, `LoS`), or the shorthand for a full name. **`/glossary add term meaning [army]`** teaches the bot a new one; it posts a card with **Verify / Reject** for moderators, like a correction. Moderators can withdraw a term later with **`/glossary reject term`**.
 
 ## Shorthand (the glossary)
 
@@ -18,7 +18,7 @@ Members write `Can my PBs...` or `Smurfs vs Custards`. Before searching, the bot
 - Terms spelled like everyday words (`WE`, `AS`, `IF`, `AM`) only match in capitals, so "we" stays "we".
 - A term with several meanings (`BT` is Black Templars or a Bloodthirster) is narrowed by the armies the question names; general game terms (`WS` = Weapon Skill) stay possible alongside.
 - Members' terms (`bot_glossary_terms`) are used to read questions only once a moderator verifies them: until then they show in `/glossary lookup` and on their card, and nowhere else. Rejected terms are never used and can't be added again (for any army). One member can add 20 a day; terms can't be made of everyday or rules words ("charge", "my unit") or be army names, meanings are plain text (no links), and adding or reviewing only works in `ALLOWED_GUILD_ID`.
-- `/forget-me` deletes a member's unreviewed terms; reviewed ones stay without their name. (The card already posted in the channel stays, like any message.)
+- `/forget-me` deletes a member's unreviewed terms; reviewed ones stay without their name, and the bot takes no new terms from them until they come back with `/me`. (The card already posted in the channel stays, like any message.)
 - Each army also has a few good-natured community jokes (`lore`), which the announcer may use about the armies a member plays (from the roster). They are never used for rulings.
 
 ## How it learns

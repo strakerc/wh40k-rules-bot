@@ -53,7 +53,7 @@ function formatNote(n: Note): string {
 
 function formatTerm(h: TermHit): string {
   const meanings = h.meanings.map((m) => {
-    const where = m.faction ? ` (${m.faction})` : "";
+    const where = m.faction && m.kind !== "army" ? ` (${m.faction})` : "";
     const who = m.source === "member" ? ", added by a member" : "";
     return `${inert(m.meaning)}${where}${who}`;
   });

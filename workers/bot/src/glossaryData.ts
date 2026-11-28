@@ -303,7 +303,7 @@ export const GROUPS: Group[] = [
       ["DW", "Devastating Wounds"], ["Dev Wounds", "Devastating Wounds"], ["LH", "Lethal Hits"], ["SH", "Sustained Hits"],
       ["MW", "mortal wounds"], ["Mortals", "mortal wounds"], ["Strat", "Stratagem"], ["Det", "Detachment"], ["DT", "Dedicated Transport"],
       ["BGNT", "Big Guns Never Tire"], ["LO", "Lone Operative"], ["OW", "Fire Overwatch"], ["ER", "Engagement Range"], ["RI", "Rapid Ingress"],
-      ["HI", "Heroic Intervention"], ["FtGG", "For the Greater Good"], ["RR", "re-roll"], ["Reroll", "re-roll"], ["DZ", "deployment zone"],
+      ["FtGG", "For the Greater Good"], ["RR", "re-roll"], ["Reroll", "re-roll"], ["DZ", "deployment zone"],
       ["NML", "No Man's Land"], ["Obj", "objective marker"], ["Objs", "objective markers"], ["MSU", "minimum-size units"],
       ["CR", "Core Rules"], ["MFM", "Munitorum Field Manual"], ["BDS", "Balance Dataslate"], ["Dataslate", "Balance Dataslate"], ["GW", "Games Workshop"], ["FW", "Forge World"], ["WTC", "World Team Championship (terrain layouts)"],
     ],

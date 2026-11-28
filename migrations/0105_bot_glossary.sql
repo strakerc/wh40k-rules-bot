@@ -1,5 +1,6 @@
 -- Shorthand members taught the bot with /glossary add (the built-in dictionary is in workers/bot/src/glossaryData.ts).
--- Used to read questions right away; moderators verify or reject each one from the card the bot posts.
+-- Moderators verify or reject each one from the card the bot posts; only verified terms are used to read questions.
+-- /glossary reject withdraws a term later, verified or not.
 CREATE TABLE bot_glossary_terms (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   term          TEXT NOT NULL,            -- as the member wrote it, e.g. "PB"

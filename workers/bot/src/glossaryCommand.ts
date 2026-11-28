@@ -39,11 +39,13 @@ export async function glossaryInteraction(i: Interaction, deps: GlossaryDeps): P
   if (sub !== "lookup" && !deps.allowedGuildId) return ephemeral("Teaching the bot shorthand needs ALLOWED_GUILD_ID set to this server.");
   if (i.type === 3) return review(i, deps);
   if (sub === "add") return add(i, deps);
+  if (sub === "reject") return rejectCommand(i, deps);
   return lookup(i, deps);
 }
 
 function describe(e: GlossaryEntry): string {
-  const armies = e.factions.map(factionName).filter(Boolean);
+  // An army's own shorthand doesn't need its name twice ("Smurfs = Ultramarines").
+  const armies = e.kind === "army" ? [] : e.factions.map(factionName).filter(Boolean);
   const where = armies.length === 1 ? ` (${armies[0]})` : armies.length > 1 ? ` (${armies.slice(0, 3).join(", ")}${armies.length > 3 ? "…" : ""})` : "";
   const who = e.source === "member" ? (e.verified ? " · added by a member, verified" : " · added by a member") : "";
   return `**${escapeMarkdown(e.term)}** = ${escapeMarkdown(e.meaning)}${where}${who}`;
@@ -52,7 +54,12 @@ function describe(e: GlossaryEntry): string {
 async function lookup(i: Interaction, deps: GlossaryDeps): Promise<Response> {
   const term = option(i, "term")?.trim() ?? "";
   if (!term) return ephemeral("Which shorthand? e.g. `/glossary lookup term:PB`");
-  const glossary = Glossary.withMemberTerms((await deps.glossary.activeTerms()).map(toEntry));
+  // Built-in terms still answer if members' terms can't be loaded.
+  const rows = await deps.glossary.activeTerms().catch((err) => {
+    console.error(JSON.stringify({ event: "glossary_load_failed", error: String(err) }));
+    return [];
+  });
+  const glossary = Glossary.withMemberTerms(rows.map(toEntry));
   const exact = glossary.lookup(term);
   const reverse = exact.length ? [] : glossary.reverseLookup(term);
   const found = [...exact, ...reverse];
@@ -86,6 +93,9 @@ async function add(i: Interaction, deps: GlossaryDeps): Promise<Response> {
     term, meaning, faction: faction?.key ?? null, authorId: user.id, authorName: name, createdAt: deps.now(), since, perDay: TERMS_PER_DAY,
   });
   if (id === null) {
+    if (await deps.glossary.isForgotten(user.id)) {
+      return ephemeral("You asked me to forget you, so I don't keep anything from you. Use `/me` to come back first.");
+    }
     // Another add of theirs may have used up the day's limit in the meantime.
     if ((await deps.glossary.addedSince(user.id, since)) >= TERMS_PER_DAY) {
       return ephemeral(`You've taught me ${TERMS_PER_DAY} terms today. That's plenty; try again tomorrow.`);
@@ -96,6 +106,15 @@ async function add(i: Interaction, deps: GlossaryDeps): Promise<Response> {
     type: ResponseType.CHANNEL_MESSAGE,
     data: { ...renderTermAdded(id, name, term, meaning, faction?.name ?? null), allowed_mentions: NO_MENTIONS },
   });
+}
+
+async function rejectCommand(i: Interaction, deps: GlossaryDeps): Promise<Response> {
+  if (!canModerate(i, deps.judgeRoleId)) return ephemeral("Only moderators can reject shorthand.");
+  const term = option(i, "term")?.trim() ?? "";
+  const n = term ? await deps.glossary.rejectTerm(term, invoker(i).id, deps.now()) : 0;
+  return ephemeral(n
+    ? `Rejected ${n} meaning${n === 1 ? "" : "s"} members gave "${escapeMarkdown(truncate(term, 40))}". The built-in ones (if any) stay; fix those with a PR.`
+    : `No member has given "${escapeMarkdown(truncate(term, 40))}" a meaning that is still in use.`);
 }
 
 async function review(i: Interaction, deps: GlossaryDeps): Promise<Response> {

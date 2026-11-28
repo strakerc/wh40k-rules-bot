@@ -99,15 +99,20 @@ interface Compiled {
   entries: GlossaryEntry[];
 }
 
-function compile(entries: GlossaryEntry[]): Compiled[] {
-  const groups = new Map<string, Compiled>();
+function groupKey(term: string): string {
+  return exactCase(term) ? `=${normalizeQuotes(term).trim().replace(/\s+/g, " ")}` : termKey(term);
+}
+
+/** Groups entries by term. Groups in `base` are reused (their regexes aren't built again), never changed. */
+function compile(entries: GlossaryEntry[], base = new Map<string, Compiled>()): Map<string, Compiled> {
+  const groups = new Map(base);
   for (const e of entries) {
-    const key = exactCase(e.term) ? `=${normalizeQuotes(e.term).trim().replace(/\s+/g, " ")}` : termKey(e.term);
+    const key = groupKey(e.term);
     const g = groups.get(key);
-    if (g) g.entries.push(e);
-    else groups.set(key, { re: termPattern(e.term), exact: exactCase(e.term), entries: [e] });
+    if (!g) groups.set(key, { re: termPattern(e.term), exact: exactCase(e.term), entries: [e] });
+    else groups.set(key, { ...g, entries: [...g.entries, e] });
   }
-  return [...groups.values()];
+  return groups;
 }
 
 export const BUILTIN_ENTRIES: GlossaryEntry[] = GROUPS.flatMap((g) =>
@@ -147,20 +152,23 @@ function distinct(entries: GlossaryEntry[]): GlossaryEntry[] {
   return [...byMeaning.values()];
 }
 
-/** Mostly capitals: "IF MY UNIT CHARGES CAN IT FIGHT FIRST?" */
+/**
+ * Written in capitals: "IF MY UNIT CHARGES CAN IT FIGHT FIRST?". Judged on the longer words only, since a question
+ * full of acronyms ("WE vs DG CSM TS GSC?") isn't shouting.
+ */
 function isShouting(q: string): boolean {
-  const letters = q.replace(/[^\p{L}]/gu, "");
-  const upper = letters.replace(/[^\p{Lu}]/gu, "").length;
-  return letters.length >= 12 && upper / letters.length > 0.7;
+  const words = q.match(/\p{L}{4,}/gu) ?? [];
+  const upper = words.filter((w) => w === w.toUpperCase()).length;
+  return words.length >= 2 && upper / words.length > 0.7;
 }
 
 /** The meaning itself is written in the question, around the words at start..end. */
 function spelledOut(q: string, meaning: string, start: number, end: number): boolean {
-  const lower = q.toLowerCase();
-  const m = normalizeQuotes(meaning).toLowerCase();
+  const m = normalizeQuotes(meaning).trim();
   if (!m) return false;
-  for (let i = lower.indexOf(m, Math.max(0, end - m.length)); i >= 0 && i <= start; i = lower.indexOf(m, i + 1)) {
-    if (i + m.length >= end) return true;
+  // Matched on the question itself (not a lower-cased copy, which can change length), so positions line up.
+  for (const hit of q.matchAll(new RegExp(escapeRegExp(m), "giu"))) {
+    if (hit.index <= start && hit.index + hit[0].length >= end) return true;
   }
   return false;
 }
@@ -176,7 +184,10 @@ function toMeaning(e: GlossaryEntry): TermMeaning {
 }
 
 export class Glossary {
-  private constructor(private compiled: Compiled[]) {}
+  private compiled: Compiled[];
+  private constructor(groups: Map<string, Compiled>) {
+    this.compiled = [...groups.values()];
+  }
 
   static builtin = new Glossary(BUILTIN);
 
@@ -185,8 +196,8 @@ export class Glossary {
    * yet never changes how a question is read. /glossary lookup passes every term that isn't rejected.
    */
   static withMemberTerms(member: GlossaryEntry[]): Glossary {
-    // Compiled together, so a member's meaning for a built-in term joins it rather than competing for the same words.
-    return member.length ? new Glossary(compile([...BUILTIN_ENTRIES, ...member])) : Glossary.builtin;
+    // A member's meaning for a built-in term joins it rather than competing for the same words.
+    return member.length ? new Glossary(compile(member, BUILTIN)) : Glossary.builtin;
   }
 
   private all(): GlossaryEntry[] {
@@ -230,8 +241,13 @@ export class Glossary {
     // Longest first, so "Sisters of Silence" wins over "Sisters" and "Chaos Space Marines" over "Space Marines".
     // On a tie a term beats a plain army name.
     spans.sort((a, b) => b.end - b.start - (a.end - a.start) || Number(!!a.faction) - Number(!!b.faction) || a.start - b.start);
-    const taken: Span[] = [];
-    for (const s of spans) if (!taken.some((t) => s.start < t.end && t.start < s.end)) taken.push(s);
+    const taken: (Span & { more?: GlossaryEntry[] })[] = [];
+    for (const s of spans) {
+      const over = taken.find((t) => s.start < t.end && t.start < s.end);
+      // Two terms reading exactly the same words ("PB" with its plural, and a member's "PBs") are one reading.
+      if (over && s.group && over.group && over.start === s.start && over.end === s.end) over.more = [...(over.more ?? []), ...s.group.entries];
+      else if (!over) taken.push(s);
+    }
     taken.sort((a, b) => a.start - b.start);
 
     // Armies the question names, or that a term which can only mean one thing belongs to.
@@ -239,7 +255,7 @@ export class Glossary {
     const mentioned: string[] = [];
     const resolved = taken.flatMap((s) => {
       if (s.faction) { named.push(s.faction); mentioned.push(s.faction); return []; }
-      const entries = distinct(s.group!.entries);
+      const entries = distinct([...s.group!.entries, ...(s.more ?? [])]);
       const only = entries[0]!;
       if (entries.length === 1 && only.factions.length === 1) mentioned.push(only.factions[0]!);
       return [{ span: s, entries }];

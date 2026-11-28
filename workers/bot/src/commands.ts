@@ -91,6 +91,10 @@ export const commands = [
           { name: "army", description: "The army it belongs to, if only one, e.g. Chaos Daemons", type: STRING, required: false, max_length: 40 },
         ],
       },
+      {
+        name: "reject", description: "Moderators: withdraw every meaning members gave a term, verified ones too", type: SUB,
+        options: [{ name: "term", description: "The shorthand, e.g. PB", type: STRING, required: true, max_length: 40 }],
+      },
     ],
   },
   {
