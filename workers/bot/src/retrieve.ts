@@ -60,6 +60,13 @@ export const RULES_TOP_K = 10;
 export const RULES_QUERY_K = 30;
 /** Rules updates and FAQs added on top of RULES_TOP_K, from lower vector hits and from searching for rule names. */
 export const MAX_EXTRA_AMENDMENTS = 6;
+/**
+ * A chunk this short is usually a whole rule under its own heading ("Unless otherwise stated, they can only do so from
+ * the second battle round onwards."). Its embedding carries little, so it ranks below the longer rules around it even
+ * when it is the line that decides the question. Short chunks next to a found chunk are added to it.
+ */
+export const SHORT_CHUNK_CHARS = 400;
+export const MAX_SHORT_NEIGHBOURS = 4;
 /** Notes used per answer. We fetch more hits than this so stale vectors can't crowd out good notes. */
 export const NOTES_TOP_K = 5;
 const NOTES_QUERY_K = 15;
@@ -150,7 +157,8 @@ const isAmendment = (c: ChunkRow) => AMENDMENT_KINDS.has(classifyChunk(c));
 export async function rulesWithAmendments(hits: { id: string; score: number }[], store: Store): Promise<ChunkRow[]> {
   const order = new Map(hits.map((h, i) => [h.id, i]));
   const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-  const base = all.slice(0, RULES_TOP_K);
+  const top = all.slice(0, RULES_TOP_K);
+  const base = [...top, ...(await shortNeighbours(top, store))];
   const seen = new Set(base.map((c) => c.id));
   const extra = all.slice(RULES_TOP_K).filter(isAmendment).slice(0, MAX_EXTRA_AMENDMENTS);
   extra.forEach((c) => seen.add(c.id));
@@ -180,6 +188,35 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
     extra.push(...found);
   }
   return [...base, ...extra];
+}
+
+/** The chunk ids next to one: the next one on its page, the first on the next page and the one before it on its page. */
+export function neighbourIds(id: string): string[] {
+  const m = /^(.+):(\d+):(\d+)$/.exec(id);
+  if (!m) return [];
+  const [, prefix, p, n] = m;
+  const page = Number(p);
+  const i = Number(n);
+  return [`${prefix}:${page}:${i + 1}`, `${prefix}:${page + 1}:0`, ...(i > 0 ? [`${prefix}:${page}:${i - 1}`] : [])];
+}
+
+/** Short chunks next to the found ones, nearest the best hit first. Extra context only: a failed lookup adds none. */
+async function shortNeighbours(found: ChunkRow[], store: Store): Promise<ChunkRow[]> {
+  const have = new Set(found.map((c) => c.id));
+  const wanted = [...new Set(found.flatMap((c) => neighbourIds(c.id)))].filter((id) => !have.has(id));
+  if (!wanted.length) return [];
+  let rows: ChunkRow[] = [];
+  try {
+    rows = await store.getChunks(wanted);
+  } catch (err) {
+    console.error("neighbour lookup failed", err);
+    return [];
+  }
+  const order = new Map(wanted.map((id, i) => [id, i]));
+  return rows
+    .filter((c) => c.text.length <= SHORT_CHUNK_CHARS)
+    .sort((a, b) => order.get(a.id)! - order.get(b.id)!)
+    .slice(0, MAX_SHORT_NEIGHBOURS);
 }
 
 /** Bindings-backed search: Workers AI for embeddings, Vectorize for both indexes. */
