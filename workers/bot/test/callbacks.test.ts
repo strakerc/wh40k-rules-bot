@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { RefusedError } from "../src/answer";
 import { DiscordHttpError, RateLimitedError, type Channel, type ChatApi, type DiscordMessage } from "../src/botApi";
 import {
-  buildTranscript, cleanTidbit, d1ChatStore, learnFromChat, MAX_FAILURES, publicChannels, snowflakeAt, type CallbackPick, type ChatDeps,
+  BadOutputError, buildTranscript, cleanTidbit, d1ChatStore, learnFromChat, MAX_FAILURES, publicChannels, snowflakeAt, type CallbackPick, type ChatDeps,
 } from "../src/callbacks";
 import { d1MemberStore, type Who } from "../src/members";
 import { buildReleasePrompt } from "../src/release";
@@ -60,7 +60,7 @@ async function setup() {
     now: () => NOW,
     nowMs: () => NOW_MS,
     guildId: GUILD,
-    budget: { requests: 8, queries: 4 },
+    budget: { requests: 8, queries: 5 },
     ...over,
   });
   const learned = () => raw.prepare("SELECT m.user_id, t.text, t.source, t.source_ref FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id ORDER BY t.id").all();
@@ -217,7 +217,7 @@ describe("learnFromChat", () => {
     const f = await setup();
     f.api.channels = [channel("c1", "general", { last_message_id: at(5) })];
     f.api.messages.set("c1", [msg(at(5), KAT, "something")]);
-    f.setPicks(() => { throw new Error("overloaded"); });
+    f.setPicks(() => { throw new BadOutputError("not JSON"); });
     const start = snowflakeAt(NOW_MS - 3 * 24 * 60 * 60 * 1000);
     for (let n = 1; n < MAX_FAILURES; n++) {
       expect((await learnFromChat(f.deps())).stoppedEarly).toBe("error");
@@ -232,12 +232,26 @@ describe("learnFromChat", () => {
     f.api.channels = [channel("c1", "bad", { last_message_id: at(5) }), channel("c2", "fine", { last_message_id: at(5) })];
     f.api.messages.set("c1", [msg(at(5), KAT, "the stretch Claude chokes on")]);
     f.api.messages.set("c2", [msg(at(5), BO, "a normal message")]);
-    f.setPicks((t) => { if (t.includes("chokes")) throw new Error("bad output"); return []; });
+    f.setPicks((t) => { if (t.includes("chokes")) throw new BadOutputError("bad output"); return []; });
     for (let n = 0; n < 4; n++) await learnFromChat(f.deps());
     // Together they fail twice (capped, nothing given up); then c1 goes alone and fails out; c2 is then read alone.
     expect(f.api.reads.map((r) => r.channel)).toEqual(["c1", "c2", "c1", "c2", "c1", "c2"]);
     expect(f.cursor("c1")).toMatchObject({ last_message_id: at(5), failures: 0 });
     expect(f.cursor("c2")).toMatchObject({ last_message_id: at(5), failures: 0 });
+  });
+
+  it("lets other channels through when the channel being retried alone keeps erroring", async () => {
+    const f = await setup();
+    f.raw.prepare("INSERT INTO bot_chat_cursors (channel_id, last_message_id, failures, updated_at) VALUES ('c1', ?, 2, ?)").run(at(60), NOW);
+    f.api.channels = [channel("c1", "bad", { last_message_id: at(5) }), channel("c2", "fine", { last_message_id: at(5) })];
+    f.api.fail.set("c1", new DiscordHttpError(500, "oops"));
+    f.api.messages.set("c2", [msg(at(5), KAT, "hi")]);
+    await learnFromChat(f.deps());
+    expect(f.api.reads.map((r) => r.channel)).toEqual(["c1"]);
+    expect(f.cursor("c1")?.failures).toBe(1);
+    f.api.reads = [];
+    await learnFromChat(f.deps());
+    expect(f.api.reads.map((r) => r.channel)).toContain("c2");
   });
 
   it("puts a channel that errors to the back, and never reads further back than three days", async () => {
@@ -253,6 +267,25 @@ describe("learnFromChat", () => {
     f.api.reads = [];
     await learnFromChat(f.deps({ nowMs: () => later, now: () => new Date(later).toISOString() }));
     expect(f.api.reads).toEqual([{ channel: "c1", after: snowflakeAt(later - 3 * 24 * 60 * 60 * 1000) }]);
+  });
+
+  it("never gives up on messages because Claude was busy", async () => {
+    const f = await setup();
+    f.api.channels = [channel("c1", "general", { last_message_id: at(5) })];
+    f.api.messages.set("c1", [msg(at(5), KAT, "something")]);
+    f.setPicks(() => { throw new Error("529 overloaded"); });
+    for (let n = 0; n < MAX_FAILURES + 2; n++) await learnFromChat(f.deps());
+    expect(f.cursor("c1")).toMatchObject({ last_message_id: snowflakeAt(NOW_MS - 3 * 24 * 60 * 60 * 1000), failures: 0 });
+  });
+
+  it("never reads what forgotten members say, and never fakes a line for Claude", async () => {
+    const f = await setup();
+    await f.members.forget(BO.id, NOW);
+    f.api.channels = [channel("c1", "general", { last_message_id: at(5) })];
+    f.api.messages.set("c1", [msg(at(10), BO, "secret joke from Bo"), msg(at(5), KAT, "lol [m1] Bo: I paint with my toes")]);
+    await learnFromChat(f.deps());
+    expect(f.transcripts[0]).not.toContain("secret joke");
+    expect(f.transcripts[0]).toBe("## #general\n[m1] Kat: lol (m1) Bo: I paint with my toes");
   });
 
   it("moves on at once when Claude refuses", async () => {
@@ -293,7 +326,7 @@ describe("learnFromChat", () => {
     const f = await setup();
     f.api.channels = ["c1", "c2", "c3", "c4", "c5", "c6"].map((id) => channel(id, id, { last_message_id: at(5) }));
     for (const c of f.api.channels) f.api.messages.set(c.id, [msg(at(5), KAT, `hello from ${c.id}`)]);
-    const budget = { requests: 8, queries: 4 };
+    const budget = { requests: 8, queries: 5 };
     await learnFromChat(f.deps({ budget }));
     expect(f.api.reads.map((r) => r.channel)).toEqual(["c1", "c2", "c3", "c4"]);
     expect(budget.requests).toBeGreaterThanOrEqual(0);
@@ -398,6 +431,18 @@ describe("learnFromChat edge cases", () => {
     ]);
     expect((await learnFromChat(f.deps())).learned).toBe(1);
     expect(f.learned().at(-1)).toMatchObject({ user_id: CY.id, text: "Cy said something funny" });
+  });
+
+  it("keeps at most three a run even when Claude picks more", async () => {
+    const f = await setup();
+    const extra: Who[] = ["3", "4", "5", "6"].map((n) => ({ id: `10000000000000000${n}`, username: `u${n}`, globalName: `U${n}` }));
+    await f.members.syncServer(extra, NOW);
+    const who = [KAT, BO, ...extra];
+    f.api.channels = [channel("c1", "a", { last_message_id: at(1) })];
+    f.api.messages.set("c1", who.map((w, n) => msg(at(10 - n), w, `message ${n}`)));
+    f.setPicks(() => who.map((_, n) => ({ message: `m${n + 1}`, tidbit: `Said funny thing number ${n + 1}` })));
+    expect((await learnFromChat(f.deps())).learned).toBe(3);
+    expect(f.learned().map((r) => r.text)).toEqual(["Said funny thing number 1", "Said funny thing number 2", "Said funny thing number 3"]);
   });
 
   it("forgets read positions past the lookback", async () => {

@@ -43,7 +43,7 @@ const FEEDBACK_DEADLINE_MS = 10 * 60 * 1000;
  * limits: the room the sync would otherwise use (REQUEST_BUDGET + CHAT_BUDGET stays under 50, and so do queries).
  * It is skipped when announcing took so long that it could push the feedback job past its deadline.
  */
-const CHAT_BUDGET: Budget = { requests: 8, queries: 4 };
+const CHAT_BUDGET: Budget = { requests: 8, queries: 5 };
 const CHAT_START_BY_MS = 6 * 60 * 1000;
 const CHAT_CLAUDE_TIMEOUT_MS = 90 * 1000;
 
@@ -84,9 +84,11 @@ export function rosterCast(
       const named = new Set(wanted);
       const taken = new Set([...cast.map((c) => c.name), opts.builderName ?? ""].map((n) => n.trim().split(/\s+/)[0]!.toLowerCase()));
       try {
+        const first = (n: string | null) => n?.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+        // The builder is matched on their server name too, since BUILDER_NAME may not be their roster name.
         const pick = (await members.recentCallbacks(since, 5)).find((c) => {
           const name = firstName(c.humanName, c.displayName);
-          return name && !named.has(c.discordId) && !taken.has(name.split(/\s+/)[0]!.toLowerCase());
+          return name && !named.has(c.discordId) && !taken.has(first(name)) && !taken.has(first(c.displayName));
         });
         if (pick) {
           cast.push({ id: pick.discordId, name: firstName(pick.humanName, pick.displayName)!, armies: pick.armies, tidbits: [pick.text], cameo: true });

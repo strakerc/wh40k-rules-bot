@@ -29,8 +29,8 @@ const MAX_MESSAGE_CHARS = 500;
 /** Moments Claude is asked to pick per run. */
 export const MAX_CALLBACKS_PER_RUN = 3;
 /**
- * Picks passed on to be saved. A little more than asked for, since some are refused when saved (a member already
- * given one today, not on the roster, forgotten), so a refused pick doesn't push out one that would have been kept.
+ * Picks passed on to be saved, of which at most MAX_CALLBACKS_PER_RUN are kept. More than that, since some are refused
+ * when saved (a member already given one today, not on the roster), so a refused pick doesn't push out a good one.
  */
 const MAX_PICKS_KEPT = 6;
 const LEARNED_PER_DAY_MS = 24 * 60 * 60 * 1000;
@@ -79,7 +79,12 @@ export interface NewCallback {
   messageId: string;
 }
 
+/** Claude's answer was unusable (cut off, or not the JSON asked for): a sign the stretch itself is the problem. */
+export class BadOutputError extends Error {}
+
 export interface ChatStore {
+  /** Discord ids of members wiped with /roster forget: what they say is never read. */
+  forgottenIds(): Promise<Set<string>>;
   /** Read positions saved since then; older ones are past the lookback and no use. */
   cursors(sinceIso: string): Promise<Map<string, ChatCursor>>;
   /**
@@ -212,6 +217,8 @@ function flat(s: string): string {
 
 /** Typed by members (messages, names, channel and thread names): flattened, and can't close the <chat> wrapper. */
 function safe(s: string): string {
+  // Square brackets only mark message labels, so a message can't fake a line ("[m7] Bob: ...") for Claude to pin on Bob.
+  s = s.replace(/\[/g, "(").replace(/\]/g, ")");
   // Repeated, so pieces left around a removed tag ("<cha<chat>t>") can't join into a new one.
   let out = s;
   for (let prev = ""; prev !== out; ) {
@@ -233,10 +240,11 @@ export function buildTranscript(groups: { label: string; lines: Line[] }[]): str
       const replyTo = m.message_reference?.message_id ? labelOf.get(m.message_reference.message_id) : undefined;
       const text = safe(
         flat(m.content)
-          .slice(0, MAX_MESSAGE_CHARS)
           // Mentions read as "@someone": a tidbit never carries an id or another member's name (who may have opted out).
+          // Replaced before the cut, so a mention cut in half can't leave part of an id.
           .replace(/<@!?\d{15,22}>/g, "@someone")
-          .replace(/<@&\d+>|@everyone|@here/g, "@group"),
+          .replace(/<@&\d+>|@everyone|@here/g, "@group")
+          .slice(0, MAX_MESSAGE_CHARS),
       );
       out.push(`[${l.label}] ${speaker(m)}${replyTo ? ` (replying to ${replyTo})` : ""}: ${text}`);
     }
@@ -280,7 +288,7 @@ export async function learnFromChat(d: ChatDeps): Promise<ChatSummary> {
 
 async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
   // Finding the channels (3 requests), the cursors (1 query), then at least one page, Claude and the save.
-  ensure(d, 3 + 1 + 1, 1 + 3);
+  ensure(d, 3 + 1 + 1, 2 + 3);
   take(d, 3, 1);
   const channels = await d.api.listChannels();
   const everyone = await d.api.everyonePermissions();
@@ -294,6 +302,7 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
   const now = d.now();
   const lookbackIso = new Date(d.nowMs() - LOOKBACK_MS).toISOString();
   const cursors = await d.store.cursors(lookbackIso);
+  const forgotten = await d.store.forgottenIds();
   // Never further back than LOOKBACK_MS: on a first read, and after a long pause.
   const oldest = snowflakeAt(d.nowMs() - LOOKBACK_MS);
   const startOf = (state: ChatCursor | undefined) =>
@@ -334,7 +343,8 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
       // A channel the bot can't read is skipped for a while; one that errored goes to the back of the queue.
       const gone = err.status === 403 || err.status === 404;
       updates.push({
-        channelId: c.id, cursor: from, from, read: 0, failures: state?.failures ?? 0,
+        // Out of the "read alone first" spot, so a channel that keeps erroring can't hold up the others.
+        channelId: c.id, cursor: from, from, read: 0, failures: Math.min(state?.failures ?? 0, SOLO_AFTER - 1),
         pausedUntil: gone ? new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString() : null,
       });
       continue;
@@ -345,7 +355,7 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
     let blank = 0;
     for (const m of page) {
       const text = m.content?.trim() ?? "";
-      const human = !m.author.bot && CHAT_MESSAGE_TYPES.has(m.type);
+      const human = !m.author.bot && CHAT_MESSAGE_TYPES.has(m.type) && !forgotten.has(m.author.id);
       if (human && !text && !m.attachments?.length && !m.embeds?.length) blank++;
       if (human && text) {
         const size = Math.min(text.length, MAX_MESSAGE_CHARS) + 80;
@@ -378,18 +388,25 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
     try {
       picks = await d.classify(buildTranscript(groups));
     } catch (err) {
-      // Claude may just be busy: read the same messages again next run, up to MAX_FAILURES times. A refusal is final.
+      // The same messages are read again next run. Only an unusable answer counts towards giving up on them
+      // (MAX_FAILURES); Claude being busy or slow never does. A refusal is final.
       log("chat_callbacks_sort_failed", { error: String(err) });
       if (!(err instanceof RefusedError)) {
         const alone = updates.filter((u) => u.read).length === 1;
         for (const u of updates) {
           if (!u.read) continue;
+          const to = u.cursor;
+          u.cursor = u.from;
+          if (!(err instanceof BadOutputError)) continue;
           // Only a channel read alone can be given up on: then the failure is certainly its own.
           u.failures = alone ? u.failures + 1 : Math.min(u.failures + 1, SOLO_AFTER);
-          if (u.failures < MAX_FAILURES) u.cursor = u.from;
-          else u.failures = 0; // given up on: move past it
+          if (u.failures >= MAX_FAILURES) {
+            u.failures = 0; // given up on: move past it
+            u.cursor = to;
+          }
         }
         take(d, 0, 2);
+        // Back in the queue behind the others, so a busy Claude isn't asked about the same channels first every time.
         await d.store.save(updates, [], now, now, lookbackIso);
         summary.stoppedEarly ??= "error";
         return;
@@ -415,6 +432,11 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
 
 export function d1ChatStore(db: D1Database): ChatStore {
   return {
+    async forgottenIds() {
+      const { results } = await db.prepare("SELECT user_id FROM bot_members WHERE forgotten = 1").all<{ user_id: string }>();
+      return new Set(results.map((r) => r.user_id));
+    },
+
     async cursors(sinceIso) {
       const { results } = await db
         .prepare("SELECT channel_id, last_message_id, paused_until, failures, updated_at FROM bot_chat_cursors WHERE updated_at >= ?1")
@@ -454,9 +476,10 @@ export function d1ChatStore(db: D1Database): ChatStore {
                                     OR (t.source = 'learned' AND t.source_ref = json_extract(j.value, '$.messageId'))))
              AND NOT EXISTS (SELECT 1 FROM bot_member_tidbit_removals r WHERE r.member_id = m.id AND r.text_key = json_extract(j.value, '$.key'))
              AND NOT EXISTS (SELECT 1 FROM bot_member_tidbits t WHERE t.member_id = m.id AND t.source = 'learned' AND t.created_at > ?3)
-             AND (SELECT COUNT(*) FROM bot_member_tidbits t WHERE t.member_id = m.id AND t.source = 'learned') < ?4`,
+             AND (SELECT COUNT(*) FROM bot_member_tidbits t WHERE t.member_id = m.id AND t.source = 'learned') < ?4
+           ORDER BY j.key LIMIT ?5`,
         )
-        .bind(JSON.stringify(callbacks), now, dayAgo, LIMITS.tidbitsPerMember);
+        .bind(JSON.stringify(callbacks), now, dayAgo, LIMITS.tidbitsPerMember, MAX_CALLBACKS_PER_RUN);
       const [added] = await db.batch([insert, cursorSql, prune]);
       return added?.meta.changes ?? 0;
     },
@@ -506,8 +529,13 @@ export async function pickCallbacks(client: Anthropic, model: string, transcript
     messages: [{ role: "user", content: `<chat>\n${transcript}\n</chat>` }],
   });
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to read the chat");
-  if (response.stop_reason === "max_tokens") throw new Error("callback picks were cut off (max_tokens)");
+  if (response.stop_reason === "max_tokens") throw new BadOutputError("callback picks were cut off (max_tokens)");
   const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
-  const v = JSON.parse(text) as { callbacks?: CallbackPick[] };
+  let v: { callbacks?: CallbackPick[] };
+  try {
+    v = JSON.parse(text) as { callbacks?: CallbackPick[] };
+  } catch (err) {
+    throw new BadOutputError(`callback picks weren't JSON: ${String(err)}`);
+  }
   return Array.isArray(v.callbacks) ? v.callbacks.filter((c) => typeof c?.message === "string" && typeof c?.tidbit === "string") : [];
 }
