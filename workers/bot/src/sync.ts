@@ -26,8 +26,13 @@ export async function syncCommands(d: SyncDeps): Promise<boolean> {
   if (!botToken || !applicationId || !guildId) return false;
   const body = JSON.stringify(commands);
   const hash = await sha256(body);
-  const last = await d.db.prepare("SELECT hash FROM bot_command_registrations WHERE guild_id = ?1").bind(guildId).first<{ hash: string }>();
-  if (last?.hash === hash) return false;
+  const last = await d.db
+    .prepare("SELECT hash, registered_at FROM bot_command_registrations WHERE guild_id = ?1")
+    .bind(guildId)
+    .first<{ hash: string; registered_at: string }>();
+  // Re-register daily anyway, in case someone changed the commands outside this Worker.
+  const fresh = last && Date.parse(d.now()) - Date.parse(last.registered_at) < 24 * 60 * 60 * 1000;
+  if (last?.hash === hash && fresh) return false;
   await putGuildCommands(botToken, applicationId, guildId, commands, d.fetcher);
   await d.db
     .prepare(

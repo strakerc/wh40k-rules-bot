@@ -207,8 +207,8 @@ export function d1MemberStore(db: D1Database): MemberStore {
         const display = displayOf(m);
         return { id: m.id, username: m.username, display, name: realNameFrom(display) };
       });
-      // One statement for the whole server, with the list as one JSON value.
-      await db
+      // The list goes in as JSON values, in chunks so no single value gets too big for D1.
+      const upsert = db
         .prepare(
           `INSERT INTO bot_members (user_id, username, display_name, real_name, real_name_source, created_at, updated_at)
            SELECT json_extract(j.value, '$.id'), json_extract(j.value, '$.username'), json_extract(j.value, '$.display'),
@@ -226,9 +226,10 @@ export function d1MemberStore(db: D1Database): MemberStore {
            WHERE bot_members.forgotten = 0
              AND (bot_members.username IS NOT excluded.username OR bot_members.display_name IS NOT excluded.display_name
                   OR (bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL AND bot_members.real_name_source IS NOT 'self'))`,
-        )
-        .bind(JSON.stringify(rows), now)
-        .run();
+        );
+      const CHUNK = 1000;
+      const chunks = Array.from({ length: Math.ceil(rows.length / CHUNK) }, (_, n) => rows.slice(n * CHUNK, (n + 1) * CHUNK));
+      if (chunks.length) await db.batch(chunks.map((c) => upsert.bind(JSON.stringify(c), now)));
       return { total: rows.length };
     },
 
@@ -295,25 +296,29 @@ export function d1MemberStore(db: D1Database): MemberStore {
     },
 
     async forget(userId, now) {
+      // First the opt-out, so nothing new (admin, sheet, sync, learning) can land while the rest is wiped.
+      // real_name_source 'self' with no name: only the member can set a name again, never the sheet.
+      await db
+        .prepare(
+          `INSERT INTO bot_members (user_id, forgotten, real_name_source, created_at, updated_at) VALUES (?1, 1, 'self', ?2, ?2)
+           ON CONFLICT (user_id) DO UPDATE SET username = NULL, display_name = NULL, real_name = NULL, real_name_source = 'self',
+             forgotten = 1, updated_at = ?2`,
+        )
+        .bind(userId, now)
+        .run();
       const { results: wiped } = await db
-        .prepare("SELECT t.member_id, t.text FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id WHERE m.user_id = ?1")
+        .prepare("SELECT t.id, t.member_id, t.text FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id WHERE m.user_id = ?1")
         .bind(userId)
-        .all<{ member_id: number; text: string }>();
+        .all<{ id: number; member_id: number; text: string }>();
+      if (!wiped.length) return;
       // If they come back with /me later, the admin's sheet must not refill what they wiped: keep fingerprints only.
       const keys = await Promise.all(wiped.map(async (t) => ({ m: t.member_id, k: await tidbitKey(t.text) })));
-      // Keep a bare row with the opt-out so a later server sync or the sheet can't bring them back.
       await db.batch([
         db.prepare(
           `INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_key, removed_at)
            SELECT json_extract(value, '$.m'), json_extract(value, '$.k'), ?2 FROM json_each(?1)`,
         ).bind(JSON.stringify(keys), now),
-        db.prepare("DELETE FROM bot_member_tidbits WHERE member_id IN (SELECT id FROM bot_members WHERE user_id = ?1)").bind(userId),
-        db.prepare(
-          // real_name_source 'self' with no name: only the member can set a name again, never the sheet.
-          `INSERT INTO bot_members (user_id, forgotten, real_name_source, created_at, updated_at) VALUES (?1, 1, 'self', ?2, ?2)
-           ON CONFLICT (user_id) DO UPDATE SET username = NULL, display_name = NULL, real_name = NULL, real_name_source = 'self',
-             forgotten = 1, updated_at = ?2`,
-        ).bind(userId, now),
+        db.prepare("DELETE FROM bot_member_tidbits WHERE id IN (SELECT value FROM json_each(?1))").bind(JSON.stringify(wiped.map((t) => t.id))),
       ]);
     },
   };

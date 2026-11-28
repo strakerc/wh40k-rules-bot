@@ -208,7 +208,9 @@ export interface GuildMember {
 }
 
 /** Every member of the server. Needs the Server Members intent turned on for the app. */
-export async function listGuildMembers(botToken: string, guildId: string, fetcher: typeof fetch = fetch): Promise<GuildMember[]> {
+export async function listGuildMembers(
+  botToken: string, guildId: string, fetcher: typeof fetch = fetch, deadlineMs = Date.now() + 20_000,
+): Promise<GuildMember[]> {
   const all: GuildMember[] = [];
   let after = "0";
   // 1000 per page; stop after 20 pages (20k members) so a bad response can't loop forever.
@@ -219,8 +221,10 @@ export async function listGuildMembers(botToken: string, guildId: string, fetche
     let res = await get();
     if (res.status === 429) {
       // Rate limited: wait as long as Discord asks (up to 10 s) and try the page once more.
-      const wait = Math.min(Number(res.headers.get("retry-after") ?? 1) || 1, 10);
-      await new Promise((r) => setTimeout(r, wait * 1000));
+      const wait = Math.min(Number(res.headers.get("retry-after") ?? 1) || 1, 5) * 1000;
+      // Workers stop background work about 30 s after replying, so give up rather than never answer.
+      if (Date.now() + wait > deadlineMs) throw new Error("Discord is rate limiting the member list; try again in a minute.");
+      await new Promise((r) => setTimeout(r, wait));
       res = await get();
     }
     if (res.status === 403) throw new Error("Discord refused the member list: turn on Server Members Intent for the app.");
@@ -229,6 +233,7 @@ export async function listGuildMembers(botToken: string, guildId: string, fetche
     all.push(...batch);
     if (batch.length < 1000) return all;
     after = batch[batch.length - 1]!.user.id;
+    if (Date.now() > deadlineMs) throw new Error("Reading the member list took too long; try again in a minute.");
   }
   throw new Error("The server has more than 20,000 members; the member list was not synced.");
 }

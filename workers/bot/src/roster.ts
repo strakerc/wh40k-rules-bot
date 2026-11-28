@@ -19,6 +19,8 @@ import { LIMITS, type MemberProfile, type MemberStore, type Tidbit, type Who, ty
 
 export interface RosterDeps {
   members: MemberStore;
+  /** The roster is one table for one server, so /roster only works when the bot is locked to it. */
+  allowedGuildId?: string;
   now(): string;
   /** Pulls the server's member list into the roster; undefined when DISCORD_BOT_TOKEN isn't set. */
   syncMembers?: () => Promise<number>;
@@ -62,10 +64,15 @@ function escapeMd(s: string): string {
   return s.replace(/([\\*_~`|>#\[\]()-])/g, "\\$1");
 }
 
-function nameLine(p: MemberProfile): string {
-  const real = p.realName ? escapeMd(p.realName) : "real name not set";
+/** Shortens the raw text first, then escapes it, so markup is never cut in half. */
+function safe(s: string, max: number): string {
+  return escapeMd(truncate(s, max));
+}
+
+function nameLine(p: MemberProfile, max = 80): string {
+  const real = p.realName ? safe(p.realName, max) : "real name not set";
   const discord = p.displayName ?? p.username;
-  return `**${real}**${discord ? ` · Discord: ${escapeMd(discord)}` : ""}`;
+  return `**${real}**${discord ? ` · Discord: ${safe(discord, max)}` : ""}`;
 }
 
 /** Tidbits per page of /me show and /roster show, so every # always fits in one message. */
@@ -81,7 +88,7 @@ export function renderProfile(p: MemberProfile | null, viewer: "self" | "admin",
   const more = pages > 1 ? `\nPage ${n} of ${pages}. Add \`page:\` to see the others.` : "";
   const footer = more + (viewer === "self" ? `\n\n${GROUND_RULES}` : "");
   const head = nameLine(p);
-  const line = (t: Tidbit, max: number) => `\`#${t.id}\` ${truncate(t.text, max)} (${SOURCE_LABEL[t.source][viewer]})`;
+  const line = (t: Tidbit, max: number) => `\`#${t.id}\` ${safe(t.text, max)} (${SOURCE_LABEL[t.source][viewer]})`;
   // Every tidbit on the page and its # must fit, so long ones are shortened rather than later ones cut off.
   const room = MESSAGE_LIMIT - footer.length - head.length - 1;
   let max: number = LIMITS.tidbit;
@@ -100,7 +107,7 @@ export function renderList(all: MemberProfile[], page = 1): string {
   const pages = Math.ceil(all.length / LIST_PAGE);
   const n = Math.min(Math.max(1, Math.floor(page) || 1), pages);
   const lines = all.slice((n - 1) * LIST_PAGE, n * LIST_PAGE)
-    .map((p) => truncate(`${nameLine(p)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`, 60));
+    .map((p) => `${nameLine(p, 25)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`);
   const footer = pages > 1 ? `\nPage ${n} of ${pages}. Add \`page:\` to see the others.` : "";
   return truncate(`**Roster (${all.length})**\n${lines.join("\n")}`, MESSAGE_LIMIT - footer.length) + footer;
 }
@@ -125,6 +132,8 @@ export async function rosterInteraction(i: Interaction, deps: RosterDeps): Promi
 async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
   // Discord hides the command from non-admins, but a server can override that, so check again.
   if (!canManageServer(i)) return ephemeral("Only server admins (Manage Server) can edit the roster.");
+  // Otherwise an admin of any other server the bot is in could read this server's roster.
+  if (!deps.allowedGuildId || i.guild_id !== deps.allowedGuildId) return ephemeral("The roster needs ALLOWED_GUILD_ID set to this server.");
   const sub = subcommand(i);
   const now = deps.now();
   if (sub === "list") return ephemeral(renderList(await deps.members.list(), Number(option(i, "page") ?? 1)));
