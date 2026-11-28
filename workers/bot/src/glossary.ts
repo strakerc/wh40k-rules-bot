@@ -207,7 +207,11 @@ export class Glossary {
   /** Every entry for a term, whatever army it belongs to. */
   lookup(term: string): GlossaryEntry[] {
     const k = termKey(term);
-    return this.all().filter((e) => termKey(e.term) === k);
+    const exact = this.all().filter((e) => termKey(e.term) === k);
+    if (exact.length) return exact;
+    // Questions match "PBs" and "CSM's" through "PB" and "CSM", so lookups do too.
+    const single = k.replace(/(?:'s|s)$/, "");
+    return single !== k ? this.all().filter((e) => termKey(e.term) === single) : [];
   }
 
   /** Entries whose meaning contains the text (for "what's the shorthand for Plaguebearers?"). */
@@ -260,13 +264,18 @@ export class Glossary {
       if (entries.length === 1 && only.factions.length === 1) mentioned.push(only.factions[0]!);
       return [{ span: s, entries }];
     });
+    const direct = new Set(mentioned);
     const context = withParents(mentioned);
+    // A meaning fits an army the question names, that army's main army (a Space Marines unit in a Space Wolves
+    // question), or a chapter of an army named outright (Black Templars in a Space Marines question). Never a
+    // sibling chapter: a Space Wolves question doesn't make BT Black Templars.
+    const fitsContext = (e: GlossaryEntry) => e.factions.some((f) => context.has(f) || direct.has(FACTION_BY_KEY.get(f)?.parent ?? ""));
 
     const readings = resolved
       .map(({ span, entries }) => {
         let kept = entries;
         if (entries.length > 1 && context.size) {
-          const fits = entries.filter((e) => [...withParents(e.factions)].some((f) => context.has(f)));
+          const fits = entries.filter(fitsContext);
           const general = entries.filter((e) => !e.factions.length);
           // The army's meaning and any general one; with no army match, a general meaning beats another army's.
           if (fits.length) kept = [...fits, ...general.filter((e) => !fits.includes(e))];

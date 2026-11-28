@@ -44,6 +44,9 @@ describe("reading shorthand", () => {
     expect(meanings("Can my Daemons BT fly?")).toEqual([["BT", ["Bloodthirster"]]]);
     expect(meanings("Does a PH stop my BT?")).toEqual([["PH", ["Pink Horrors"]], ["BT", ["Bloodthirster"]]]);
     expect(meanings("Space Marines BT")).toEqual([["BT", ["Black Templars"]]]);
+    // A sibling chapter is no clue: a Space Wolves player's BT may well be a Bloodthirster.
+    expect(meanings("My Space Wolves got charged by a BT")).toEqual([["BT", ["Black Templars", "Bloodthirster"]]]);
+    expect(meanings("Blood Angels LR")).toEqual([["LR", ["Land Raider"]]]);
     expect(meanings("BT")).toEqual([["BT", ["Black Templars", "Bloodthirster"]]]);
     // A general rules term stays possible alongside the army's meaning.
     expect(meanings("Aeldari WS")).toEqual([["WS", ["Wave Serpent", "Weapon Skill"]]]);
@@ -169,6 +172,7 @@ describe("/glossary", () => {
     const f = fakeDeps({ allowedGuildId: "g1" });
     expect((await body(await handle(cmd("lookup", { term: "pb" }), f.deps))).data.content).toBe("**PB** = Plaguebearers (Chaos Daemons)");
     expect((await body(await handle(cmd("lookup", { term: "smurfs" }), f.deps))).data.content).toBe("**Smurfs** = Ultramarines");
+    expect((await body(await handle(cmd("lookup", { term: "CSMs" }), f.deps))).data.content).toBe("**CSM** = Chaos Space Marines");
     expect((await body(await handle(cmd("lookup", { term: "Plaguebearers" }), f.deps))).data.content).toContain("**PBs** = Plaguebearers");
     expect((await body(await handle(cmd("lookup", { term: "zzz" }), f.deps))).data.content).toContain("I don't know");
   });
@@ -209,6 +213,9 @@ describe("/glossary", () => {
     await f.deps.glossary.reviewTerm(1, "verified", "mod", "now");
     await f.members.forget("u9", "now");
     expect(await f.deps.glossary.activeTerms()).toEqual([expect.objectContaining({ term: "Zog", author_id: "forgotten", author_name: "a member" })]);
+    // The card of the deleted one closes when a moderator presses it.
+    const press = interaction({ type: 3, data: { custom_id: Ids.verifyTerm(2) }, member: { user: { id: "m", username: "m" }, roles: [], permissions: MANAGE_MESSAGES.toString() } });
+    expect((await body(await handle(press, f.deps))).data.components[0].components[0].label).toBe("Withdrawn by its author");
   });
 
   it("lets moderators withdraw a term later, verified or not", async () => {

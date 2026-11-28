@@ -122,7 +122,13 @@ async function review(i: Interaction, deps: GlossaryDeps): Promise<Response> {
   const { kind, arg } = parseId(i.data?.custom_id ?? "");
   const id = Number(arg);
   const t = Number.isInteger(id) ? await deps.glossary.getTerm(id) : null;
-  if (!t) return ephemeral("That term is no longer on record.");
+  if (!t) {
+    // Its author asked to be forgotten, which deletes unreviewed terms: close the card.
+    return json({
+      type: ResponseType.UPDATE_MESSAGE,
+      data: { components: [{ type: 1, components: [{ type: 2, style: 2, label: "Withdrawn by its author", custom_id: "done", disabled: true }] }], allowed_mentions: NO_MENTIONS },
+    });
+  }
   const status = kind === "gok" ? "verified" : "rejected";
   let label = status === "verified" ? `✅ Verified by ${displayName(i)}` : `❌ Rejected by ${displayName(i)}`;
   if (!(await deps.glossary.reviewTerm(id, status, invoker(i).id, deps.now()))) {
