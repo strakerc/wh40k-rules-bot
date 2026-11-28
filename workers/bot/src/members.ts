@@ -288,12 +288,19 @@ export function d1MemberStore(db: D1Database): MemberStore {
       }
       // Clearing it isn't adding anything, so it leaves a forgotten member forgotten.
       if (name) await unforget(m, who, now);
-      // The forgotten check is repeated in the write, in case forget() lands in between.
+      // The checks are repeated in the write, in case forget() or the member's own /me lands in between.
       const res = await db
-        .prepare("UPDATE bot_members SET real_name = ?2, real_name_source = ?3, updated_at = ?4 WHERE id = ?1 AND (forgotten = 0 OR ?3 = 'self')")
+        .prepare(
+          `UPDATE bot_members SET real_name = ?2, real_name_source = ?3, updated_at = ?4
+           WHERE id = ?1 AND (?3 = 'self' OR (forgotten = 0 AND real_name_source IS NOT 'self'))`,
+        )
         .bind(m.id, name, by, now)
         .run();
-      if (!res.meta.changes) return { ok: false, reason: "forgotten" };
+      if (!res.meta.changes) {
+        const cur = await db.prepare("SELECT forgotten AS f, real_name AS n, real_name_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ f: number; n: string | null; s: string | null }>();
+        if (cur?.f || cur?.s !== "self") return { ok: false, reason: "forgotten" };
+        return { ok: false, reason: cur.n ? "self-set" : "opted-out" };
+      }
       return { ok: true, id: m.id };
     },
 

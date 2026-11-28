@@ -37,7 +37,7 @@ const SOURCE_LABEL: Record<Tidbit["source"], { self: string; admin: string }> = 
 };
 
 export const GROUND_RULES =
-  "The bot uses this for light-hearted jokes in its announcements. Tidbits come from you, a server admin, or light things you've said in chat (never health, family, money, sexuality, politics or religion). Use `/me remove` to drop a tidbit, or type `none` in `/me name` or `/me armies` to clear those.";
+  "The bot uses this for light-hearted jokes in its announcements. Tidbits come from you, a server admin, or light things you've said in chat (never health, family, money, sexuality, politics or religion). Use `/me remove` to drop a tidbit, or type `none` in `/me name` or `/me armies` to clear those. To be wiped completely, ask a server admin.";
 
 export function isRosterInteraction(i: Interaction): boolean {
   const name = i.data?.name;
@@ -134,7 +134,7 @@ export function renderList(all: MemberProfile[], page = 1): string {
 function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "admin", what: "real name" | "armies" = "real name"): Response {
   if (res.ok) return ephemeral(done);
   switch (res.reason) {
-    case "forgotten": return ephemeral("They were wiped from the roster with `/roster forget`, so nothing can be added unless they add it themselves with `/me`.");
+    case "forgotten": return ephemeral("They were wiped from the roster, so nothing can be added unless they add it themselves with `/me`.");
     case "self-set": return ephemeral(`They set their ${what} themselves, so only they can change ${what === "armies" ? "them" : "it"}.`);
     case "opted-out": return ephemeral(what === "armies"
       ? "They cleared their armies themselves (or were wiped at their request), so only they can set them again."
@@ -203,7 +203,7 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
       return json({
         type: ResponseType.CHANNEL_MESSAGE,
         data: {
-          content: "Use this when a member asks to be wiped. It clears their real name, armies and every tidbit (even ones they set themselves), drops their replies to the bot's answers and the notes made from them, and stops admins, the sheet and the bot from adding more until they add something themselves with `/me`. Go ahead?",
+          content: `Wipe <@${who.id}>? Use this when a member asks to be wiped. It clears their real name, armies and every tidbit (even ones they set themselves), drops their replies to the bot's answers and the notes made from them, and stops admins, the sheet and the bot from adding more until they add something themselves with \`/me\`.`,
           flags: MessageFlags.EPHEMERAL,
           allowed_mentions: NO_MENTIONS,
           components: [{ type: 1, components: [{ type: 2, style: 4, label: "Yes, wipe them", custom_id: Ids.rosterForget(who.id) }] }],
@@ -276,14 +276,15 @@ async function forgetConfirm(i: Interaction, deps: RosterDeps): Promise<Response
   const { arg } = parseId(i.data?.custom_id ?? "");
   if (!/^\d{17,20}$/.test(arg)) return ephemeral("That button is broken. Run `/roster forget` again.");
   await deps.members.forget(arg, deps.now());
+  console.log(JSON.stringify({ event: "roster_forget", member: arg, by: invoker(i).id }));
   return json({
     type: ResponseType.UPDATE_MESSAGE,
-    data: { content: "Done. The bot has forgotten everything about them.", components: [], allowed_mentions: NO_MENTIONS },
+    data: { content: `Done. The bot has forgotten everything about <@${arg}>.`, components: [], allowed_mentions: NO_MENTIONS },
   });
 }
 
 /** /forget-me was removed: members change or remove things one at a time with /me instead. */
-const RETIRED = "That no longer works. Use `/me` to change or remove things one at a time: `/me remove` for a tidbit, or `none` in `/me name` or `/me armies`.";
+const RETIRED = "That no longer works. Use `/me` to change or remove things one at a time: `/me remove` for a tidbit, or `none` in `/me name` or `/me armies`. To be wiped completely, ask a server admin.";
 
 function retiredForgetButton(): Response {
   return json({
