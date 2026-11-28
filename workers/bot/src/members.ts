@@ -389,6 +389,7 @@ export function d1MemberStore(db: D1Database): MemberStore {
         // game, not them, and a rejected one must stay rejected), but no longer say who added them.
         db.prepare("DELETE FROM bot_glossary_terms WHERE author_id = ?1 AND status = 'active'").bind(userId),
         db.prepare("UPDATE bot_glossary_terms SET author_id = 'forgotten', author_name = 'a member' WHERE author_id = ?1").bind(userId),
+        db.prepare("UPDATE bot_glossary_terms SET reviewed_by = 'forgotten' WHERE reviewed_by = ?1").bind(userId),
       ]);
       const { results: wiped } = await db
         .prepare("SELECT t.id, t.member_id, t.text FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id WHERE m.user_id = ?1")

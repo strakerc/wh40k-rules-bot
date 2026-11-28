@@ -39,6 +39,14 @@ export const MAX_HITS = 12;
 const MAX_MEANINGS = 4;
 
 export const TERM_LIMITS = { term: 40, meaning: 100 } as const;
+const MAX_EXPANDED_CHARS = 1500;
+
+/** A term, its singular and its plural, as keys: what the same words in a question are read by. */
+export function termForms(term: string): string[] {
+  const k = termKey(term);
+  const single = k.replace(/(?:'s|s)$/, "");
+  return [...new Set([k, single, `${single}s`])];
+}
 
 const FACTION_BY_KEY = new Map(FACTIONS.map((f) => [f.key, f]));
 
@@ -65,9 +73,15 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 }
 
-/** The word, and (for longer words, so "los" isn't "lo") the word without an -s, -es, -ed or -ing ending. */
+/**
+ * The word and its likely base forms: "charging" → charg, charge; "ones" → one. Words under four letters are
+ * only taken as written, so "los" isn't "lo".
+ */
 function wordForms(w: string): string[] {
-  return w.length < 5 ? [w] : [w, w.replace(/(?:es|s|ed|ing)$/, ""), w.replace(/(?:s|d|ing)$/, "")];
+  if (w.length < 4) return [w];
+  if (w.length === 4) return [w, w.replace(/s$/, "")];
+  const stems = [w.replace(/(?:es|s|ed|ing)$/, ""), w.replace(/(?:s|d|ing)$/, "")];
+  return [w, ...stems, ...stems.map((s) => `${s}e`)];
 }
 
 /** Made only of everyday or rules words ("we", "my unit", "charges"). */
@@ -206,12 +220,9 @@ export class Glossary {
 
   /** Every entry for a term, whatever army it belongs to. */
   lookup(term: string): GlossaryEntry[] {
-    const k = termKey(term);
-    const exact = this.all().filter((e) => termKey(e.term) === k);
-    if (exact.length) return exact;
-    // Questions match "PBs" and "CSM's" through "PB" and "CSM", so lookups do too.
-    const single = k.replace(/(?:'s|s)$/, "");
-    return single !== k ? this.all().filter((e) => termKey(e.term) === single) : [];
+    // Questions read "PBs" and "CSM's" through "PB" and "CSM" as well, so lookups do too.
+    const forms = new Set(termForms(term));
+    return this.all().filter((e) => forms.has(termKey(e.term)));
   }
 
   /** Entries whose meaning contains the text (for "what's the shorthand for Plaguebearers?"). */
@@ -223,7 +234,8 @@ export class Glossary {
 
   /**
    * The shorthand in a question, with what it most likely means given the armies the question mentions. Each
-   * reading is listed once (its first place in the question). Members' unverified meanings are included, marked.
+   * reading is listed once (its first place in the question). Uses whatever members' terms this glossary was
+   * built with: answers build it with verified ones only.
    */
   find(question: string): TermHit[] {
     return this.scan(question).hits;
@@ -308,6 +320,8 @@ export class Glossary {
     let text = "";
     let last = 0;
     for (const h of hits) {
+      // Keep the search text well inside what the embedding model reads.
+      if (text.length > MAX_EXPANDED_CHARS) break;
       text += `${question.slice(last, h.end)} (${h.meanings.map((m) => m.meaning).join(" or ")})`;
       last = h.end;
     }

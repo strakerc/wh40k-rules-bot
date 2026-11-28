@@ -1,6 +1,6 @@
 // Members' shorthand (bot_glossary_terms).
 
-import { meaningKey, termKey, type GlossaryEntry } from "./glossary";
+import { meaningKey, termForms, termKey, type GlossaryEntry } from "./glossary";
 
 export interface MemberTermRow {
   id: number;
@@ -90,8 +90,12 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
 
     async rejectTerm(term, reviewerId, at) {
       const res = await db
-        .prepare("UPDATE bot_glossary_terms SET status = 'rejected', reviewed_by = ?2, reviewed_at = ?3 WHERE term_key = ?1 AND status != 'rejected'")
-        .bind(termKey(term), reviewerId, at)
+        // Its singular and plural too ("PB" and "PBs"): questions read those words by either.
+        .prepare(
+          `UPDATE bot_glossary_terms SET status = 'rejected', reviewed_by = ?2, reviewed_at = ?3
+           WHERE term_key IN (SELECT value FROM json_each(?1)) AND status != 'rejected'`,
+        )
+        .bind(JSON.stringify(termForms(term)), reviewerId, at)
         .run();
       return res.meta.changes ?? 0;
     },
@@ -103,7 +107,13 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
     async reviewTerm(id, status, reviewerId, at) {
       const res = await db
         // Only once: a second moderator pressing the other button at the same moment changes nothing.
-        .prepare("UPDATE bot_glossary_terms SET status = ?2, reviewed_by = ?3, reviewed_at = ?4 WHERE id = ?1 AND status = 'active'")
+        // And never verifies a meaning a moderator already rejected for another army.
+        .prepare(
+          `UPDATE bot_glossary_terms SET status = ?2, reviewed_by = ?3, reviewed_at = ?4
+           WHERE id = ?1 AND status = 'active' AND (?2 = 'rejected' OR NOT EXISTS (
+             SELECT 1 FROM bot_glossary_terms r
+             WHERE r.status = 'rejected' AND r.term_key = bot_glossary_terms.term_key AND r.meaning_key = bot_glossary_terms.meaning_key))`,
+        )
         .bind(id, status, reviewerId, at)
         .run();
       return (res.meta.changes ?? 0) > 0;

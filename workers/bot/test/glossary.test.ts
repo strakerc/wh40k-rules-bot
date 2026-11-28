@@ -122,6 +122,8 @@ describe("reading shorthand", () => {
     expect(checkMemberTerm("melee", "Plaguebearers")).toContain("rules words");
     expect(checkMemberTerm("charges", "Plaguebearers")).toContain("rules words");
     expect(checkMemberTerm("MY UNIT", "Plaguebearers")).toContain("rules words");
+    expect(checkMemberTerm("charging", "Chargers")).toContain("rules words");
+    expect(checkMemberTerm("ones", "Chargers")).toContain("rules words");
   });
 });
 
@@ -170,7 +172,7 @@ describe("/glossary", () => {
 
   it("looks up shorthand both ways", async () => {
     const f = fakeDeps({ allowedGuildId: "g1" });
-    expect((await body(await handle(cmd("lookup", { term: "pb" }), f.deps))).data.content).toBe("**PB** = Plaguebearers (Chaos Daemons)");
+    expect((await body(await handle(cmd("lookup", { term: "pb" }), f.deps))).data.content).toBe("**PB** = Plaguebearers (Chaos Daemons)\n**PBs** = Plaguebearers (Chaos Daemons)");
     expect((await body(await handle(cmd("lookup", { term: "smurfs" }), f.deps))).data.content).toBe("**Smurfs** = Ultramarines");
     expect((await body(await handle(cmd("lookup", { term: "CSMs" }), f.deps))).data.content).toBe("**CSM** = Chaos Space Marines");
     expect((await body(await handle(cmd("lookup", { term: "Plaguebearers" }), f.deps))).data.content).toContain("**PBs** = Plaguebearers");
@@ -237,6 +239,16 @@ describe("/glossary", () => {
     await f.members.forget("u1", "now");
     expect((await body(await handle(cmd("add", { term: "Zog", meaning: "Boss" }), f.deps))).data.content).toContain("asked me to forget you");
     expect(await f.deps.glossary.activeTerms()).toEqual([]);
+  });
+
+  it("rejects singular and plural together, and never verifies a meaning rejected for another army", async () => {
+    const f = fakeDeps({ allowedGuildId: "g1" });
+    await handle(cmd("add", { term: "PBs", meaning: "Pink Bunnies" }), f.deps);
+    await handle(cmd("add", { term: "XY", meaning: "Foo", army: "Orks" }), f.deps);
+    await handle(cmd("add", { term: "XY", meaning: "Foo", army: "Necrons" }), f.deps);
+    expect(await f.deps.glossary.rejectTerm("PB", "mod", "now")).toBe(1);
+    expect(await f.deps.glossary.reviewTerm(2, "rejected", "mod", "now")).toBe(true);
+    expect(await f.deps.glossary.reviewTerm(3, "verified", "mod", "now")).toBe(false);
   });
 
   it("lets only one moderator review a term", async () => {
