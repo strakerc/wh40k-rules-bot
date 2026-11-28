@@ -225,7 +225,7 @@ describe("/glossary", () => {
     expect((await body(await handle(cmd("add", { term: "Last", meaning: "Thing" }), f.deps))).data.content).toContain("20 terms today");
   });
 
-  it("on /forget-me drops a member's unreviewed terms and stops naming them on reviewed ones", async () => {
+  it("on /roster forget drops a member's unreviewed terms and stops naming them on reviewed ones", async () => {
     const f = fakeDeps({ allowedGuildId: "g1" });
     await handle(cmd("add", { term: "Zog", meaning: "Boss" }, "u9"), f.deps);
     await handle(cmd("add", { term: "Zag", meaning: "Other boss" }, "u9"), f.deps);

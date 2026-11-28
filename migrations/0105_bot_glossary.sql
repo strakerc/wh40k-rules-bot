@@ -8,7 +8,7 @@ CREATE TABLE bot_glossary_terms (
   meaning       TEXT NOT NULL,            -- e.g. "Plaguebearers"
   meaning_key   TEXT NOT NULL,            -- lower-cased, punctuation dropped
   faction       TEXT NOT NULL DEFAULT '', -- faction key from glossaryData.ts, '' for every army
-  author_id     TEXT NOT NULL,            -- 'forgotten' once its author used /forget-me
+  author_id     TEXT NOT NULL,            -- 'forgotten' once its author was wiped (/roster forget)
   author_name   TEXT NOT NULL,
   status        TEXT NOT NULL DEFAULT 'active', -- active | verified | rejected
   reviewed_by   TEXT,

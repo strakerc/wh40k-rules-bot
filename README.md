@@ -38,11 +38,23 @@ Indexing runs in GitHub Actions ([`Index rules PDFs`](.github/workflows/index.ym
 
 Workers AI's free allowance is 10,000 neurons a day, so each run embeds at most `CHUNK_BUDGET` (850) chunks and then pauses; the next run carries on where it stopped. The first full index takes two to three days; after that, an update is usually indexed within six hours. Terrain footprint PDFs are maps, so they are skipped. A document gets up to 3 attempts per version, counting runs that died part-way. Progress is in the `index_jobs` table and on each run's summary page; `GET /index-status` on the Worker summarises it. To rebuild, run the workflow by hand with `force` set to `all` or one document id.
 
+Faction packs are indexed for their Rules Updates and FAQ pages only, since their detachments and datasheets are out of date (Chaos Daemons is current and is indexed whole). Running the workflow with `force` set to `faction-packs` removes everything indexed for those packs and indexes them again.
+
 The repo and its Actions logs are public, so the script logs only titles and counts, and the workflow uploads no artifacts.
 
 ## Missions (Rapid Ingress)
 
 Games Workshop's mission deck isn't among the free downloads, so missions, matchups, layouts and secondaries come from the summaries at [Rapid Ingress](https://rapidingress.com/40k-missions) (not affiliated with GW; its pages say they are a summary, not the card text). The indexing workflow reads the missions page and each card page at most once a day, one request a second, as robots.txt allows. Each card becomes a `documents` row with category `rapid-ingress` (id `ri::<slug>`, `url` the card page) and is re-indexed only when its text changes. Answers cite it as "Rapid Ingress summary" with the link, and the bot should prefer official rules where both apply. The ingest Worker ignores these rows when it compares the GW feed.
+
+## Faction rules and missions (Wahapedia)
+
+The faction packs on the downloads page are out of date (Chaos Daemons excepted), so army rules, detachments (rules, enhancements, stratagems), datasheets and the Chapter Approved mission deck come from [Wahapedia](https://wahapedia.ru/wh40k11ed/) instead. The faction packs' Rules Updates and FAQs are still indexed from Games Workshop, and **official documents always win** where they disagree with Wahapedia.
+
+- Faction content comes from Wahapedia's [data export](https://wahapedia.ru/wh40k11ed/the-rules/data-export/), a set of CSV files the site publishes for tools like this one; the mission deck page is read as HTML. robots.txt allows both. A check is two requests (`Last_update.csv` and the site map) at most once a day; only when something changed are the twenty-odd files read again, one a second, with our own user agent. Warhammer Legends datasheets and Boarding Actions rules are left out.
+- `indexing/wahapedia.ts` turns them into documents (one for each faction's army rules, one per detachment, one per datasheet, one for the mission deck), `indexing/wahapediaSync.ts` keeps them up to date, and `indexing/wahapediaMain.ts` is the entry point. Each document is a `documents` row with category `wahapedia` and id `wp::<army|det|unit|mission>::<id>`; `last_updated` is the GW errata date Wahapedia says it includes, or the day its text first appeared. The rules PDF workflow leaves these rows alone.
+- Wahapedia reproduces Games Workshop's text, so **none of it is in this repo**. The documents live as Markdown in a private repository, `strakerc/wh40k-rules-data`, whose `Refresh Wahapedia rules` workflow checks out this repo's `main`, runs `indexing/wahapediaMain.ts`, and commits the changes (so its history shows every rules change). A copy of that workflow and README is in [`docs/wahapedia-data-repo/`](docs/wahapedia-data-repo/). The private repo needs its own `CLOUDFLARE_API_TOKEN` secret.
+- Answers cite it as "Wahapedia: <Faction> - <Detachment or unit>, <section>", linked to the Wahapedia page.
+- Budget: the full set is about 1,400 documents, 8,000 chunks and 2.6 million characters: roughly 5,000 Workers AI neurons in all, spread over the first two days at 2,000 chunks a run and two runs a day (the free allowance is 10,000 a day, shared with the PDFs and the bot). After that, only changed documents are re-embedded.
 
 ## Copyright
 

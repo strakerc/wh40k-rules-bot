@@ -1,5 +1,6 @@
 // Data access for the bot. Reads the ingest Worker's tables (documents, chunks) and owns bot_* tables.
 
+
 export interface ChunkRow {
   id: string;
   doc_id: string;
@@ -11,6 +12,10 @@ export interface ChunkRow {
   url: string;
   current_file: string;
   category: string;
+  /** The document's date on the downloads page (YYYY-MM-DD), when known. */
+  last_updated: string | null;
+  /** 1 when the chunk comes after a "Rules updates" or "FAQs" heading on its page, so it is part of that section. */
+  on_update_page: number;
 }
 
 export interface CorrectionRow {
@@ -22,7 +27,7 @@ export interface CorrectionRow {
   author_id: string;
   author_name: string;
   status: "active" | "verified" | "rejected";
-  /** Discord id of the moderator, or "forgotten" when the author asked the bot to forget them. */
+  /** Discord id of the moderator, or "forgotten" when the author was wiped with /roster forget. */
   reviewed_by?: string | null;
   doc_versions: string; // JSON {doc_id: file}
   created_at: string;
@@ -61,6 +66,11 @@ export interface NewCorrection {
 
 export interface Store {
   getChunks(ids: string[]): Promise<ChunkRow[]>;
+  /**
+   * Every live chunk that may be a rules update, erratum or FAQ, newest documents first. A superset: callers check
+   * each with classifyChunk. Cached for a while, since it reads the whole chunks table.
+   */
+  amendmentCandidates(): Promise<ChunkRow[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
@@ -75,6 +85,110 @@ export interface Store {
   vote(answerId: string, userId: string, vote: 1 | -1, at: string): Promise<void>;
 }
 
+const CHUNK_COLUMNS = `c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category,
+  d.last_updated`;
+
+/** Headings that open a "Rules updates" or "FAQs" section of a document. */
+export const UPDATE_SECTION_HEADING = /RULES UPDATES|PRODUCT UPDATES|^UPDATES\b|^FAQS?$/i;
+
+const isUpdateHeading = (h: string) => UPDATE_SECTION_HEADING.test(h.replace(/[\u0000-\u001f\ufffd]+/g, " ").trim());
+
+/** "doc:ver:7:3" → ["doc:ver:7:", 3]. Chunk ids end in ":<page>:<n>", in reading order. */
+function pageSlot(id: string): [string, number] {
+  const cut = id.lastIndexOf(":") + 1;
+  return [id.slice(0, cut), Number(id.slice(cut))];
+}
+
+/**
+ * Sets on_update_page for chunks that come after a "Rules updates" or "FAQs" heading on their page, so text that
+ * continues there (a datasheet change split over two chunks) still counts as part of the update. The chunks on a page
+ * are one primary-key range, "…:7:" up to "…:7;" (';' follows ':'), so this reads a handful of rows per page.
+ */
+async function markUpdatePages(db: D1Database, rows: Omit<ChunkRow, "on_update_page">[]): Promise<ChunkRow[]> {
+  const prefixes = [...new Set(rows.map((r) => pageSlot(r.id)[0]))];
+  const markers = new Map<string, number>(); // page prefix → first update heading's chunk number
+  if (prefixes.length) {
+    const ranges = prefixes.map((_, i) => `(id >= ?${2 * i + 1} AND id < ?${2 * i + 2})`).join(" OR ");
+    const { results } = await db
+      .prepare(`SELECT id, heading FROM chunks WHERE heading IS NOT NULL AND (${ranges})`)
+      .bind(...prefixes.flatMap((p) => [p, `${p.slice(0, -1)};`]))
+      .all<{ id: string; heading: string }>();
+    for (const m of results) {
+      if (!isUpdateHeading(m.heading)) continue;
+      const [prefix, n] = pageSlot(m.id);
+      markers.set(prefix, Math.min(markers.get(prefix) ?? Infinity, n));
+    }
+  }
+  return rows.map((r) => {
+    const [prefix, n] = pageSlot(r.id);
+    return { ...r, on_update_page: n >= (markers.get(prefix) ?? Infinity) ? 1 : 0 };
+  });
+}
+
+/**
+ * A LIKE superset of classifyChunk's amendment tests on title, heading and text (authority.ts): SQLite's LIKE ignores
+ * ASCII case, so each line catches at least what its regex does. Keep the two in step. It leaves out the page test
+ * (on_update_page) for chunks with no other sign: a continuation chunk rarely names the rule it changes anyway.
+ */
+const AMENDMENT_PREFILTER_SQL = `d.title LIKE '%update%' OR d.title LIKE '%dataslate%' OR d.title LIKE '%errata%'
+  OR d.title LIKE '%faq%' OR d.title LIKE '%commentary%'
+  OR c.heading LIKE '%update%' OR c.heading LIKE '%faq%' OR c.heading LIKE '%errata%' OR c.heading LIKE '%dataslate%'
+  OR c.heading LIKE '%commentary%'
+  OR c.text LIKE '%Change to%' OR c.text LIKE '%Change the following%' OR c.text LIKE '%Q:%'
+  OR c.text LIKE '%Add ''%' OR c.text LIKE '%Add ‘%' OR c.text LIKE '%Delete ''%' OR c.text LIKE '%Delete ‘%'`;
+
+/** A safety cap: the live data has a few hundred such chunks. */
+const MAX_AMENDMENT_CANDIDATES = 3000;
+/**
+ * The candidate scan reads every chunk (LIKE can't use an index), a few thousand D1 rows. Caching it per isolate keeps
+ * that to a couple of scans an hour instead of one per question; a re-indexed document shows up within this time.
+ */
+export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
+const amendmentCache = new WeakMap<D1Database, { at: number; rows: Promise<ChunkRow[]> }>();
+
+async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT ${CHUNK_COLUMNS}
+       FROM chunks c JOIN documents d ON d.object_id = c.doc_id
+       WHERE d.removed_at IS NULL AND c.doc_version = d.file
+         AND d.category NOT IN ('rapid-ingress', 'wahapedia', 'event-companions', 'legends')
+         AND (${AMENDMENT_PREFILTER_SQL})
+       ORDER BY d.last_updated DESC, c.id
+       LIMIT ${MAX_AMENDMENT_CANDIDATES}`,
+    )
+    .all<Omit<ChunkRow, "on_update_page">>();
+  return markWithin(results);
+}
+
+/**
+ * Whether every document in the cached rows is still live at the same file. Reads the documents table (one row per
+ * download, so small) rather than binding one parameter per document: D1 caps a statement at 100 parameters.
+ */
+async function stillLive(db: D1Database, rows: ChunkRow[]): Promise<boolean> {
+  const docs = new Map(rows.map((r) => [r.doc_id, r.doc_version]));
+  if (!docs.size) return true;
+  const { results } = await db
+    .prepare("SELECT object_id, file FROM documents WHERE removed_at IS NULL")
+    .all<{ object_id: string; file: string }>();
+  const live = new Map(results.map((r) => [r.object_id, r.file]));
+  return [...docs].every(([id, file]) => live.get(id) === file);
+}
+
+/** markUpdatePages for rows that already include their pages' section headings, as the candidate scan does. */
+function markWithin(rows: Omit<ChunkRow, "on_update_page">[]): ChunkRow[] {
+  const markers = new Map<string, number>();
+  for (const r of rows) {
+    if (!r.heading || !isUpdateHeading(r.heading)) continue;
+    const [prefix, n] = pageSlot(r.id);
+    markers.set(prefix, Math.min(markers.get(prefix) ?? Infinity, n));
+  }
+  return rows.map((r) => {
+    const [prefix, n] = pageSlot(r.id);
+    return { ...r, on_update_page: n >= (markers.get(prefix) ?? Infinity) ? 1 : 0 };
+  });
+}
+
 function placeholders(n: number): string {
   return Array.from({ length: n }, (_, i) => `?${i + 1}`).join(", ");
 }
@@ -85,13 +199,31 @@ export function d1Store(db: D1Database): Store {
       if (!ids.length) return [];
       const { results } = await db
         .prepare(
-          `SELECT c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category
+          `SELECT ${CHUNK_COLUMNS}
            FROM chunks c JOIN documents d ON d.object_id = c.doc_id
            WHERE c.id IN (${placeholders(ids.length)}) AND d.removed_at IS NULL AND c.doc_version = d.file`,
         )
         .bind(...ids)
-        .all<ChunkRow>();
-      return results;
+        .all<Omit<ChunkRow, "on_update_page">>();
+      return markUpdatePages(db, results);
+    },
+
+    async amendmentCandidates() {
+      const hit = amendmentCache.get(db);
+      if (hit && Date.now() - hit.at < AMENDMENT_CACHE_MS) {
+        const rows = await hit.rows;
+        // A document re-issued or withdrawn since the scan: scan again rather than serve replaced wording.
+        if (await stillLive(db, rows)) return rows;
+        if (amendmentCache.get(db) === hit) amendmentCache.delete(db);
+      }
+      const fresh = amendmentCache.get(db);
+      if (fresh && fresh !== hit) return fresh.rows;
+      // Cache the promise, so questions arriving together share one scan.
+      const rows = scanAmendments(db);
+      const entry = { at: Date.now(), rows };
+      amendmentCache.set(db, entry);
+      rows.catch(() => { if (amendmentCache.get(db) === entry) amendmentCache.delete(db); });
+      return rows;
     },
 
     async currentFiles(docIds) {

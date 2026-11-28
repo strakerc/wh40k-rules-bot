@@ -49,9 +49,19 @@ export function rosterCast(members: Pick<MemberStore, "getMembers">, budget: Bud
     return (await members.getMembers(ids)).flatMap((m) => {
       // The first name reads best in a joke ("Dave", not "Dave Smith").
       const name = m.humanName?.trim().split(/\s+/)[0] || m.displayName?.trim();
-      return name ? [{ id: m.discordId, name, armies: m.armies, tidbits: m.tidbits.map((t) => t.text) }] : [];
+      // The post uses only a few tidbits, so shuffle them: every tidbit gets its turn, not just the oldest.
+      return name ? [{ id: m.discordId, name, armies: m.armies, tidbits: shuffled(m.tidbits.map((t) => t.text)) }] : [];
     });
   };
+}
+
+function shuffled<T>(items: T[]): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j]!, out[i]!];
+  }
+  return out;
 }
 
 /** The release store, taking what each call costs from the run's query budget (one query each). */

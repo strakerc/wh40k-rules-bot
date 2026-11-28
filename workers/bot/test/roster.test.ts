@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { Ids } from "../src/commands";
 import { ADMINISTRATOR, listGuildMembers, MANAGE_GUILD, ResponseType, type Interaction } from "../src/discord";
 import { handle } from "../src/handlers";
-import { normalizeArmies, realNameFrom, type Who } from "../src/members";
+import { LIMITS, normalizeArmies, realNameFrom, type Who } from "../src/members";
 import { parseCsv, SHEET_SYNC_SQL, SHEET_UNMATCHED_SQL, sheetRows, withKeys } from "../src/sheet";
 import { syncCommands, syncMembers } from "../src/sync";
 import { body, fakeDeps, interaction } from "./fakes";
@@ -138,7 +137,7 @@ describe("/roster", () => {
     for (let page = 1; page <= 5; page++) {
       const text = renderProfile(p, "self", page);
       expect(text.length).toBeLessThanOrEqual(2000);
-      expect(text).toContain("/forget-me");
+      expect(text).toContain("/me remove");
       for (const t of p!.tidbits) if (text.includes(`\`#${t.id}\``)) seen.add(t.id);
     }
     expect(seen.size).toBe(90);
@@ -146,7 +145,7 @@ describe("/roster", () => {
 
   it("caps tidbits per member and source", async () => {
     const f = rosterDeps();
-    for (let n = 0; n < 30; n++) expect((await f.members.addTidbit(ALEX, `t${n}`, "admin", "a", NOW)).ok).toBe(true);
+    for (let n = 0; n < LIMITS.tidbitsPerMember; n++) expect((await f.members.addTidbit(ALEX, `t${n}`, "admin", "a", NOW)).ok).toBe(true);
     expect(await f.members.addTidbit(ALEX, "one more", "admin", "a", NOW)).toEqual({ ok: false, reason: "full" });
     expect((await f.members.addTidbit(ALEX, "my own", "self", ALEX.id, NOW)).ok).toBe(true);
   });
@@ -242,14 +241,15 @@ describe("/roster", () => {
   });
 });
 
-describe("/me and /forget-me", () => {
+describe("/me", () => {
   const me = (sub: string, opts: Opt[] = []) => command("me", sub, opts);
 
   it("shows an empty profile with the ground rules", async () => {
     const f = rosterDeps();
     const text = await content(await handle(me("show"), f.deps));
     expect(text).toContain("I don't know anything about you yet");
-    expect(text).toContain("/forget-me");
+    expect(text).toContain("/me remove");
+    expect(text).not.toContain("forget");
   });
 
   it("members add their own name and tidbits", async () => {
@@ -261,25 +261,34 @@ describe("/me and /forget-me", () => {
     expect(text).toContain("`#1` rolls ones on command (added by you)");
   });
 
-  it("forget-me asks first, only the member can confirm, and it wipes everything", async () => {
+  it("there is no /forget-me any more, and its old button wipes nothing", async () => {
+    const { commands } = await import("../src/commands");
+    expect(commands.map((c) => c.name)).not.toContain("forget-me");
     const f = rosterDeps();
     await handle(me("add", [{ name: "tidbit", type: 3, value: "x" }]), f.deps);
-    const prompt = await body(await handle(command("forget-me", null), f.deps));
-    expect(prompt.data.flags).toBe(64);
-    const button = prompt.data.components[0].components[0].custom_id;
-    expect(button).toBe(Ids.forgetConfirm("u1"));
-
-    const other = interaction({ type: 3, data: { custom_id: button }, member: { user: { id: "u2", username: "bob" }, roles: [] } });
-    expect(await content(await handle(other, f.deps))).toContain("isn't for you");
-    expect((await f.members.get("u1"))?.tidbits).toHaveLength(1);
-
-    const res = await body(await handle(interaction({ type: 3, data: { custom_id: button } }), f.deps));
+    const res = await body(await handle(interaction({ type: 3, data: { custom_id: "forget:u1" } }), f.deps));
     expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
-    const p = await f.members.get("u1");
-    expect(p).toMatchObject({ forgotten: true, realName: null, displayName: null, tidbits: [] });
+    expect(res.data.content).toContain("no longer works");
+    expect(await content(await handle(command("forget-me", null), f.deps))).toContain("no longer works");
+    expect(await f.members.get("u1")).toMatchObject({ forgotten: false, tidbits: [{ text: "x" }] });
   });
 
-  it("after forget-me, admins, server syncs and announcements can't bring them back, but the member can", async () => {
+  it("members clear their own name with none, and then admins and the sheet can't refill it", async () => {
+    const f = rosterDeps();
+    const ALICE = { id: "u1", username: "alice", global_name: "Alice" }; // who `me()` runs as
+    await handle(me("name", [{ name: "name", type: 3, value: "Alice" }]), f.deps);
+    expect(await content(await handle(me("name", [{ name: "name", type: 3, value: "None" }]), f.deps))).toContain("Cleared");
+    expect((await f.members.get("u1"))?.realName).toBeNull();
+    expect(await content(await handle(rosterOn("name", [{ name: "name", type: 3, value: "Al" }], ALICE), f.deps))).toContain("cleared their real name themselves");
+    // The test member's id isn't a real Discord id, so the row is built by hand rather than read from CSV.
+    const json = JSON.stringify([{ id: "u1", name: "Al", tidbits: [], keys: [] }]);
+    for (const sql of SHEET_SYNC_SQL) f.raw.prepare(sql).run(json, NOW);
+    expect((await f.members.get("u1"))?.realName).toBeNull();
+    await handle(me("name", [{ name: "name", type: 3, value: "Alicia" }]), f.deps);
+    expect((await f.members.get("u1"))?.realName).toBe("Alicia");
+  });
+
+  it("after a wipe, admins, server syncs and announcements can't bring them back, but the member can", async () => {
     const f = rosterDeps();
     await f.members.syncServer([ALEX], NOW);
     await f.members.addTidbit(ALEX, "x", "admin", "admin1", NOW);
@@ -298,7 +307,7 @@ describe("/me and /forget-me", () => {
     expect(await f.members.get(ALEX.id)).toMatchObject({ forgotten: false, tidbits: [{ text: "my own words", source: "self" }] });
   });
 
-  it("forget-me works for someone the bot never knew, and blocks a later sync", async () => {
+  it("a wipe works for someone the bot never knew, and blocks a later sync", async () => {
     const f = rosterDeps();
     await f.members.forget(ALEX.id, NOW);
     await f.members.syncServer([ALEX], NOW);
@@ -408,7 +417,7 @@ describe("the admin's Google Sheet", () => {
     expect((await f.members.addTidbit(ALEX, "from roster", "admin", "a", NOW)).ok).toBe(true);
   });
 
-  it("after forget-me and coming back, the sheet doesn't refill what was wiped", async () => {
+  it("after a wipe and coming back, the sheet doesn't refill what was wiped", async () => {
     const f = rosterDeps();
     await f.members.syncServer([ALEX], NOW);
     const csv = `Discord ID,Real name,Tidbit 1\r\n${ALEX.id},Alexander,embarrassing`;
@@ -421,7 +430,7 @@ describe("the admin's Google Sheet", () => {
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["paints Ultramarines"]);
   });
 
-  it("after forget-me and coming back, server syncs don't refill the name either", async () => {
+  it("after a wipe and coming back, server syncs don't refill the name either", async () => {
     const f = rosterDeps();
     await f.members.syncServer([ALEX], NOW);
     await f.members.forget(ALEX.id, NOW);
@@ -497,7 +506,7 @@ describe("armies", () => {
     expect((await f.members.getMembers([DAVE.id]))[0]?.armies).toBe("Space Marines, Orks");
   });
 
-  it("forget-me wipes them and a later admin write is refused", async () => {
+  it("a wipe clears them and a later admin write is refused", async () => {
     const f = rosterDeps();
     await f.members.setArmies({ id: DAVE.id, username: DAVE.username }, "Orks", "admin", NOW);
     await f.members.forget(DAVE.id, NOW);
@@ -558,7 +567,7 @@ describe("armies", () => {
       expect((await f.members.get(ALEX.id))?.armies).toBeNull();
     });
 
-    it("never refills armies after forget-me", async () => {
+    it("never refills armies after a wipe", async () => {
       const f = rosterDeps();
       await f.members.syncServer([ALEX], NOW);
       await f.members.forget(ALEX.id, NOW);
@@ -566,5 +575,32 @@ describe("armies", () => {
       await applySheet(f, `Discord ID,Armies\r\n${ALEX.id},Orks`);
       expect(await f.members.get(ALEX.id)).toMatchObject({ forgotten: false, armies: null });
     });
+  });
+});
+
+describe("/roster forget", () => {
+  it("asks first, only an admin in this server can confirm, and it wipes everything", async () => {
+    const f = rosterDeps();
+    await f.members.syncServer([ALEX], NOW);
+    await f.members.addTidbit(ALEX, "x", "admin", "a", NOW);
+    const prompt = await body(await handle(rosterOn("forget", [], { id: ALEX.id, username: "standish", global_name: "Standish" }), f.deps));
+    expect(prompt.data.flags).toBe(64);
+    const button = prompt.data.components[0].components[0].custom_id;
+    expect(button).toBe(`rforget:${ALEX.id}`);
+
+    const click = (over: Partial<Interaction> = {}) => interaction({ type: 3, data: { custom_id: button }, ...over });
+    expect(await content(await handle(click(), f.deps))).toContain("Only server admins");
+    expect(await content(await handle(asAdmin(click({ guild_id: "elsewhere" })), f.deps))).not.toContain("Done");
+    expect((await f.members.get(ALEX.id))?.tidbits).toHaveLength(1);
+
+    const res = await body(await handle(asAdmin(click()), f.deps));
+    expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
+    expect(await f.members.get(ALEX.id)).toMatchObject({ forgotten: true, realName: null, tidbits: [] });
+  });
+
+  it("/roster name won't save the word none as a name", async () => {
+    const f = rosterDeps();
+    expect(await content(await handle(rosterOn("name", [{ name: "name", type: 3, value: "none" }]), f.deps))).toContain("can't be cleared");
+    expect(await f.members.get(DAVE.id)).toBeNull();
   });
 });

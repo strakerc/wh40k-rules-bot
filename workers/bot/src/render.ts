@@ -17,10 +17,15 @@ function linkText(s: string, max: number): string {
 
 /**
  * "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one.
- * A community summary is a web page, so it has no page number and always says it is a summary.
+ * A community summary is a web page, so it has no page number and always says it is a summary. Wahapedia is a
+ * web page too: "Wahapedia: Space Marines - Gladius Task Force, Stratagem: Armour of Contempt".
  */
 export function citationLabel(s: Source, docMax = 60, headingMax = 60): string {
   const section = s.heading ? `, ${linkText(s.heading, headingMax)}` : "";
+  if (s.kind === "community-reference") {
+    const title = /^wahapedia\b/i.test(s.docTitle) ? s.docTitle : `Wahapedia: ${s.docTitle}`;
+    return `${linkText(title, docMax)}${section}`;
+  }
   if (s.unofficial) {
     const title = /^rapid ingress summary\b/i.test(s.docTitle) ? s.docTitle : `Rapid Ingress summary: ${s.docTitle}`;
     return `${linkText(title, docMax)}${section}`;

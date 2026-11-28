@@ -1,5 +1,7 @@
 // Sync from the admin's private Google Sheet into the roster.
 //
+// Normally Claude runs the two-way sync in sheetSync.ts, which uses sheetRowsFromGrid and SHEET_TIDBIT_SQL from here.
+// This file alone is the one-way import, a fallback when the sheet can only be exported as CSV.
 // The sheet lives only in the admin's Google Drive. Claude exports it as CSV, turns it into rows with
 // scripts/sheet-to-json.ts (sheetRows + withKeys), then against D1, with ?1 = the rows as JSON and ?2 = now:
 //   1. SHEET_UNMATCHED_SQL lists sheet ids that aren't on the roster (a mistyped or number-mangled id). Report them.
@@ -60,7 +62,12 @@ export function parseCsv(text: string): string[][] {
  * server name, notes) are for the admin and are ignored.
  */
 export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
-  const [header, ...body] = parseCsv(csv.replace(/^﻿/, ""));
+  return sheetRowsFromGrid(parseCsv(csv.replace(/^\uFEFF/, "")));
+}
+
+/** sheetRows for the sheet's cells as a grid (rows of cells), as the Google Sheets API returns them. */
+export function sheetRowsFromGrid(grid: string[][]): { rows: SheetRow[]; errors: string[] } {
+  const [header, ...body] = grid;
   const errors: string[] = [];
   if (!header) return { rows: [], errors: ["The sheet is empty."] };
   const h = header.map((s) => s.trim().toLowerCase());
@@ -80,7 +87,9 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
     if (!DISCORD_ID.test(id)) return void errors.push(`Row ${line}: "${id}" isn't a Discord user id.`);
     if (seen.has(id)) return void errors.push(`Row ${line}: the same member appears twice; keeping the first.`);
     seen.add(id);
-    const name = nameCol >= 0 ? (cells[nameCol] ?? "").trim() : "";
+    // "none" clears a name in the two-way sync; this one-way import can't clear names, so it is ignored here.
+    const typedName = nameCol >= 0 ? (cells[nameCol] ?? "").trim() : "";
+    const name = /^none$/i.test(typedName) ? "" : typedName;
     if (name.length > LIMITS.realName) errors.push(`Row ${line}: real name cut to ${LIMITS.realName} characters.`);
     const tidbits = tidbitCols.map((i) => (cells[i] ?? "").trim()).filter(Boolean);
     if (tidbits.some((t) => t.length > LIMITS.tidbit)) errors.push(`Row ${line}: a tidbit was cut to ${LIMITS.tidbit} characters.`);
@@ -107,14 +116,38 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
 export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id FROM json_each(?1) j
    WHERE NOT EXISTS (SELECT 1 FROM bot_members m WHERE m.user_id = json_extract(j.value, '$.id'))`;
 
+/** The tidbit half of the import, shared with the two-way sync: drop sheet tidbits no longer in the sheet, add new ones. */
+export const SHEET_TIDBIT_STATEMENTS = [
+  // Drop sheet tidbits that are no longer in the sheet (a cell or a whole row deleted).
+  `DELETE FROM bot_member_tidbits
+   WHERE source_ref = 'sheet' AND json_array_length(?1) > 0 AND ?2 IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM json_each(?1) j JOIN json_each(j.value, '$.tidbits') t
+       JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id')
+       WHERE m.id = bot_member_tidbits.member_id AND lower(t.value) = lower(bot_member_tidbits.text))`,
+  // Add the new ones, skipping any the member already has from anywhere, or that someone removed in Discord.
+  `INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at)
+   SELECT m.id, t.value, 'admin', NULL, 'sheet', ?2
+   FROM json_each(?1) j
+   JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id') AND m.forgotten = 0
+   JOIN json_each(j.value, '$.tidbits') t
+   -- Rows must come through withKeys, or removed tidbits couldn't be recognised.
+   WHERE json_array_length(j.value, '$.keys') = json_array_length(j.value, '$.tidbits')
+     AND NOT EXISTS (SELECT 1 FROM bot_member_tidbits x WHERE x.member_id = m.id AND lower(x.text) = lower(t.value))
+     AND NOT EXISTS (
+       SELECT 1 FROM bot_member_tidbit_removals r
+       WHERE r.member_id = m.id AND r.text_key = json_extract(j.value, '$.keys[' || t.key || ']'))
+   ORDER BY j.key, t.key`,
+] as const;
+
 /**
  * Run in order, each with ?1 = JSON.stringify(rows) and ?2 = an ISO timestamp. Safe to re-run.
  * Sheet tidbits keep their # across syncs: only ones that left the sheet are deleted and only new ones are added.
- * Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone,
+ * Members wiped with /roster forget are never touched. An empty real-name cell leaves the stored name alone,
  * and so does a name set with /me or /roster name (only names from the sheet or from Discord brackets are replaced). A sheet tidbit someone removed in Discord stays removed.
  * Armies follow the same rule (only armies the sheet set are replaced), except that an empty Armies cell clears
  * armies the sheet set, and so does deleting the member's row. A sheet with no Armies column leaves everyone's armies alone.
- * Sheet tidbits are capped at 30 per member by sheetRows and don't count toward the /roster add limit.
+ * Sheet tidbits only stop at the LIMITS.tidbitsPerMember safety limit, and don't count toward the /roster add limit.
  */
 export const SHEET_SYNC_SQL = [
   // Real names.
@@ -141,24 +174,5 @@ export const SHEET_SYNC_SQL = [
    WHERE armies_source = 'sheet' AND forgotten = 0 AND ?2 IS NOT NULL
      AND EXISTS (SELECT 1 FROM json_each(?1) WHERE json_type(value, '$.armies') IS NOT NULL)
      AND user_id NOT IN (SELECT json_extract(value, '$.id') FROM json_each(?1))`,
-  // Drop sheet tidbits that are no longer in the sheet (a cell or a whole row deleted).
-  `DELETE FROM bot_member_tidbits
-   WHERE source_ref = 'sheet' AND json_array_length(?1) > 0 AND ?2 IS NOT NULL
-     AND NOT EXISTS (
-       SELECT 1 FROM json_each(?1) j JOIN json_each(j.value, '$.tidbits') t
-       JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id')
-       WHERE m.id = bot_member_tidbits.member_id AND lower(t.value) = lower(bot_member_tidbits.text))`,
-  // Add the new ones, skipping any the member already has from anywhere, or that someone removed in Discord.
-  `INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at)
-   SELECT m.id, t.value, 'admin', NULL, 'sheet', ?2
-   FROM json_each(?1) j
-   JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id') AND m.forgotten = 0
-   JOIN json_each(j.value, '$.tidbits') t
-   -- Rows must come through withKeys, or removed tidbits couldn't be recognised.
-   WHERE json_array_length(j.value, '$.keys') = json_array_length(j.value, '$.tidbits')
-     AND NOT EXISTS (SELECT 1 FROM bot_member_tidbits x WHERE x.member_id = m.id AND lower(x.text) = lower(t.value))
-     AND NOT EXISTS (
-       SELECT 1 FROM bot_member_tidbit_removals r
-       WHERE r.member_id = m.id AND r.text_key = json_extract(j.value, '$.keys[' || t.key || ']'))
-   ORDER BY j.key, t.key`,
+  ...SHEET_TIDBIT_STATEMENTS,
 ] as const;

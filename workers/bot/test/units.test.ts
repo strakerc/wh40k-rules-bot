@@ -54,10 +54,10 @@ describe("helpers", () => {
 describe("prompt", () => {
   it("wraps sources and notes as tagged reference material", () => {
     const msg = buildUserMessage("Q?", {
-      sources: [{ key: "S1", chunkId: "d:1:0", docId: "d", docTitle: "Core Rules", docVersion: "v", page: 1, heading: "Cover", text: "T", url: "u" }],
+      sources: [{ key: "S1", chunkId: "d:1:0", docId: "d", docTitle: "Core Rules", docVersion: "v", page: 1, heading: "Cover", text: "T", url: "u", kind: "core-rules", updated: "2026-06-01" }],
       notes: [{ key: "N1", id: 1, question: "q", correction: "c", reference: null, verified: true, authorName: "A", outdated: true }],
     });
-    expect(msg).toContain('<source id="S1" kind="official">\nCore Rules | page 1 | Cover\nT\n</source>');
+    expect(msg).toContain('<source id="S1" kind="core-rules" updated="2026-06-01">\nCore Rules | page 1 | Cover\nT\n</source>');
     expect(msg).toContain('<note id="N1" status="verified, outdated">');
     expect(msg.endsWith("<question>\nQ?\n</question>")).toBe(true);
   });
@@ -74,6 +74,20 @@ describe("prompt", () => {
       '<source id="S1" kind="unofficial-summary">\nUnofficial community summary | Rapid Ingress summary: Battlefield Dominance | How to play it: Game plan\nT\n</source>',
     );
     expect(msg).not.toContain("page 1");
+  });
+
+  it("marks Wahapedia as a community reference, without a page", () => {
+    const msg = buildUserMessage("Q?", {
+      sources: [{
+        key: "S1", chunkId: "wp:1", docId: "wp::det::D1", docTitle: "Wahapedia: Space Marines - Gladius Task Force", docVersion: "v",
+        page: 1, heading: "Stratagem: ARMOUR OF CONTEMPT (1CP)", text: "T", url: "https://wahapedia.ru/wh40k11ed/factions/space-marines",
+        kind: "community-reference", updated: "2026-10-14",
+      }],
+      notes: [],
+    });
+    expect(msg).toContain(
+      '<source id="S1" kind="community-reference" updated="2026-10-14">\nWahapedia: Space Marines - Gladius Task Force | Stratagem: ARMOUR OF CONTEMPT (1CP)\nT\n</source>',
+    );
   });
 
   it("keeps quoted text from opening or closing the prompt's own tags", () => {

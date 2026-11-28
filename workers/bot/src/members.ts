@@ -3,8 +3,11 @@
 // Ground rules (also shown to members by /me):
 // - Tidbits come from an admin (/roster or the admin's Google Sheet), the member themselves (/me), or are learned
 //   from chat. Every tidbit records which.
-// - /forget-me wipes the member's entry and blocks admins, the sheet, server syncs and learning from adding anything
-//   again, until the member adds something themselves.
+// - Members change or remove their own name, armies and tidbits one at a time with /me. What a member sets or
+//   clears themselves, admins and the sheet can't change.
+// - When a member asks to be wiped, an admin runs /roster forget (forget()). It wipes the entry, even what the member
+//   set themselves, and blocks admins, the sheet, server syncs and learning from adding anything again until the member
+//   adds something themselves. Their name and armies then stay theirs to set, as if they had cleared them.
 
 export type TidbitSource = "admin" | "self" | "learned";
 
@@ -46,8 +49,11 @@ export interface Who {
 
 export type WriteResult = { ok: true; id: number } | { ok: false; reason: "forgotten" | "full" | "duplicate" | "self-set" | "opted-out" };
 
-/** tidbitsPerMember applies per source, so the admin's sheet can't fill up the room a member has for their own. */
-export const LIMITS = { realName: 80, tidbit: 300, tidbitsPerMember: 30, armies: 200 } as const;
+/**
+ * There's no real cap on tidbits: tidbitsPerMember is only a safety stop against a runaway script or spam. It applies
+ * per source, so the admin's sheet can't fill up the room a member has for their own.
+ */
+export const LIMITS = { realName: 80, tidbit: 300, tidbitsPerMember: 1000, armies: 200 } as const;
 
 /**
  * Tidies a typed list of armies: split on commas, semicolons or new lines, trimmed, repeats dropped (ignoring case).
@@ -68,10 +74,10 @@ export function normalizeArmies(text: string): string | null {
 }
 
 export interface MemberStore {
-  /** For announcements: the members among these Discord ids that the bot knows, skipping anyone who used /forget-me. */
+  /** For announcements: the members among these Discord ids that the bot knows, skipping anyone marked forgotten. */
   getMembers(discordUserIds: string[]): Promise<MemberSummary[]>;
   get(userId: string): Promise<MemberProfile | null>;
-  /** Everyone on the roster except members who used /forget-me. */
+  /** Everyone on the roster except members marked forgotten. */
   list(): Promise<MemberProfile[]>;
   /** Refreshes username and display name when someone uses the bot. Never creates a row. */
   seen(who: Who, now: string): Promise<void>;
@@ -80,8 +86,11 @@ export interface MemberStore {
    * fills an empty real name but never replaces one. Forgotten members are left alone.
    */
   syncServer(members: Who[], now: string): Promise<{ total: number }>;
-  /** `by` is "self" when the member sets it. Writes by anyone else are refused for forgotten members. */
-  setRealName(who: Who, name: string, by: "admin" | "self", now: string): Promise<WriteResult>;
+  /**
+   * `by` is "self" when the member sets it. Writes by anyone else are refused for forgotten members. Null clears the
+   * name; cleared by the member ("self"), it then can't be set by admins, the sheet or server syncs.
+   */
+  setRealName(who: Who, name: string | null, by: "admin" | "self", now: string): Promise<WriteResult>;
   /**
    * Sets the armies a member plays (already through normalizeArmies), or clears them with null. Same rules as
    * setRealName: an admin can't change armies the member set or cleared themselves, and the sheet can't change
@@ -256,15 +265,17 @@ export function d1MemberStore(db: D1Database): MemberStore {
            ON CONFLICT (user_id) DO UPDATE SET
              username = excluded.username,
              display_name = excluded.display_name,
-             -- A name is filled from brackets only when none is set, and never for a member who controls their own.
+             -- A name is filled from brackets only when none is set, never for a member who controls their own, and
+             -- never after it was cleared in the admin's sheet (source 'sheet' with no name).
              real_name_source = CASE WHEN bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL
-                                      AND bot_members.real_name_source IS NOT 'self' THEN 'discord' ELSE bot_members.real_name_source END,
-             real_name = CASE WHEN bot_members.real_name_source IS 'self' THEN bot_members.real_name
+                                      AND COALESCE(bot_members.real_name_source, '') NOT IN ('self', 'sheet') THEN 'discord' ELSE bot_members.real_name_source END,
+             real_name = CASE WHEN bot_members.real_name_source IN ('self', 'sheet') THEN bot_members.real_name
                               ELSE COALESCE(bot_members.real_name, excluded.real_name) END,
              updated_at = excluded.updated_at
            WHERE bot_members.forgotten = 0
              AND (bot_members.username IS NOT excluded.username OR bot_members.display_name IS NOT excluded.display_name
-                  OR (bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL AND bot_members.real_name_source IS NOT 'self'))`,
+                  OR (bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL
+                      AND COALESCE(bot_members.real_name_source, '') NOT IN ('self', 'sheet')))`,
         );
       const CHUNK = 1000;
       const chunks = Array.from({ length: Math.ceil(rows.length / CHUNK) }, (_, n) => rows.slice(n * CHUNK, (n + 1) * CHUNK));
@@ -277,16 +288,24 @@ export function d1MemberStore(db: D1Database): MemberStore {
       if (m.forgotten && by !== "self") return { ok: false, reason: "forgotten" };
       if (by !== "self") {
         const cur = await db.prepare("SELECT real_name AS n, real_name_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ n: string | null; s: string | null }>();
-        // 'self' with no name means they wiped it with /forget-me.
+        // 'self' with no name means they cleared it themselves (or were forgotten).
         if (cur?.s === "self") return { ok: false, reason: cur.n ? "self-set" : "opted-out" };
       }
-      await unforget(m, who, now);
-      // The forgotten check is repeated in the write, in case /forget-me lands in between.
+      // Clearing it isn't adding anything, so it leaves a forgotten member forgotten.
+      if (name) await unforget(m, who, now);
+      // The checks are repeated in the write, in case forget() or the member's own /me lands in between.
       const res = await db
-        .prepare("UPDATE bot_members SET real_name = ?2, real_name_source = ?3, updated_at = ?4 WHERE id = ?1 AND (forgotten = 0 OR ?3 = 'self')")
+        .prepare(
+          `UPDATE bot_members SET real_name = ?2, real_name_source = ?3, updated_at = ?4
+           WHERE id = ?1 AND (?3 = 'self' OR (forgotten = 0 AND real_name_source IS NOT 'self'))`,
+        )
         .bind(m.id, name, by, now)
         .run();
-      if (!res.meta.changes) return { ok: false, reason: "forgotten" };
+      if (!res.meta.changes) {
+        const cur = await db.prepare("SELECT forgotten AS f, real_name AS n, real_name_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ f: number; n: string | null; s: string | null }>();
+        if (cur?.f || cur?.s !== "self") return { ok: false, reason: "forgotten" };
+        return { ok: false, reason: cur.n ? "self-set" : "opted-out" };
+      }
       return { ok: true, id: m.id };
     },
 
@@ -373,7 +392,8 @@ export function d1MemberStore(db: D1Database): MemberStore {
         .prepare(
           `INSERT INTO bot_members (user_id, forgotten, real_name_source, armies_source, created_at, updated_at) VALUES (?1, 1, 'self', 'self', ?2, ?2)
            ON CONFLICT (user_id) DO UPDATE SET username = NULL, display_name = NULL, real_name = NULL, real_name_source = 'self',
-             armies = NULL, armies_source = 'self', forgotten = 1, updated_at = ?2`,
+             armies = NULL, armies_source = 'self', forgotten = 1, updated_at = ?2,
+             sheet_real_name = NULL, sheet_armies = NULL, sheet_synced_at = NULL`,
         )
         .bind(userId, now)
         .run();

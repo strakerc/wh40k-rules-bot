@@ -31,7 +31,7 @@ export interface GlossaryStore {
     term: string; meaning: string; faction: string | null; authorId: string; authorName: string; createdAt: string; since: string; perDay: number;
   }): Promise<number | null>;
   addedSince(authorId: string, since: string): Promise<number>;
-  /** They used /forget-me and haven't come back with /me since. */
+  /** An admin wiped them (/roster forget) and they haven't come back with /me since. */
   isForgotten(userId: string): Promise<boolean>;
   /** A moderator withdraws every member meaning of a term, verified ones too. How many were rejected. */
   rejectTerm(term: string, reviewerId: string, at: string): Promise<number>;
@@ -67,7 +67,7 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
            WHERE NOT EXISTS (
                SELECT 1 FROM bot_glossary_terms
                WHERE term_key IN (SELECT value FROM json_each(?11)) AND meaning_key = ?4 AND status = 'rejected')
-             -- After /forget-me the bot keeps nothing from them (and their old terms no longer count towards the limit).
+             -- After a wipe (/roster forget) the bot keeps nothing from them (and their old terms no longer count towards the limit).
              AND NOT EXISTS (SELECT 1 FROM bot_members WHERE user_id = ?6 AND forgotten = 1)
              AND (SELECT COUNT(*) FROM bot_glossary_terms WHERE author_id = ?6 AND created_at >= ?9) < ?10
            ON CONFLICT (term_key, meaning_key, faction) DO NOTHING RETURNING id`,
