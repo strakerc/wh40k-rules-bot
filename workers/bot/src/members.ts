@@ -73,10 +73,21 @@ export function normalizeArmies(text: string): string | null {
   return out || null;
 }
 
+/** A tidbit picked up from chat lately, with whom it is about, for a cameo in an announcement. */
+export interface RecentCallback {
+  discordId: string;
+  humanName: string | null;
+  displayName: string | null;
+  armies: string | null;
+  text: string;
+}
+
 export interface MemberStore {
   /** For announcements: the members among these Discord ids that the bot knows, skipping anyone marked forgotten. */
   getMembers(discordUserIds: string[]): Promise<MemberSummary[]>;
   get(userId: string): Promise<MemberProfile | null>;
+  /** Up to `limit` tidbits learned from chat since then, in random order, skipping forgotten members. */
+  recentCallbacks(sinceIso: string, limit: number): Promise<RecentCallback[]>;
   /** Everyone on the roster except members marked forgotten. */
   list(): Promise<MemberProfile[]>;
   /** Refreshes username and display name when someone uses the bot. Never creates a row. */
@@ -223,6 +234,19 @@ export function d1MemberStore(db: D1Database): MemberStore {
         discordId: r.user_id, humanName: r.real_name, displayName: r.display_name, armies: r.armies,
         tidbits: (tidbits.get(r.id) ?? []).map((t) => ({ text: t.text, source: t.source })),
       }));
+    },
+
+    async recentCallbacks(sinceIso, limit) {
+      const { results } = await db
+        .prepare(
+          `SELECT m.user_id AS discordId, m.real_name AS humanName, m.display_name AS displayName, m.armies, t.text
+           FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id
+           WHERE t.source = 'learned' AND t.created_at >= ?1 AND m.forgotten = 0
+           ORDER BY random() LIMIT ?2`,
+        )
+        .bind(sinceIso, limit)
+        .all<RecentCallback>();
+      return results;
     },
 
     async get(userId) {

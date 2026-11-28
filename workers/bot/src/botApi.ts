@@ -13,6 +13,12 @@ export interface Channel {
   id: string;
   name: string;
   type: number;
+  /** For a thread: the channel it is in. */
+  parent_id?: string | null;
+  nsfw?: boolean;
+  last_message_id?: string | null;
+  /** type 0 is a role (the guild id is @everyone), 1 a member; allow and deny are permission bit strings. */
+  permission_overwrites?: { id: string; type: number; allow: string; deny: string }[];
 }
 
 export interface DiscordMessage {
@@ -24,6 +30,8 @@ export interface DiscordMessage {
   author: { id: string; username: string; global_name?: string | null; bot?: boolean };
   message_reference?: { message_id?: string };
   reactions?: { count: number; emoji: { id: string | null; name: string | null } }[];
+  attachments?: unknown[];
+  embeds?: unknown[];
   /** Action rows of buttons. */
   components?: { components?: { custom_id?: string }[] }[];
 }
@@ -49,13 +57,23 @@ export interface BotApi {
   memberName(userId: string): Promise<string | null>;
 }
 
+/** What reading the server's public chat needs, on top of BotApi. */
+export interface ChatApi {
+  listChannels(): Promise<Channel[]>;
+  /** The server's active threads (public, announcement and any private ones the bot was added to). */
+  activeThreads(): Promise<Channel[]>;
+  /** The @everyone role's server-wide permissions, as a bit string. */
+  everyonePermissions(): Promise<string>;
+  messagesAfter(channelId: string, afterId: string): Promise<DiscordMessage[]>;
+}
+
 export function compareSnowflakes(a: string, b: string): number {
   const x = BigInt(a);
   const y = BigInt(b);
   return x < y ? -1 : x > y ? 1 : 0;
 }
 
-export function botApi(botToken: string, guildId: string, fetcher: typeof fetch = fetch): BotApi {
+export function botApi(botToken: string, guildId: string, fetcher: typeof fetch = fetch): BotApi & ChatApi {
   const headers = { authorization: `Bot ${botToken}`, "content-type": "application/json" };
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
     let res: Response;
@@ -91,6 +109,14 @@ export function botApi(botToken: string, guildId: string, fetcher: typeof fetch 
     },
     async listChannels() {
       return (await (await ok(await call(`/guilds/${guildId}/channels`), "list channels")).json()) as Channel[];
+    },
+    async activeThreads() {
+      const res = await ok(await call(`/guilds/${guildId}/threads/active`), "list threads");
+      return ((await res.json()) as { threads?: Channel[] }).threads ?? [];
+    },
+    async everyonePermissions() {
+      const roles = (await (await ok(await call(`/guilds/${guildId}/roles`), "list roles")).json()) as { id: string; permissions: string }[];
+      return roles.find((r) => r.id === guildId)?.permissions ?? "0";
     },
     async memberName(userId) {
       const res = await call(`/guilds/${guildId}/members/${userId}`);
