@@ -14,7 +14,19 @@ if (!gridPath || !snapPath) {
 const rawGrid = JSON.parse(readFileSync(gridPath, "utf8"));
 const grid: string[][] = (Array.isArray(rawGrid) ? rawGrid : rawGrid.values ?? []).map((r: unknown[]) => r.map((c) => String(c ?? "")));
 const rawSnap = JSON.parse(readFileSync(snapPath, "utf8"));
-const snap: Snapshot = typeof rawSnap.snapshot === "string" ? JSON.parse(rawSnap.snapshot) : rawSnap.snapshot ?? rawSnap;
+// Accepts the snapshot itself, the {snapshot} row, a results array of that row, or any of these JSON-encoded.
+function unwrap(v: unknown): unknown {
+  if (typeof v === "string") return unwrap(JSON.parse(v));
+  if (Array.isArray(v)) return unwrap(v[0]);
+  if (v && typeof v === "object" && "snapshot" in v) return unwrap((v as { snapshot: unknown }).snapshot);
+  if (v && typeof v === "object" && "results" in v) return unwrap((v as { results: unknown }).results);
+  return v;
+}
+const snap = unwrap(rawSnap) as Snapshot;
+if (!Array.isArray(snap?.members) || !Array.isArray(snap.tidbits) || !Array.isArray(snap.removals)) {
+  console.error("snapshot.json isn't SNAPSHOT_SQL's result.");
+  process.exit(1);
+}
 
 const result = await mergeSheet(grid, snap);
 if (result.errors.length) {

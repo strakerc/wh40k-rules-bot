@@ -1,12 +1,14 @@
 // Two-way sync between the roster and the admin's private Google Sheet, run by Claude (daily or on request).
 // The bot holds no Google credentials: Claude reads and writes the sheet with the Google Sheets connector and D1 with
 // the Cloudflare connector, and this file decides what moves where. The steps, with now = an ISO time taken first:
-//   1. Read the "Roster" tab (get_values, an open range such as Roster!A:ZZ) into grid.json.
+//   1. Read the whole "Roster" tab (get_values with range "Roster", so no column is left out) into grid.json.
 //   2. Run SNAPSHOT_SQL in D1 and save its one `snapshot` cell as snapshot.json.
 //   3. node workers/bot/scripts/sheet-two-way.ts grid.json snapshot.json  (writes plan files, prints what changes)
 //   4. If it asks for columns, insert them first (insertDimension, inheritFromBefore). Then write `writes` at Roster!A1
 //      with update_values: null cells are left as they are, so edits made meanwhile in other cells survive. The values
 //      must go in as typed (USER_ENTERED, which the connector uses), so the leading ' marks text and isn't stored.
+//      New members' rows go below the rows read in step 1, so first re-read Roster!A:A: if the ids changed (someone
+//      added or moved a row meanwhile), start again from step 1.
 //   5. Only once the sheet write worked: TWO_WAY_SQL in order with [plan, now], then SHEET_TIDBIT_SQL with [rows, now].
 // A sheet write that fails leaves D1 alone, and a D1 step that fails is put right by the next run.
 //
@@ -90,7 +92,6 @@ export const TWO_WAY_SQL = [
    WHERE bot_members.user_id = json_extract(c.value, '$.id') AND json_type(c.value, '$.armies') IS NOT NULL
      AND bot_members.forgotten = 0 AND bot_members.armies_source IS NOT 'self'
      AND bot_members.armies IS json_extract(c.value, '$.armies.from')`,
-  // What both sides now agree on. Only where the bot really holds it, so a change that raced the sync is seen next time.
   // The base is what the sheet now holds. If the bot's value changed while the sync ran, the next run sees a change
   // on the bot's side only, and copies it to the sheet.
   `UPDATE bot_members SET sheet_real_name = json_quote(json_extract(b.value, '$.name')), sheet_synced_at = ?2
@@ -205,12 +206,12 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
     if (displayCol >= 0 && m.display) cells[displayCol] = m.display;
 
     // Real name and armies.
-    if (cells[nameCol]!.length > LIMITS.realName) summary.push(`${m.id}: real name cut to ${LIMITS.realName} characters.`);
     const typedName = cells[nameCol]!.slice(0, LIMITS.realName);
     const sheetName = !typedName ? undefined : /^none$/i.test(typedName) ? null : typedName;
     let name = m.name;
     if (sheetName !== undefined && decide(sheetName, m.name, m.nameSource, baseOf(m.baseName), newRow) === "sheet") {
       name = sheetName;
+      if (cells[nameCol]!.length > LIMITS.realName) summary.push(`${m.id}: real name cut to ${LIMITS.realName} characters.`);
       plan.fields.push({ id: m.id, name: { from: m.name, to: sheetName } });
       counts.toBot++;
     } else if (sheetName === null && m.name === null && !["self", "sheet"].includes(m.nameSource ?? "")) {
@@ -222,7 +223,7 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
     if (armiesCol >= 0) {
       const typed = cells[armiesCol]!;
       const sheetArmies = /^\s*none\s*$/i.test(typed) ? null : (normalizeArmies(typed) ?? undefined);
-      const given = new Set(typed.split(/[,;\n\r]+/).map((a) => a.trim().toLowerCase()).filter(Boolean)).size;
+      const given = new Set(typed.split(/[,;\n\r]+/).map((a) => a.trim().replace(/\s+/g, " ").toLowerCase()).filter(Boolean)).size;
       if (sheetArmies && sheetArmies.split(", ").length < given) summary.push(`${m.id}: armies past ${LIMITS.armies} characters were left off.`);
       if (sheetArmies !== undefined && decide(sheetArmies, m.armies, m.armiesSource, baseOf(m.baseArmies), newRow) === "sheet") {
         armies = sheetArmies;
@@ -240,11 +241,13 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
     const botTexts = new Set(mine.map((t) => lower(t.text)));
     const removed = removedBy.get(m.id) ?? new Set<string>();
     const kept: string[] = [];
+    // The bot keeps tidbits cut to LIMITS.tidbit, so compare and fingerprint the cut text.
+    const cut = (text: string) => text.slice(0, LIMITS.tidbit);
     for (const text of tidbitCols.map((c) => cells[c]!).filter(Boolean)) {
-      if (!botTexts.has(lower(text)) && removed.has(await tidbitKey(text))) { counts.tidbitsCleared++; continue; }
+      if (!botTexts.has(lower(cut(text))) && removed.has(await tidbitKey(cut(text)))) { counts.tidbitsCleared++; continue; }
       kept.push(text);
     }
-    const inSheet = new Set(kept.map(lower));
+    const inSheet = new Set(kept.map((t) => lower(cut(t))));
     for (const t of mine) {
       if (inSheet.has(lower(t.text))) {
         if (!t.fromSheet && !t.syncedAt) plan.exported.push(t.tid);

@@ -87,7 +87,9 @@ export function sheetRowsFromGrid(grid: string[][]): { rows: SheetRow[]; errors:
     if (!DISCORD_ID.test(id)) return void errors.push(`Row ${line}: "${id}" isn't a Discord user id.`);
     if (seen.has(id)) return void errors.push(`Row ${line}: the same member appears twice; keeping the first.`);
     seen.add(id);
-    const name = nameCol >= 0 ? (cells[nameCol] ?? "").trim() : "";
+    // "none" clears a name in the two-way sync; this one-way import can't clear names, so it is ignored here.
+    const typedName = nameCol >= 0 ? (cells[nameCol] ?? "").trim() : "";
+    const name = /^none$/i.test(typedName) ? "" : typedName;
     if (name.length > LIMITS.realName) errors.push(`Row ${line}: real name cut to ${LIMITS.realName} characters.`);
     const tidbits = tidbitCols.map((i) => (cells[i] ?? "").trim()).filter(Boolean);
     if (tidbits.some((t) => t.length > LIMITS.tidbit)) errors.push(`Row ${line}: a tidbit was cut to ${LIMITS.tidbit} characters.`);
