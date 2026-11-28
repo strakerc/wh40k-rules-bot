@@ -129,6 +129,18 @@ describe("collectFeedback", () => {
     expect(f.feedback.reactions.get("int1")).toEqual([{ emoji: "👍", count: 3 }, { emoji: "facepalm:999", count: 1 }]);
   });
 
+  it("keeps a page it already read when the deadline passes during the call", async () => {
+    const f = feedbackDeps();
+    let now = Date.parse("2026-11-28T01:00:00.000Z");
+    f.d.nowMs = () => now;
+    f.api.channel = [msg("101", { content: "thanks", message_reference: { message_id: "100" } })];
+    const read = f.api.messagesAfter.bind(f.api);
+    f.api.messagesAfter = async (c, a) => { now += 60_000; return read(c, a); };
+    await collectFeedback({ ...f.d, deadlineMs: now + 30_000 });
+    expect(f.feedback.replies.has("101")).toBe(true);
+    expect(f.feedback.cursors.get("c1")).toBe("101");
+  });
+
   it("keeps the last counts of a deleted answer and stops checking it", async () => {
     const f = feedbackDeps();
     f.feedback.reactions.set("int1", [{ emoji: "👍", count: 2 }]);

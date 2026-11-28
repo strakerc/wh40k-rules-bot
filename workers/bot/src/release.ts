@@ -15,10 +15,12 @@ import type { ReleaseItem } from "./releaseNotes";
 export const MAX_ITEMS_PER_POST = 5;
 /**
  * Failed attempts before a change is given up on, so one bad note can't block every later announcement.
- * After a failure each change is tried alone, so only the bad one is given up.
+ * After a second failure each change is tried alone, so only the bad one is given up.
  * Every failure counts, a busy Claude too: with a run every 15 minutes this is about an hour and a half of trying.
  */
 export const MAX_ATTEMPTS = 6;
+/** Failed attempts after which a change is tried alone. */
+const SOLO_AFTER = 2;
 const RECENT_POSTS = 8;
 const MAX_POST_CHARS = 1800;
 const MAX_TIDBITS = 3;
@@ -186,10 +188,12 @@ export async function announceReleases(d: ReleaseDeps): Promise<ReleaseResult> {
       return !s || s.status === "failed";
     })
     .sort((a, b) => a.mergedAt.localeCompare(b.mergedAt)); // the oldest first, so a backlog drains in order
-  // A change that failed before is tried in a post of its own, so a bad note only uses up its own attempts.
-  const pending = waiting[0] && status.get(waiting[0].number)?.status === "failed"
+  // After a second failure a change is tried in a post of its own, so a bad note only uses up its own
+  // attempts, while one passing failure still leaves the changes together in one post.
+  const attempts = (i: ReleaseItem) => status.get(i.number)?.attempts ?? 0;
+  const pending = waiting[0] && attempts(waiting[0]) >= SOLO_AFTER
     ? [waiting[0]]
-    : waiting.filter((i) => !status.get(i.number)).slice(0, MAX_ITEMS_PER_POST).reverse(); // newest first within a post
+    : waiting.filter((i) => attempts(i) < SOLO_AFTER).slice(0, MAX_ITEMS_PER_POST).reverse(); // newest first within a post
   if (!pending.length) return { status: "nothing" };
   const prs = pending.map((i) => i.number);
 

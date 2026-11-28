@@ -31,8 +31,9 @@ const CLAUDE_TIMEOUT_MS = 60 * 1000;
 /** Writing an announcement runs at high effort, so it gets longer. */
 const RELEASE_TIMEOUT_MS = 3 * 60 * 1000;
 /**
- * No new feedback step starts after this long into the run. The longest step after it (a reply sort: Claude,
- * then two Discord calls of at most DISCORD_TIMEOUT_MS) still ends well before the lock expires.
+ * No new feedback step starts after this long into the run (counted from before the roster sync). The longest
+ * step after it (a reply sort: Claude, then two Discord calls of at most 15 seconds each) still ends well before
+ * the lock expires and inside a cron run's 15 minutes.
  */
 const FEEDBACK_DEADLINE_MS = 10 * 60 * 1000;
 
@@ -66,7 +67,7 @@ export function countedReleaseStore(store: ReleaseStore, budget: Budget): Releas
 
 /**
  * A version is announced only once it has been live this long. The deploy checks the new version's health
- * for up to two minutes and rolls it back if it fails, and a rolled-back change must never be announced.
+ * for at most 4 minutes and rolls it back if it fails, and a rolled-back change must never be announced.
  */
 export const ANNOUNCE_AFTER_MS = 10 * 60 * 1000;
 
@@ -96,7 +97,9 @@ async function postIn(api: BotApi, channelName: string, content: string): Promis
   }
 }
 
-export async function runScheduled(env: Env): Promise<void> {
+/** `first` runs inside the lock before the jobs (the roster sync); its failures are logged, never thrown. */
+export async function runScheduled(env: Env, first?: () => Promise<void>): Promise<void> {
+  const started = Date.now();
   const botToken = env.DISCORD_BOT_TOKEN?.trim();
   const guildId = env.ALLOWED_GUILD_ID?.trim();
   if (!botToken || !guildId) {
@@ -118,10 +121,12 @@ export async function runScheduled(env: Env): Promise<void> {
     const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 2 };
     const now = () => new Date().toISOString();
 
+    if (first) {
+      await first().catch((err) => console.error(JSON.stringify({ event: "scheduled_sync_failed", error: String(err) })));
+    }
     const channelName = env.RELEASE_CHANNEL?.trim();
-    const started = Date.now();
     try {
-      if (!liveLongEnough(env.CF_VERSION_METADATA?.timestamp, started)) {
+      if (!liveLongEnough(env.CF_VERSION_METADATA?.timestamp, Date.now())) {
         console.log(JSON.stringify({ event: "release_waiting", reason: "this version has only just gone live" }));
       } else {
         await announceReleases({

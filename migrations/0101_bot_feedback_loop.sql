@@ -24,6 +24,7 @@ CREATE TABLE bot_replies (
   classified_at TEXT
 );
 CREATE INDEX bot_replies_answer_id ON bot_replies (answer_id);
+CREATE INDEX bot_replies_author_id ON bot_replies (author_id);
 CREATE INDEX bot_replies_unclassified ON bot_replies (classified_at);
 
 -- How far each channel has been read for replies.
@@ -38,6 +39,9 @@ CREATE TABLE bot_channel_cursors (
 ALTER TABLE bot_answers ADD COLUMN feedback_checked_at TEXT;
 
 -- Where a correction came from: the Correct this button/command, or a reply the bot sorted as a correction.
+-- The scheduled job looks at the last week of answers every 15 minutes.
+CREATE INDEX bot_answers_created_at ON bot_answers (created_at);
+
 ALTER TABLE bot_corrections ADD COLUMN source TEXT NOT NULL DEFAULT 'button';
 
 -- Every merged change the bot has announced (or decided not to), by pull request number.

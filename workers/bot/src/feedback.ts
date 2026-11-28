@@ -68,11 +68,15 @@ function has(d: FeedbackDeps, requests: number, queries: number): boolean {
   return d.budget.requests >= requests && d.budget.queries >= queries;
 }
 
-/** Takes from the budget, or stops the run (it carries on next time). */
-function spend(d: FeedbackDeps, requests: number, queries: number): void {
+/** Stops the run (it carries on next time) unless the budget holds this much and there is time left. */
+function ensure(d: FeedbackDeps, requests: number, queries: number): void {
   if (!has(d, requests, queries) || (d.deadlineMs !== undefined && d.nowMs() > d.deadlineMs)) throw new OutOfBudget();
-  d.budget.requests -= requests;
-  d.budget.queries -= queries;
+}
+
+/** Takes from the budget, or stops the run. */
+function spend(d: FeedbackDeps, requests: number, queries: number): void {
+  ensure(d, requests, queries);
+  take(d, requests, queries);
 }
 
 /** Takes what an earlier `has` check already set aside, so a step under way is never cut off half done. */
@@ -142,9 +146,9 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
     const oldest = list.map((a) => a.message_id).sort(compareSnowflakes)[0]!;
     const start = state && compareSnowflakes(state.cursor, oldest) > 0 ? state.cursor : oldest;
     // One page per channel per run keeps the job inside its budget; a busy channel catches up over runs.
-    // Room for the page and at least the cursor write.
-    spend(d, 1, 0);
-    if (!has(d, 0, 1)) throw new OutOfBudget();
+    // Room for the page and at least the cursor write, set aside before the call so a page read is never wasted.
+    ensure(d, 1, 1);
+    take(d, 1, 0);
     let page: DiscordMessage[];
     try {
       page = await d.api.messagesAfter(channelId, start);
@@ -154,7 +158,7 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
       if (!(err instanceof DiscordHttpError)) throw err;
       log("feedback_channel_failed", { channel: channelId, status: err.status });
       if (err.status === 403 || err.status === 404) {
-        spend(d, 0, 1);
+        take(d, 0, 1);
         await d.feedback.pauseChannel(channelId, start, new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString(), d.now());
       }
       continue;
@@ -175,7 +179,7 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
       cursor = m.id;
     }
     if (cursor === start && !state?.pausedUntil) continue; // nothing new: no write needed
-    spend(d, 0, replies.length + 1);
+    take(d, 0, replies.length + 1); // fits: the loop above stopped before it couldn't
     await d.feedback.saveReplies(channelId, replies, cursor, d.now());
     summary.replies += replies.length;
   }
@@ -189,14 +193,14 @@ function emojiKey(e: { id: string | null; name: string | null }): string | null 
 async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<void> {
   spend(d, 0, 1);
   for (const a of await d.feedback.answersForReactionCheck(since, d.guildId, d.now(), REACTION_CHECKS_PER_RUN)) {
-    spend(d, 1, 0);
-    if (!has(d, 0, MAX_EMOJI + 2)) throw new OutOfBudget();
+    ensure(d, 1, MAX_EMOJI + 2); // set aside before the call: whatever it answers is saved
+    take(d, 1, 0);
     let msg: DiscordMessage | null;
     try {
       msg = await d.api.getMessage(a.channel_id, a.message_id); // null: the message was deleted
       if (!msg) {
         // Keep the last counts, and stop checking it.
-        spend(d, 0, 1);
+        take(d, 0, 1);
         await d.feedback.markReactionsChecked(a.id, NEVER_AGAIN);
         continue;
       }
@@ -204,7 +208,7 @@ async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSu
       if (!(err instanceof DiscordHttpError)) throw err;
       log("feedback_reactions_failed", { answer: a.id, status: err.status });
       // Keep the counts saved before (this may be a passing error), and move it to the back of the queue.
-      spend(d, 0, 1);
+      take(d, 0, 1);
       await d.feedback.markReactionsChecked(a.id, d.now());
       continue;
     }
@@ -215,7 +219,7 @@ async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSu
       })
       .sort((x, y) => y.count - x.count)
       .slice(0, MAX_EMOJI);
-    spend(d, 0, counts.length + 2);
+    take(d, 0, counts.length + 2);
     await d.feedback.setReactions(a.id, counts, d.now());
     summary.reactionsChecked++;
   }

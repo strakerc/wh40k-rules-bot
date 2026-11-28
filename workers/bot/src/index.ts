@@ -118,7 +118,7 @@ export default {
   // Every 30 minutes, first: keep the slash commands registered and the roster in step with the server.
   // Awaited rather than passed to waitUntil, so the run gets a cron trigger's full time limit.
   async scheduled(event, env): Promise<void> {
-    if (new Date(event.scheduledTime).getUTCMinutes() % 30 < 15) await scheduledSync(syncDeps(env));
-    await runScheduled(env).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) })));
+    const sync = new Date(event.scheduledTime).getUTCMinutes() % 30 < 15 ? () => scheduledSync(syncDeps(env)) : undefined;
+    await runScheduled(env, sync).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) })));
   },
 } satisfies ExportedHandler<Env, AnswerJob>;

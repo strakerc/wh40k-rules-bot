@@ -52,7 +52,7 @@ export interface FeedbackStore {
   /** How far each channel has been read, and until when it is skipped (the bot couldn't read it). */
   channelStates(): Promise<Map<string, { cursor: string; pausedUntil: string | null }>>;
   pauseChannel(channelId: string, fromMessageId: string, untilIso: string, at: string): Promise<void>;
-  /** Saves replies (ignoring ones already saved) and the channel's new read position, in one batch. */
+  /** Saves replies (ignoring ones already saved, and any from forgotten members) and the channel's new read position, in one batch. */
   saveReplies(channelId: string, replies: NewReply[], cursor: string, at: string): Promise<void>;
   setReactions(answerId: string, counts: { emoji: string; count: number }[], at: string): Promise<void>;
   /** Records a check that couldn't read the message, keeping the counts saved before. A far-future `at` stops the checks. */
@@ -137,8 +137,10 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
         ...replies.map((r) =>
           db
             .prepare(
+              // Never from a member who asked the bot to forget them.
               `INSERT OR IGNORE INTO bot_replies (message_id, answer_id, channel_id, author_id, author_name, content, created_at)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+               SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+               WHERE NOT EXISTS (SELECT 1 FROM bot_members WHERE user_id = ?4 AND forgotten = 1)`,
             )
             .bind(r.messageId, r.answerId, r.channelId, r.authorId, r.authorName, r.content, r.createdAt),
         ),

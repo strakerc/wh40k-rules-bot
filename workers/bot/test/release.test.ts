@@ -179,8 +179,8 @@ describe("announceReleases", () => {
     let runs = 0;
     while ((await announceReleases(f.d)).status === "failed") runs++;
     expect(f.posts).toEqual([]);
-    // Together once, then each alone.
-    expect(runs).toBe(MAX_ATTEMPTS + MAX_ATTEMPTS - 1);
+    // Together twice, then each alone.
+    expect(runs).toBe(MAX_ATTEMPTS * 2 - 2);
     expect(f.store.rows.get(8)).toMatchObject({ status: "given_up", attempts: MAX_ATTEMPTS });
     expect(f.store.rows.get(9)).toMatchObject({ status: "given_up", attempts: MAX_ATTEMPTS });
   });
@@ -188,6 +188,7 @@ describe("announceReleases", () => {
   it("gives up only the change whose note keeps failing, not the others posted with it", async () => {
     const f = releaseDeps({ write: async (_s, u) => (u.includes("Lone Operative") ? "no format at all" : GOOD) });
     expect(await announceReleases(f.d)).toMatchObject({ status: "failed", prs: [9, 8] });
+    expect(await announceReleases(f.d)).toMatchObject({ status: "failed", prs: [9, 8] }); // could be a passing failure
     expect(await announceReleases(f.d)).toMatchObject({ status: "posted", prs: [8] });
     while ((await announceReleases(f.d)).status === "failed");
     expect(f.store.rows.get(8)?.status).toBe("announced");
@@ -207,7 +208,7 @@ describe("announceReleases", () => {
     const f = releaseDeps({ write: async () => { throw new Error("overloaded"); } });
     let runs = 0;
     while ((await announceReleases(f.d)).status === "failed") runs++;
-    expect(runs).toBe(MAX_ATTEMPTS * 2 - 1);
+    expect(runs).toBe(MAX_ATTEMPTS * 2 - 2);
     expect(f.store.rows.get(8)?.status).toBe("given_up");
   });
 

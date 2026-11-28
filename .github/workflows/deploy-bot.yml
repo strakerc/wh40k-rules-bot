@@ -69,12 +69,17 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          set -o pipefail
-          npx wrangler deploy --config workers/bot/wrangler.jsonc --message "${GITHUB_SHA::12}" | tee deploy.log
+          # The version id is saved even if wrangler fails after making the version live (say, updating the cron),
+          # so the checks below still run and roll it back.
+          set +e
+          npx wrangler deploy --config workers/bot/wrangler.jsonc --message "${GITHUB_SHA::12}" 2>&1 | tee deploy.log
+          status=${PIPESTATUS[0]}
+          set -e
           version=$(grep -oE 'Current Version ID: [0-9a-f-]+' deploy.log | awk '{print $4}' || true)
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          exit "$status"
       - name: Check the new version is healthy
-        if: steps.deploy.outcome == 'success'
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'success' || steps.deploy.outputs.version != '') }}
         # Well inside the 10 minutes a version waits before announcing anything.
         timeout-minutes: 4
         env:
@@ -92,7 +97,7 @@ jobs:
           echo "::error::The new version failed its health check (last answer: $body)."
           exit 1
       - name: Roll back to the previous version
-        if: failure() && steps.deploy.outcome == 'success'
+        if: ${{ failure() && (steps.deploy.outcome == 'success' || steps.deploy.outputs.version != '') }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npx wrangler rollback --yes --config workers/bot/wrangler.jsonc --message "health check failed after ${GITHUB_SHA::12}"
+        run: npx wrangler rollback --yes --config workers/bot/wrangler.jsonc --message "deploy or health check failed after ${GITHUB_SHA::12}"
