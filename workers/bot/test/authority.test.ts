@@ -77,6 +77,8 @@ describe("ruleTerms", () => {
   it("matches across curly apostrophes and PDF hyphens", () => {
     expect(termMatches(update, ["Mortarion's Hammer", "stinking mire", "Lone Operative"])).toBe(2);
     expect(termMatches(dg("7:9", { text: "FOETID BLOAT‑DRONE" }), ["Foetid Bloat-Drone"])).toBe(1);
+    expect(termMatches(dg("7:9", { text: "see 112.05 and 12.050; it CHARGED" }), ["12.05", "CHARGE"])).toBe(0);
+    expect(termMatches(dg("7:9", { text: "a normal\nfight (12.05)." }), ["NORMAL FIGHT", "12.05"])).toBe(2);
   });
 });
 
@@ -181,6 +183,58 @@ describe("d1Store amendment lookups (real SQLite)", () => {
     expect(found.find((c) => c.id === "dg:h2:7:2")).toMatchObject({ last_updated: "2026-09-30", on_update_page: 1 });
     expect(found.map((c) => c.id)[0]).toMatch(/^dg:/); // newest document first
     expect(found.every((c) => classifyChunk(c) === "rules-update" || classifyChunk(c) === "faq")).toBe(true);
+  });
+
+  it("the SQL prefilter keeps every chunk classifyChunk calls an update or FAQ", async () => {
+    const { d1, raw } = sqliteD1();
+    const positives = [
+      ["Faction Pack: X", "MORTARION’S HAMMER DETACHMENT", "Stinking Mire Change to: ‘x’"],
+      ["Faction Pack: X", "DATASHEETS", "Change the following weapon characteristics"],
+      ["Faction Pack: X", "DATASHEETS", "Shield-Captain, Core Abilities Section Add ‘Leader’."],
+      ["Faction Pack: X", "DATASHEETS", "Plague Marines Delete 'Icon'."],
+      ["Faction Pack: X", "SOMETHING", "Q: Does it? A: No."],
+      ["Faction Pack: X", "UPDATES ARMY RULES", "x"],
+      ["Faction Pack: X", "FAQS", "x"],
+      ["Faction Pack: X", "ERRATA", "x"],
+      ["Faction Pack: X", "DESIGNER’S COMMENTARY", "x"],
+      ["Universal Rules Updates", "MOVE TYPES", "x"],
+      ["Balance Dataslate", "ORKS", "x"],
+      ["Rules Commentary", "LEADER", "x"],
+      ["Core Rules FAQ", "X", "x"],
+      ["Errata: Core", "X", "x"],
+    ];
+    positives.forEach(([title, heading, text], i) => {
+      raw.prepare(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at)
+                   VALUES (?, ?, ?, 'faction-packs', 'f.pdf', 'x', '', '', 'now')`).run(`d${i}`, title!, `d${i}`);
+      raw.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, ?, 1, ?, ?, 'f.pdf')").run(`d${i}:v:1:0`, `d${i}`, heading!, text!);
+    });
+    const found = await d1Store(d1).amendmentCandidates();
+    for (const c of found) expect([c.id, classifyChunk(c)]).not.toEqual([c.id, "faction-rules"]);
+    expect(found).toHaveLength(positives.length);
+  });
+
+  it("scans again when a cached document was re-issued or withdrawn", async () => {
+    const { d1, raw } = sqliteD1();
+    raw.exec(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at)
+              VALUES ('u', 'Universal Rules Updates', 'u', 'core-rules-and-key-downloads', 'u1.pdf', 'x', '', '', 'now')`);
+    raw.exec("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES ('u:1:1:0', 'u', 1, 'X', 'old', 'u1.pdf')");
+    const store = d1Store(d1);
+    expect((await store.amendmentCandidates()).map((c) => c.text)).toEqual(["old"]);
+    raw.exec("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES ('u:2:1:0', 'u', 1, 'X', 'new', 'u2.pdf')");
+    raw.exec("UPDATE documents SET file = 'u2.pdf' WHERE object_id = 'u'");
+    expect((await store.amendmentCandidates()).map((c) => c.text)).toEqual(["new"]);
+    raw.exec("UPDATE documents SET removed_at = 'now' WHERE object_id = 'u'");
+    expect(await store.amendmentCandidates()).toEqual([]);
+  });
+
+  it("answers from the closest rules when the update lookup fails", async () => {
+    const store = new MemoryStore();
+    store.chunks.set(baseStratagem.id, baseStratagem);
+    store.amendmentCandidates = async () => { throw new Error("D1 timeout"); };
+    const search = new FakeSearch();
+    search.ruleHits = [{ id: baseStratagem.id, score: 0.9 }];
+    const ctx = await retrieve("q", search, store);
+    expect(ctx.sources.map((s) => s.chunkId)).toEqual([baseStratagem.id]);
   });
 
   it("scans the table once per cache period, not once per question", async () => {

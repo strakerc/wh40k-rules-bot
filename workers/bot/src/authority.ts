@@ -88,9 +88,17 @@ export function ruleTerms(headings: (string | null)[]): string[] {
   return terms.slice(0, MAX_TERMS);
 }
 
-/** How many of the terms the chunk mentions, ignoring case and which apostrophe or hyphen the PDF used. */
+const DASHES = /['‘’ʼ\-‐‑–—]/g;
+const fold = (s: string) => s.toLowerCase().replace(DASHES, "'");
+
+/**
+ * How many of the terms the chunk mentions as whole words, ignoring case and which apostrophe or hyphen the PDF used
+ * ("12.05" doesn't match "112.05", "CHARGE" doesn't match "CHARGED").
+ */
 export function termMatches(c: Pick<ChunkRow, "heading" | "text">, terms: string[]): number {
-  const norm = (s: string) => s.toLowerCase().replace(/['‘’ʼ\-‐‑–—]/g, "_");
-  const hay = norm(`${c.heading ?? ""}\n${c.text}`);
-  return terms.filter((t) => hay.includes(norm(t))).length;
+  const hay = fold(`${c.heading ?? ""}\n${c.text}`);
+  return terms.filter((t) => {
+    const needle = fold(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    return new RegExp(`(?<![\\p{L}\\p{N}])${needle}(?![\\p{L}\\p{N}])`, "u").test(hay);
+  }).length;
 }

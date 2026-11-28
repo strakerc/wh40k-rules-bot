@@ -151,10 +151,18 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
   const terms = ruleTerms(official.map((c) => c.heading));
   if (room > 0 && terms.length) {
     const baseDocs = new Set(official.map((c) => c.doc_id));
-    // Same document as the rule first (a faction's own updates), then the Core Rules' and universal updates.
+    // Mostly by how many of the rule's names it mentions; then the rule's own document (a faction's own updates),
+    // then the Core Rules' and universal updates. One more name matched outweighs both bonuses together.
     const score = (c: ChunkRow) =>
-      termMatches(c, terms) + (baseDocs.has(c.doc_id) ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0);
-    const found = (await store.amendmentCandidates())
+      termMatches(c, terms) * 4 + (baseDocs.has(c.doc_id) ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0);
+    let candidates: ChunkRow[] = [];
+    try {
+      candidates = await store.amendmentCandidates();
+    } catch (err) {
+      // Extra context only: answer from the closest chunks rather than not at all.
+      console.error("amendment lookup failed", err);
+    }
+    const found = candidates
       .filter((c) => !seen.has(c.id) && termMatches(c, terms) > 0 && isAmendment(c))
       .map((c, i) => ({ c, i, s: score(c) }))
       .sort((a, b) => b.s - a.s || a.i - b.i) // ties keep the store's order: newest documents first

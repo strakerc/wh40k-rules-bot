@@ -144,7 +144,34 @@ const MAX_AMENDMENT_CANDIDATES = 3000;
  * that to a couple of scans an hour instead of one per question; a re-indexed document shows up within this time.
  */
 export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
-const amendmentCache = new WeakMap<D1Database, { at: number; rows: ChunkRow[] }>();
+const amendmentCache = new WeakMap<D1Database, { at: number; rows: Promise<ChunkRow[]> }>();
+
+async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT ${CHUNK_COLUMNS}
+       FROM chunks c JOIN documents d ON d.object_id = c.doc_id
+       WHERE d.removed_at IS NULL AND c.doc_version = d.file
+         AND d.category NOT IN ('rapid-ingress', 'event-companions', 'legends')
+         AND (${AMENDMENT_PREFILTER_SQL})
+       ORDER BY d.last_updated DESC, c.id
+       LIMIT ${MAX_AMENDMENT_CANDIDATES}`,
+    )
+    .all<Omit<ChunkRow, "on_update_page">>();
+  return markWithin(results);
+}
+
+/** Whether every document in the cached rows is still live at the same file: a few primary-key reads. */
+async function stillLive(db: D1Database, rows: ChunkRow[]): Promise<boolean> {
+  const docs = new Map(rows.map((r) => [r.doc_id, r.doc_version]));
+  if (!docs.size) return true;
+  const ids = [...docs.keys()];
+  const { results } = await db
+    .prepare(`SELECT object_id, file FROM documents WHERE object_id IN (${placeholders(ids.length)}) AND removed_at IS NULL`)
+    .bind(...ids)
+    .all<{ object_id: string; file: string }>();
+  return results.length === docs.size && results.every((r) => docs.get(r.object_id) === r.file);
+}
 
 /** markUpdatePages for rows that already include their pages' section headings, as the candidate scan does. */
 function markWithin(rows: Omit<ChunkRow, "on_update_page">[]): ChunkRow[] {
@@ -181,20 +208,19 @@ export function d1Store(db: D1Database): Store {
 
     async amendmentCandidates() {
       const hit = amendmentCache.get(db);
-      if (hit && Date.now() - hit.at < AMENDMENT_CACHE_MS) return hit.rows;
-      const { results } = await db
-        .prepare(
-          `SELECT ${CHUNK_COLUMNS}
-           FROM chunks c JOIN documents d ON d.object_id = c.doc_id
-           WHERE d.removed_at IS NULL AND c.doc_version = d.file
-             AND d.category NOT IN ('rapid-ingress', 'event-companions', 'legends')
-             AND (${AMENDMENT_PREFILTER_SQL})
-           ORDER BY d.last_updated DESC, c.id
-           LIMIT ${MAX_AMENDMENT_CANDIDATES}`,
-        )
-        .all<Omit<ChunkRow, "on_update_page">>();
-      const rows = markWithin(results);
-      amendmentCache.set(db, { at: Date.now(), rows });
+      if (hit && Date.now() - hit.at < AMENDMENT_CACHE_MS) {
+        const rows = await hit.rows;
+        // A document re-issued or withdrawn since the scan: scan again rather than serve replaced wording.
+        if (await stillLive(db, rows)) return rows;
+        if (amendmentCache.get(db) === hit) amendmentCache.delete(db);
+      }
+      const fresh = amendmentCache.get(db);
+      if (fresh && fresh !== hit) return fresh.rows;
+      // Cache the promise, so questions arriving together share one scan.
+      const rows = scanAmendments(db);
+      const entry = { at: Date.now(), rows };
+      amendmentCache.set(db, entry);
+      rows.catch(() => { if (amendmentCache.get(db) === entry) amendmentCache.delete(db); });
       return rows;
     },
 
