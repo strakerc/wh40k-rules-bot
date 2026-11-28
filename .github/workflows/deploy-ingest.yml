@@ -1,0 +1,117 @@
+# Deploys the ingest Worker (the 6-hourly check of the downloads page) when started by hand from the Actions
+# tab (Run workflow), then checks it and rolls back if the new version is unhealthy. Unlike the bot, it doesn't
+# deploy on merge: the user approved automatic deploys for the bot only.
+#
+# Needs the repo secret CLOUDFLARE_API_TOKEN (account 7a560783eb547bf830dbcb92eb07a7aa). Without it the
+# job only warns and deploys nothing.
+name: Deploy ingest
+on:
+  workflow_dispatch:
+concurrency:
+  group: deploy-ingest
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  deploy:
+    # Only main is ever deployed, even when the workflow is started by hand on another branch.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      INGEST_URL: https://wh40k-ingest.strakercarryer.workers.dev
+    steps:
+      - name: Check the Cloudflare token is set
+        id: token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not set, so the ingest Worker was not deployed."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.ok == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.token.outputs.ok == 'true'
+        with:
+          node-version: 24
+          cache: npm
+      - if: steps.token.outputs.ok == 'true'
+        run: npm ci
+      - if: steps.token.outputs.ok == 'true'
+        run: npm run typecheck && npm test
+      - name: Apply database migrations
+        if: steps.token.outputs.ok == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        # Both deploy workflows apply migrations. Each migration is applied atomically, so if the other workflow applies
+        # the same one at the same moment this attempt fails cleanly, and the retry finds it already applied.
+        # Migrations must stay additive: a rollback below restores only the code, never the schema.
+        run: |
+          npx wrangler d1 migrations apply wh40k-rules --remote --config workers/ingest/wrangler.jsonc ||
+            { sleep 20; npx wrangler d1 migrations apply wh40k-rules --remote --config workers/ingest/wrangler.jsonc; }
+      - name: Note the version that is live now
+        id: before
+        if: steps.token.outputs.ok == 'true'
+        run: |
+          body=$(curl -fsS --connect-timeout 5 --max-time 10 "$INGEST_URL/health" || true)
+          echo "version=$(echo "$body" | grep -oE '"version":"[^"]+"' | cut -d'"' -f4 || true)" >> "$GITHUB_OUTPUT"
+      - name: Deploy
+        id: deploy
+        if: steps.token.outputs.ok == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -o pipefail
+          npx wrangler deploy --config workers/ingest/wrangler.jsonc --message "${GITHUB_SHA::12}" 2>&1 | tee deploy.log
+          echo "version=$(grep -oE 'Current Version ID: [0-9a-f-]+' deploy.log | awk '{print $4}' || true)" >> "$GITHUB_OUTPUT"
+      - name: Check the new version is healthy
+        id: health
+        if: ${{ !cancelled() && steps.deploy.outcome != 'skipped' }}
+        timeout-minutes: 4
+        env:
+          DEPLOYED: ${{ steps.deploy.outcome }}
+          BEFORE: ${{ steps.before.outputs.version }}
+          VERSION: ${{ steps.deploy.outputs.version }}
+        run: |
+          live() { curl -fsS --connect-timeout 5 --max-time 10 "$INGEST_URL/health" || true; }
+          version_of() { echo "$1" | grep -oE '"version":"[^"]+"' | cut -d'"' -f4 || true; }
+          if [ "$DEPLOYED" != "success" ]; then
+            # wrangler can fail after the new version went live (say, while updating the cron): if the new version
+            # answers (or, without its id, one other than the version noted before the deploy), roll it back.
+            echo "rollback=false" >> "$GITHUB_OUTPUT"
+            if [ -z "$VERSION" ] && [ -z "$BEFORE" ]; then echo "Can't tell whether anything new went live; not rolling back."; exit 0; fi
+            for i in $(seq 1 6); do
+              now=$(version_of "$(live)")
+              if [ -n "$now" ] && { [ "$now" = "$VERSION" ] || { [ -z "$VERSION" ] && [ "$now" != "$BEFORE" ]; }; }; then
+                echo "::error::The deploy failed but version $now went live."
+                echo "rollback=true" >> "$GITHUB_OUTPUT"; exit 1
+              fi
+              sleep 10
+            done
+            echo "The deploy failed before anything new went live."; exit 0
+          fi
+          # Rolled back unless the new version itself answers healthy (this also covers the step timing out).
+          echo "rollback=true" >> "$GITHUB_OUTPUT"
+          if [ -z "$VERSION" ]; then echo "::warning::Couldn't read the new version id; waiting for a version other than the one before."; fi
+          for i in $(seq 1 12); do
+            body=$(live)
+            # Wait for the new version itself: for a few seconds the old one may still answer.
+            got=$(version_of "$body")
+            if echo "$body" | grep -q '"ok":true' && { [ "$got" = "$VERSION" ] || { [ -z "$VERSION" ] && [ "$got" != "$BEFORE" ]; }; }; then
+              echo "rollback=false" >> "$GITHUB_OUTPUT"
+              echo "Healthy: $body"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The new version failed its health check (last answer: $body)."
+          exit 1
+      - name: Roll back to the previous version
+        if: ${{ failure() && steps.health.outputs.rollback == 'true' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx wrangler rollback --yes --config workers/ingest/wrangler.jsonc --message "deploy or health check failed after ${GITHUB_SHA::12}"

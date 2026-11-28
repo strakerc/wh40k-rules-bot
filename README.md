@@ -60,6 +60,8 @@ npm run deploy:ingest
 
 For indexing, create a Cloudflare API token at <https://dash.cloudflare.com/profile/api-tokens> for this account with D1 Edit, Vectorize Edit, Workers R2 Storage Edit and Workers AI Read (the bot's auto-deploy shares this token and also needs Workers Scripts Edit, Queues Edit and Account Settings Read), and save it as the `CLOUDFLARE_API_TOKEN` secret at <https://github.com/strakerc/wh40k-rules-bot/settings/secrets/actions>. Then start the first run from the Actions tab (Index rules PDFs, Run workflow).
 
+With that token saved, [`Deploy bot`](.github/workflows/deploy-bot.yml) runs after every merge to `main` that changes the bot, and [`Deploy ingest`](.github/workflows/deploy-ingest.yml) runs when started from the Actions tab (Run workflow). Each applies the D1 migrations, deploys the Worker it's named for, checks its `/health` and rolls back a version that fails it. Together they replace `npm run db:migrate` and `npm run deploy:ingest` above.
+
 Check that Cloudflare can reach the site (read-only), and run the first sync without waiting for the cron:
 
 ```sh
