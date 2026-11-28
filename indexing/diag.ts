@@ -1,16 +1,14 @@
-// Temporary read-only diagnostic: which feed entries are in D1, and their index status. Titles only.
+// Temporary probe: per faction-pack document, how many chunks sit under FAQ/errata-like headings. Counts only.
 import { Cloudflare } from "./cloudflare";
-import { fetchFeed } from "../workers/ingest/src/feed";
 const cf = new Cloudflare({ apiToken: process.env.CLOUDFLARE_API_TOKEN!, accountId: process.env.CLOUDFLARE_ACCOUNT_ID!, databaseId: process.env.D1_DATABASE_ID!, vectorizeIndex: "", bucket: "" });
-const feed = await fetchFeed({ gameSystem: "warhammer-40000", locale: "en-gb", language: "english" });
-const rows = await cf.query<{ object_id: string; title: string; removed_at: string | null; sha: number; status: string | null; chunks: number | null; error: string | null }>(
-  `SELECT d.object_id, d.title, d.removed_at, length(d.sha256) AS sha, j.status, j.chunks, j.next_page, j.error FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file`);
-const byId = new Map(rows.map((r) => [r.object_id, r]));
-console.log(`feed ${feed.length}, documents ${rows.length}`);
-for (const e of feed) { const r = byId.get(e.objectId); console.log([e.category, e.title, r ? `in D1 status=${r.status} chunks=${r.chunks} removed=${r.removed_at ?? "-"} ${r.error ?? ""}` : "NOT IN D1"].join(" | ")); }
-const runs = await cf.query<Record<string, unknown>>("SELECT id, started_at, finished_at, feed_count, added, changed, removed, error, length(errors) AS errlen FROM sync_runs ORDER BY id DESC LIMIT 8");
-for (const r of runs) console.log(JSON.stringify(r));
-const errs = await cf.query<{ errors: string }>("SELECT errors FROM sync_runs WHERE errors IS NOT NULL AND errors != '[]' ORDER BY id DESC LIMIT 2");
-for (const e of errs) console.log("errors:", e.errors.slice(0, 1500));
-const ri = await cf.query<Record<string, unknown>>("SELECT d.category, j.status, COUNT(*) n, SUM(j.chunks) c FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file WHERE d.removed_at IS NULL GROUP BY d.category, j.status");
-for (const r of ri) console.log("agg", JSON.stringify(r));
+const rows = await cf.query<{ title: string; category: string; n: number; faq: number; errata: number; updates: number; pages: number }>(
+  `SELECT d.title, d.category, COUNT(c.id) n,
+     SUM(CASE WHEN c.heading LIKE '%FAQ%' OR c.heading LIKE '%question%' OR c.text LIKE 'Q:%' OR c.text LIKE '%' || char(10) || 'Q:%' THEN 1 ELSE 0 END) faq,
+     SUM(CASE WHEN c.heading LIKE '%errata%' OR c.text LIKE '%errata%' THEN 1 ELSE 0 END) errata,
+     SUM(CASE WHEN c.heading LIKE '%update%' OR c.heading LIKE '%change%' OR c.heading LIKE '%amend%' THEN 1 ELSE 0 END) updates,
+     MAX(c.page) pages
+   FROM documents d JOIN chunks c ON c.doc_id = d.object_id AND c.doc_version = d.file
+   WHERE d.removed_at IS NULL AND d.category != 'rapid-ingress' GROUP BY d.object_id ORDER BY d.category, d.title`);
+for (const r of rows) console.log(`row | ${r.category} | ${r.title} | chunks ${r.n} | pages ${r.pages} | faq ${r.faq} | errata ${r.errata} | update-headings ${r.updates}`);
+const fs = await cf.query<{ title: string; file_size: string; last_updated: string }>("SELECT title, file_size, last_updated FROM documents WHERE removed_at IS NULL AND category = 'faction-packs' ORDER BY title");
+for (const r of fs) console.log(`meta | ${r.title} | ${r.file_size} | ${r.last_updated}`);
