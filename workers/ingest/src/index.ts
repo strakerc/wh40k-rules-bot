@@ -185,7 +185,11 @@ export default {
 
   async fetch(req, env) {
     const { pathname } = new URL(req.url);
-    if (pathname === "/health") return Response.json({ ok: true, version: env.CF_VERSION_METADATA?.id ?? null });
+    if (pathname === "/health") {
+      // One constant-cost query, so a version that can't reach its database doesn't pass the deploy's check.
+      const ok = await env.DB.prepare("SELECT 1 AS one").first<{ one: number }>().then((r) => r?.one === 1, () => false);
+      return Response.json({ ok, version: env.CF_VERSION_METADATA?.id ?? null }, { status: ok ? 200 : 503 });
+    }
     if (!["/check", "/sync", "/index-status"].includes(pathname)) return new Response("Not found", { status: 404 });
     if (!(await authorised(req.headers.get("authorization"), env.ADMIN_TOKEN))) {
       return new Response("Unauthorised", { status: 401 });
