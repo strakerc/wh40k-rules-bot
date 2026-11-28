@@ -1,14 +1,14 @@
-// Temporary read-only diagnostic: which feed entries are in D1, and their index status. Titles only.
-import { Cloudflare } from "./cloudflare";
-import { fetchFeed } from "../workers/ingest/src/feed";
-const cf = new Cloudflare({ apiToken: process.env.CLOUDFLARE_API_TOKEN!, accountId: process.env.CLOUDFLARE_ACCOUNT_ID!, databaseId: process.env.D1_DATABASE_ID!, vectorizeIndex: "", bucket: "" });
-const feed = await fetchFeed({ gameSystem: "warhammer-40000", locale: "en-gb", language: "english" });
-const rows = await cf.query<{ object_id: string; title: string; removed_at: string | null; sha: number; status: string | null; chunks: number | null; error: string | null }>(
-  `SELECT d.object_id, d.title, d.removed_at, length(d.sha256) AS sha, j.status, j.chunks, j.error FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file`);
-const byId = new Map(rows.map((r) => [r.object_id, r]));
-console.log(`feed ${feed.length}, documents ${rows.length}`);
-for (const e of feed) { const r = byId.get(e.objectId); console.log([e.category, e.title, r ? `in D1 status=${r.status} chunks=${r.chunks} removed=${r.removed_at ?? "-"} ${r.error ?? ""}` : "NOT IN D1"].join(" | ")); }
-const runs = await cf.query<Record<string, unknown>>("SELECT id, started_at, finished_at, feed_count, added, changed, removed, error, length(errors) AS errlen FROM sync_runs ORDER BY id DESC LIMIT 8");
-for (const r of runs) console.log(JSON.stringify(r));
-const errs = await cf.query<{ errors: string }>("SELECT errors FROM sync_runs WHERE errors IS NOT NULL AND errors != '[]' ORDER BY id DESC LIMIT 2");
-for (const e of errs) console.log("errors:", e.errors.slice(0, 1500));
+// Temporary probe: can runners reach rapidingress.com, and how is the HTML built? Structure only, no page text.
+for (const path of ["/robots.txt", "/40k-missions", "/40k-missions/battlefield-dominance", "/40k-missions/a-grievous-blow"]) {
+  const res = await fetch(`https://rapidingress.com${path}`, { headers: { "user-agent": "wh40k-rules-bot (+https://github.com/strakerc/wh40k-rules-bot)" } });
+  const html = await res.text();
+  const count = (re: RegExp) => (html.match(re) ?? []).length;
+  console.log(path, res.status, res.headers.get("content-type"), html.length, {
+    nextData: html.includes("__NEXT_DATA__"), nextF: html.includes("self.__next_f"), main: count(/<main\b/g), article: count(/<article\b/g),
+    h1: count(/<h1\b/g), h2: count(/<h2\b/g), h3: count(/<h3\b/g), li: count(/<li\b/g), p: count(/<p\b/g), scripts: count(/<script\b/g),
+    jsonld: count(/application\/ld\+json/g), missionLinks: count(/href="\/40k-missions\/[a-z-]+"/g),
+  });
+  // Tag skeleton of the first heading area, with text replaced by its length.
+  const i = html.indexOf("<h1");
+  if (i >= 0) console.log(html.slice(i, i + 2500).replace(/>([^<]{1,})</g, (_, t) => `>[${t.length}]<`).replace(/class="[^"]*"/g, ""));
+}
