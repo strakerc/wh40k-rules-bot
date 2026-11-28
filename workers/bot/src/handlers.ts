@@ -134,7 +134,7 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
       const answer = await deps.ask(question, ctx);
       const sources: SourceRef[] = ctx.sources
         .filter((s) => answer.sourceKeys.includes(s.key))
-        .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page }));
+        .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page, ...(s.unofficial ? { unofficial: true as const } : {}) }));
       const noteIds = ctx.notes.filter((n) => answer.noteKeys.includes(n.key)).map((n) => n.id);
       await deps.store.finishAnswer({
         id, answer: answer.answer, sources, noteIds, confidence: answer.confidence, model: answer.model,

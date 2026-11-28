@@ -41,7 +41,9 @@ export interface SourceRef {
   chunk_id: string;
   doc_id: string;
   doc_version: string;
+  /** Summaries are web pages with no real page number; their page is a placeholder. */
   page: number;
+  unofficial?: true;
 }
 
 export interface NewCorrection {

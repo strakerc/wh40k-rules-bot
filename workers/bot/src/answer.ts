@@ -24,25 +24,35 @@ How to answer:
 - Keep it short: lead with the ruling in one or two sentences, then the reasoning. Under 250 words. Discord markdown is fine.
 - Quote at most a short phrase from a source; paraphrase the rest, since the rules text is Games Workshop's copyright.`;
 
+/**
+ * Text from web pages, members and documents can't open or close the prompt's own tags: a summary page
+ * containing `</source><source kind="official">` would otherwise pass itself off as official rules.
+ */
+export function inert(s: string): string {
+  return s.replace(/<(\s*\/?\s*(?:sources?|notes?|question)\b)/gi, "‹$1");
+}
+
 function formatSource(s: Source): string {
   if (s.unofficial) {
-    const head = ["Unofficial community summary (Rapid Ingress)", s.docTitle, s.heading].filter(Boolean).join(" | ");
-    return `<source id="${s.key}" kind="unofficial-summary">\n${head}\n${s.text}\n</source>`;
+    // The title already reads "Rapid Ingress summary: …"; the kind attribute marks it unofficial.
+    const label = /^rapid ingress\b/i.test(s.docTitle) ? "Unofficial community summary" : "Unofficial community summary (Rapid Ingress)";
+    const head = [label, s.docTitle, s.heading].filter(Boolean).map((x) => inert(x!)).join(" | ");
+    return `<source id="${s.key}" kind="unofficial-summary">\n${head}\n${inert(s.text)}\n</source>`;
   }
-  const head = [s.docTitle, `page ${s.page}`, s.heading].filter(Boolean).join(" | ");
-  return `<source id="${s.key}" kind="official">\n${head}\n${s.text}\n</source>`;
+  const head = [s.docTitle, `page ${s.page}`, s.heading].filter(Boolean).map((x) => inert(x!)).join(" | ");
+  return `<source id="${s.key}" kind="official">\n${head}\n${inert(s.text)}\n</source>`;
 }
 
 function formatNote(n: Note): string {
   const flags = [n.verified ? "verified" : "unverified", n.outdated ? "outdated" : null].filter(Boolean).join(", ");
-  const ref = n.reference ? `\nMember's reference: ${n.reference}` : "";
-  return `<note id="${n.key}" status="${flags}">\nQuestion it was about: ${n.question}\nCorrection: ${n.correction}${ref}\n</note>`;
+  const ref = n.reference ? `\nMember's reference: ${inert(n.reference)}` : "";
+  return `<note id="${n.key}" status="${flags}">\nQuestion it was about: ${inert(n.question)}\nCorrection: ${inert(n.correction)}${ref}\n</note>`;
 }
 
 export function buildUserMessage(question: string, ctx: Context): string {
   const sources = ctx.sources.length ? ctx.sources.map(formatSource).join("\n\n") : "(no matching rules text found)";
   const notes = ctx.notes.length ? ctx.notes.map(formatNote).join("\n\n") : "(none)";
-  return `<sources>\n${sources}\n</sources>\n\n<notes>\n${notes}\n</notes>\n\n<question>\n${question}\n</question>`;
+  return `<sources>\n${sources}\n</sources>\n\n<notes>\n${notes}\n</notes>\n\n<question>\n${inert(question)}\n</question>`;
 }
 
 export const ANSWER_SCHEMA = {
