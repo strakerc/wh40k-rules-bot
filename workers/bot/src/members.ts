@@ -49,8 +49,11 @@ export interface Who {
 
 export type WriteResult = { ok: true; id: number } | { ok: false; reason: "forgotten" | "full" | "duplicate" | "self-set" | "opted-out" };
 
-/** tidbitsPerMember applies per source, so the admin's sheet can't fill up the room a member has for their own. */
-export const LIMITS = { realName: 80, tidbit: 300, tidbitsPerMember: 30, armies: 200 } as const;
+/**
+ * There's no real cap on tidbits: tidbitsPerMember is only a safety stop against a runaway script or spam. It applies
+ * per source, so the admin's sheet can't fill up the room a member has for their own.
+ */
+export const LIMITS = { realName: 80, tidbit: 300, tidbitsPerMember: 1000, armies: 200 } as const;
 
 /**
  * Tidies a typed list of armies: split on commas, semicolons or new lines, trimmed, repeats dropped (ignoring case).
@@ -262,15 +265,17 @@ export function d1MemberStore(db: D1Database): MemberStore {
            ON CONFLICT (user_id) DO UPDATE SET
              username = excluded.username,
              display_name = excluded.display_name,
-             -- A name is filled from brackets only when none is set, and never for a member who controls their own.
+             -- A name is filled from brackets only when none is set, never for a member who controls their own, and
+             -- never after it was cleared in the admin's sheet (source 'sheet' with no name).
              real_name_source = CASE WHEN bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL
-                                      AND bot_members.real_name_source IS NOT 'self' THEN 'discord' ELSE bot_members.real_name_source END,
-             real_name = CASE WHEN bot_members.real_name_source IS 'self' THEN bot_members.real_name
+                                      AND COALESCE(bot_members.real_name_source, '') NOT IN ('self', 'sheet') THEN 'discord' ELSE bot_members.real_name_source END,
+             real_name = CASE WHEN bot_members.real_name_source IN ('self', 'sheet') THEN bot_members.real_name
                               ELSE COALESCE(bot_members.real_name, excluded.real_name) END,
              updated_at = excluded.updated_at
            WHERE bot_members.forgotten = 0
              AND (bot_members.username IS NOT excluded.username OR bot_members.display_name IS NOT excluded.display_name
-                  OR (bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL AND bot_members.real_name_source IS NOT 'self'))`,
+                  OR (bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL
+                      AND COALESCE(bot_members.real_name_source, '') NOT IN ('self', 'sheet')))`,
         );
       const CHUNK = 1000;
       const chunks = Array.from({ length: Math.ceil(rows.length / CHUNK) }, (_, n) => rows.slice(n * CHUNK, (n + 1) * CHUNK));
@@ -387,7 +392,8 @@ export function d1MemberStore(db: D1Database): MemberStore {
         .prepare(
           `INSERT INTO bot_members (user_id, forgotten, real_name_source, armies_source, created_at, updated_at) VALUES (?1, 1, 'self', 'self', ?2, ?2)
            ON CONFLICT (user_id) DO UPDATE SET username = NULL, display_name = NULL, real_name = NULL, real_name_source = 'self',
-             armies = NULL, armies_source = 'self', forgotten = 1, updated_at = ?2`,
+             armies = NULL, armies_source = 'self', forgotten = 1, updated_at = ?2,
+             sheet_real_name = NULL, sheet_armies = NULL, sheet_synced_at = NULL`,
         )
         .bind(userId, now)
         .run();

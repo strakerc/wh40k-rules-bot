@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ADMINISTRATOR, listGuildMembers, MANAGE_GUILD, ResponseType, type Interaction } from "../src/discord";
 import { handle } from "../src/handlers";
-import { normalizeArmies, realNameFrom, type Who } from "../src/members";
+import { LIMITS, normalizeArmies, realNameFrom, type Who } from "../src/members";
 import { parseCsv, SHEET_SYNC_SQL, SHEET_UNMATCHED_SQL, sheetRows, withKeys } from "../src/sheet";
 import { syncCommands, syncMembers } from "../src/sync";
 import { body, fakeDeps, interaction } from "./fakes";
@@ -145,7 +145,7 @@ describe("/roster", () => {
 
   it("caps tidbits per member and source", async () => {
     const f = rosterDeps();
-    for (let n = 0; n < 30; n++) expect((await f.members.addTidbit(ALEX, `t${n}`, "admin", "a", NOW)).ok).toBe(true);
+    for (let n = 0; n < LIMITS.tidbitsPerMember; n++) expect((await f.members.addTidbit(ALEX, `t${n}`, "admin", "a", NOW)).ok).toBe(true);
     expect(await f.members.addTidbit(ALEX, "one more", "admin", "a", NOW)).toEqual({ ok: false, reason: "full" });
     expect((await f.members.addTidbit(ALEX, "my own", "self", ALEX.id, NOW)).ok).toBe(true);
   });
