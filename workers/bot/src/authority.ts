@@ -10,6 +10,7 @@ import type { ChunkRow } from "./store";
  * - event-rules: event companions. They only apply at that kind of event (e.g. Doubles).
  * - legends: Warhammer Legends datasheets, not for matched play.
  * - unofficial-summary: community summaries (Rapid Ingress), never Games Workshop text.
+ * - community-reference: community transcriptions of the rules (Wahapedia). Official text wins over them.
  */
 export type SourceKind =
   | "core-rules"
@@ -19,6 +20,7 @@ export type SourceKind =
   | "event-rules"
   | "legends"
   | "unofficial-summary"
+  | "community-reference"
   | "other";
 
 /** Kinds that amend other rules: they win over the text they change. */
@@ -26,6 +28,8 @@ export const AMENDMENT_KINDS: ReadonlySet<SourceKind> = new Set(["rules-update",
 
 /** Document categories that are community summaries rather than official Games Workshop downloads. */
 export const UNOFFICIAL_CATEGORIES = new Set(["rapid-ingress"]);
+/** Community transcriptions of the rules: never official, and never treated as an update to official text. */
+export const COMMUNITY_REFERENCE_CATEGORIES = new Set(["wahapedia"]);
 
 // Every pattern here has a LIKE twin in store.ts (AMENDMENT_PREFILTER_SQL), which must stay a superset of them.
 const AMENDMENT_TITLE = /rules? updates?|dataslate|errata|\bfaqs?\b|commentary|product updates/i;
@@ -38,6 +42,7 @@ type Classifiable = Pick<ChunkRow, "category" | "title" | "heading" | "text"> & 
 
 export function classifyChunk(c: Classifiable): SourceKind {
   if (UNOFFICIAL_CATEGORIES.has(c.category)) return "unofficial-summary";
+  if (COMMUNITY_REFERENCE_CATEGORIES.has(c.category)) return "community-reference";
   if (c.category === "event-companions") return "event-rules";
   const heading = c.heading ?? "";
   if (c.category === "legends" || LEGENDS_HEADING.test(heading)) return "legends";

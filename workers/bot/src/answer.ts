@@ -24,6 +24,7 @@ How to answer:
   - kind="faq": official questions and answers on how rules work.
   - kind="event-rules": an event companion. It only applies at that kind of event (for example a Doubles event), never in a normal game unless the member asks about that event.
   - kind="legends": Warhammer Legends datasheets, not used in matched play.
+  - kind="community-reference": a community transcription of the rules (Wahapedia), not Games Workshop text. Use it to fill gaps the official sources leave, but wherever it disagrees with any official source, the official source wins, and say you relied on Wahapedia when you do.
   - kind="other": another official download, such as a mission pack or points list.
   - kind="unofficial-summary": a community summary of a mission from Rapid Ingress, not Games Workshop text. Use it for mission overviews, layouts and tactics, but official text always wins where both cover the same point, and when you rely on a summary say it comes from the Rapid Ingress summary.
 - Work out the ruling in this order before you write it:

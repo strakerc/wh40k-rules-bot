@@ -57,6 +57,7 @@ describe("classifyChunk", () => {
     expect(classifyChunk(doubles)).toBe("event-rules");
     expect(classifyChunk(dg("9:0", { heading: "WA R HA M M E R L E G E N D S DEATH GUARD POSSESSED", text: "KEYWORDS: Infantry" }))).toBe("legends");
     expect(classifyChunk(chunk("ri::bd:1:0", { category: "rapid-ingress", title: "Rapid Ingress summary: X", text: "Change to: …" }))).toBe("unofficial-summary");
+    expect(classifyChunk(chunk("wp::dg:1:0", { category: "wahapedia", title: "Wahapedia: Death Guard", heading: "FAQS", text: "Q: x? A: y. Change to: z" }))).toBe("community-reference");
   });
 });
 
@@ -147,6 +148,7 @@ describe("retrieve with conflicting rules", () => {
     expect(SYSTEM_PROMPT).toContain("the one from the most recently updated document wins");
     expect(SYSTEM_PROMPT).toContain("citing both");
     expect(SYSTEM_PROMPT).toContain("never in a normal game");
+    expect(SYSTEM_PROMPT).toContain("wherever it disagrees with any official source, the official source wins");
   });
 });
 

@@ -152,7 +152,7 @@ async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
       `SELECT ${CHUNK_COLUMNS}
        FROM chunks c JOIN documents d ON d.object_id = c.doc_id
        WHERE d.removed_at IS NULL AND c.doc_version = d.file
-         AND d.category NOT IN ('rapid-ingress', 'event-companions', 'legends')
+         AND d.category NOT IN ('rapid-ingress', 'wahapedia', 'event-companions', 'legends')
          AND (${AMENDMENT_PREFILTER_SQL})
        ORDER BY d.last_updated DESC, c.id
        LIMIT ${MAX_AMENDMENT_CANDIDATES}`,
