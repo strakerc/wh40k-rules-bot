@@ -7,7 +7,7 @@
 import { compareSnowflakes, DiscordHttpError, RateLimitedError, type BotApi, type DiscordMessage } from "./botApi";
 import { RefusedError } from "./answer";
 import type { ReplyVerdict } from "./classify";
-import type { FeedbackStore, TrackedAnswer } from "./feedbackStore";
+import type { FeedbackStore, NewReply, TrackedAnswer } from "./feedbackStore";
 import { renderCorrectionPosted } from "./render";
 import { noteEmbeddingText, type Search } from "./retrieve";
 import type { SourceRef, Store } from "./store";
@@ -15,7 +15,9 @@ import type { SourceRef, Store } from "./store";
 /** Answers older than this are no longer watched. */
 export const WATCH_DAYS = 7;
 const MAX_WATCHED = 200;
-const REACTION_CHECKS_PER_RUN = 15;
+const REACTION_CHECKS_PER_RUN = 8;
+/** Emoji kept per answer (one D1 statement each). */
+const MAX_EMOJI = 10;
 const REPLIES_SORTED_PER_RUN = 3;
 const MAX_SORT_ATTEMPTS = 3;
 /** How long a channel the bot can't read is skipped. */
@@ -36,10 +38,15 @@ export interface FeedbackDeps {
   nowMs(): number;
   guildId?: string;
   /**
-   * Calls to Discord and Claude this run may still make. The Workers Free plan allows 50 outbound
-   * requests per invocation, so the job stops early and carries on next run.
+   * What this run may still spend. The Workers Free plan allows 50 outbound requests (Discord, Claude) and
+   * 50 D1 queries per invocation, so the job stops early and carries on next run instead of failing.
    */
-  budget: { left: number };
+  budget: Budget;
+}
+
+export interface Budget {
+  requests: number;
+  queries: number;
 }
 
 export interface FeedbackSummary {
@@ -52,9 +59,15 @@ export interface FeedbackSummary {
 
 class OutOfBudget extends Error {}
 
-function spend(d: FeedbackDeps, n = 1): void {
-  if (d.budget.left < n) throw new OutOfBudget();
-  d.budget.left -= n;
+function has(d: FeedbackDeps, requests: number, queries: number): boolean {
+  return d.budget.requests >= requests && d.budget.queries >= queries;
+}
+
+/** Takes from the budget, or stops the run (it carries on next time). */
+function spend(d: FeedbackDeps, requests: number, queries: number): void {
+  if (!has(d, requests, queries)) throw new OutOfBudget();
+  d.budget.requests -= requests;
+  d.budget.queries -= queries;
 }
 
 function log(event: string, data: Record<string, unknown>): void {
@@ -77,48 +90,56 @@ export async function collectFeedback(d: FeedbackDeps): Promise<FeedbackSummary>
   return summary;
 }
 
-function authorName(m: DiscordMessage): string {
-  return m.author.global_name || m.author.username;
-}
-
 async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<void> {
+  spend(d, 0, 2);
   const answers = await d.feedback.trackedAnswers(since, d.guildId, MAX_WATCHED);
+  const channels = await d.feedback.channelStates();
   const byChannel = new Map<string, TrackedAnswer[]>();
   for (const a of answers) byChannel.set(a.channel_id, [...(byChannel.get(a.channel_id) ?? []), a]);
 
-  const paused = await d.feedback.pausedChannels(d.now());
   for (const [channelId, list] of byChannel) {
-    if (paused.has(channelId)) continue;
+    const state = channels.get(channelId);
+    if (state?.pausedUntil && state.pausedUntil > d.now()) continue;
     const byMessage = new Map(list.map((a) => [a.message_id, a]));
     // Replies always come after the answer, so never read further back than the oldest watched answer.
     const oldest = list.map((a) => a.message_id).sort(compareSnowflakes)[0]!;
-    const saved = await d.feedback.getCursor(channelId);
-    let cursor = saved && compareSnowflakes(saved, oldest) > 0 ? saved : oldest;
+    const start = state && compareSnowflakes(state.cursor, oldest) > 0 ? state.cursor : oldest;
+    // One page per channel per run keeps the job inside its budget; a busy channel catches up over runs.
+    // Room for the page and at least the cursor write.
+    spend(d, 1, 0);
+    if (!has(d, 0, 1)) throw new OutOfBudget();
+    let page: DiscordMessage[];
     try {
-      // One page per channel per run keeps the job inside its request budget; a busy channel catches up over runs.
-      spend(d);
-      const page = await d.api.messagesAfter(channelId, cursor);
-      for (const m of page) {
-        const answer = m.message_reference?.message_id ? byMessage.get(m.message_reference.message_id) : undefined;
-        if (answer && m.type === REPLY_TYPE && !m.author.bot) {
-          await d.feedback.addReply({
-            messageId: m.id, answerId: answer.id, channelId, authorId: m.author.id, authorName: authorName(m),
-            content: (m.content ?? "").slice(0, MAX_REPLY_CHARS), createdAt: d.now(),
-          });
-          summary.replies++;
-        }
-        if (compareSnowflakes(m.id, cursor) > 0) cursor = m.id;
-      }
-      await d.feedback.setCursor(channelId, cursor, d.now());
+      page = await d.api.messagesAfter(channelId, start);
     } catch (err) {
       // A channel the bot can't read (permissions changed, channel deleted) shouldn't stop the others,
       // or cost a request every run: it is skipped for a while.
       if (!(err instanceof DiscordHttpError)) throw err;
       log("feedback_channel_failed", { channel: channelId, status: err.status });
       if (err.status === 403 || err.status === 404) {
-        await d.feedback.pauseChannel(channelId, cursor, new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString(), d.now());
+        spend(d, 0, 1);
+        await d.feedback.pauseChannel(channelId, start, new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString(), d.now());
       }
+      continue;
     }
+    // Save the replies and the new position in one batch. If the budget can't take every reply,
+    // stop just before the first one left over, so the next run starts there.
+    const replies: NewReply[] = [];
+    let cursor = start;
+    for (const m of page) {
+      const answer = m.message_reference?.message_id ? byMessage.get(m.message_reference.message_id) : undefined;
+      if (answer && m.type === REPLY_TYPE && !m.author.bot) {
+        if (d.budget.queries < replies.length + 2) break; // +1 for the cursor
+        replies.push({
+          messageId: m.id, answerId: answer.id, channelId, authorId: m.author.id, authorName: m.author.global_name || m.author.username,
+          content: (m.content ?? "").slice(0, MAX_REPLY_CHARS), createdAt: d.now(),
+        });
+      }
+      cursor = m.id;
+    }
+    spend(d, 0, replies.length + 1);
+    await d.feedback.saveReplies(channelId, replies, cursor, d.now());
+    summary.replies += replies.length;
   }
 }
 
@@ -128,39 +149,49 @@ function emojiKey(e: { id: string | null; name: string | null }): string | null 
 }
 
 async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<void> {
+  spend(d, 0, 2);
   const paused = await d.feedback.pausedChannels(d.now());
   for (const a of await d.feedback.answersForReactionCheck(since, d.guildId, REACTION_CHECKS_PER_RUN)) {
     if (paused.has(a.channel_id)) continue;
+    spend(d, 1, 0);
+    if (!has(d, 0, MAX_EMOJI + 2)) throw new OutOfBudget();
     let msg: DiscordMessage | null;
     try {
-      spend(d);
       msg = await d.api.getMessage(a.channel_id, a.message_id); // null: the message was deleted
     } catch (err) {
       if (!(err instanceof DiscordHttpError)) throw err;
       log("feedback_reactions_failed", { answer: a.id, status: err.status });
       // Keep the counts saved before (this may be a passing error), and move it to the back of the queue.
+      spend(d, 0, 1);
       await d.feedback.markReactionsChecked(a.id, d.now());
       continue;
     }
-    const counts = (msg?.reactions ?? []).flatMap((r) => {
-      const emoji = emojiKey(r.emoji);
-      return emoji && r.count > 0 ? [{ emoji, count: r.count }] : [];
-    });
+    const counts = (msg?.reactions ?? [])
+      .flatMap((r) => {
+        const emoji = emojiKey(r.emoji);
+        return emoji && r.count > 0 ? [{ emoji, count: r.count }] : [];
+      })
+      .sort((x, y) => y.count - x.count)
+      .slice(0, MAX_EMOJI);
+    spend(d, 0, counts.length + 2);
     await d.feedback.setReactions(a.id, counts, d.now());
     summary.reactionsChecked++;
   }
 }
 
 async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<void> {
+  spend(d, 0, 1);
   for (const r of await d.feedback.unsortedReplies(REPLIES_SORTED_PER_RUN)) {
     if (!r.content.trim()) {
       // Discord hides other people's text from bots without the Message Content intent.
+      spend(d, 0, 1);
       await d.feedback.markReply(r.message_id, "unreadable", d.now());
       continue;
     }
-    // Room for the Claude call and, if it is a correction, posting it: never save a note we can't show.
-    if (d.budget.left < 2) throw new OutOfBudget();
-    spend(d);
+    // Room for the whole path of a correction (Claude, name lookup, card; three writes),
+    // so a note is never left half made.
+    if (!has(d, 3, 3)) throw new OutOfBudget();
+    spend(d, 1, 1);
     let verdict: ReplyVerdict;
     try {
       verdict = await d.classify(r.question, r.answer, r.content);
@@ -178,30 +209,33 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
     }
     // Marked as sorted before the note is made, so a crash can lose a note but never post one twice.
     await d.feedback.markReply(r.message_id, "correction", d.now());
+    spend(d, 2, 2);
+    // Credit the member by their server nickname, like corrections made with the button.
+    const name = (await d.api.memberName(r.author_id).catch(() => null)) || r.author_name;
     const correction = verdict.correction.slice(0, 1500);
     const reference = verdict.reference ? verdict.reference.slice(0, 200) : null;
     const cited = JSON.parse(r.sources || "[]") as SourceRef[];
     const id = await d.store.addCorrection({
-      answerId: r.answer_id, question: r.question, correction, reference, authorId: r.author_id, authorName: r.author_name,
+      answerId: r.answer_id, question: r.question, correction, reference, authorId: r.author_id, authorName: name,
       docVersions: Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version])), createdAt: d.now(), source: "reply",
     });
     await d.feedback.markReply(r.message_id, "correction", d.now(), id);
     summary.corrections++;
+    // Show it under the member's reply with Verify/Reject, like a correction made with the button.
+    // It is only used in answers once moderators can see it (and reject it).
+    try {
+      await d.api.postMessage(r.channel_id, {
+        ...renderCorrectionPosted(id, name, r.question, correction, reference),
+        message_reference: { message_id: r.message_id, fail_if_not_exists: false },
+      });
+    } catch (err) {
+      log("correction_post_failed", { id, error: String(err) });
+      continue;
+    }
     try {
       await d.search.upsertNote(id, await d.search.embed(noteEmbeddingText(r.question, correction)));
     } catch (err) {
       log("note_index_failed", { id, error: String(err) });
-    }
-    // Show it under the member's reply with Verify/Reject, like a correction made with the button.
-    try {
-      spend(d);
-      await d.api.postMessage(r.channel_id, {
-        ...renderCorrectionPosted(id, r.author_name, r.question, correction, reference),
-        message_reference: { message_id: r.message_id, fail_if_not_exists: false },
-      });
-    } catch (err) {
-      // The note is saved and used either way; only the Verify/Reject card is missing.
-      log("correction_post_failed", { id, error: String(err) });
     }
   }
 }

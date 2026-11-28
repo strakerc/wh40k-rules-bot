@@ -23,6 +23,8 @@ permissions:
   pull-requests: read
 jobs:
   deploy:
+    # Only main is ever deployed, even when the workflow is started by hand on another branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       BOT_URL: https://wh40k-rules-bot.strakercarryer.workers.dev

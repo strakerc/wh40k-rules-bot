@@ -28,7 +28,7 @@ export interface CastMember {
 export interface ReleaseDeps {
   items: ReleaseItem[];
   store: ReleaseStore;
-  /** Generates the post. */
+  /** Generates the post. Throws TransientError when Claude is only busy or slow (not counted as an attempt). */
   write(system: string, user: string): Promise<string>;
   /** Names to call them by (and tidbits) for the Discord user ids the notes mention. Unknown ids are left out. */
   lookupCast(ids: string[]): Promise<CastMember[]>;
@@ -38,10 +38,13 @@ export interface ReleaseDeps {
   now(): string;
 }
 
+/** Claude was overloaded, rate limited or timed out: try again next run without counting an attempt. */
+export class TransientError extends Error {}
+
 export type ReleaseResult =
   | { status: "nothing" }
   | { status: "posted" | "dry_run"; prs: number[]; text: string }
-  | { status: "failed"; prs: number[]; problems: string[] };
+  | { status: "failed" | "deferred"; prs: number[]; problems: string[] };
 
 /**
  * Words a member reading Discord on their phone can't follow, or that name the machinery behind the bot.
@@ -190,6 +193,10 @@ export async function announceReleases(d: ReleaseDeps): Promise<ReleaseResult> {
       problems = checkPost(text, recentTitles);
     }
   } catch (err) {
+    if (err instanceof TransientError) {
+      console.error(JSON.stringify({ event: "release_deferred", prs, error: String(err) }));
+      return { status: "deferred", prs, problems: [String(err)] };
+    }
     problems = [`generation failed: ${String(err)}`];
   }
   if (problems.length) {
@@ -200,6 +207,7 @@ export async function announceReleases(d: ReleaseDeps): Promise<ReleaseResult> {
 
   let posted: { id: string } | null;
   try {
+    await d.store.markPosting(prs, d.now());
     posted = await d.post(text);
   } catch (err) {
     await d.store.recordReleaseFailure(prs, d.now(), MAX_ATTEMPTS);
@@ -215,15 +223,24 @@ export async function announceReleases(d: ReleaseDeps): Promise<ReleaseResult> {
 
 /** Claude writes the post. Higher effort than answers: this is creative work and runs rarely. */
 export async function writeWithClaude(client: Anthropic, model: string, system: string, user: string): Promise<string> {
-  const response = await client.beta.messages.create({
-    model,
-    max_tokens: 16000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    output_config: { effort: "high" },
-    system,
-    messages: [{ role: "user", content: user }],
-  });
+  let response;
+  try {
+    response = await client.beta.messages.create({
+      model,
+      max_tokens: 16000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: "high" },
+      system,
+      messages: [{ role: "user", content: user }],
+    });
+  } catch (err) {
+    // Timeouts, connection errors, rate limits and 5xx/overloaded pass; anything else (e.g. a bad request) counts.
+    if (err instanceof Anthropic.APIConnectionError || err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError) {
+      throw new TransientError(String(err));
+    }
+    throw err;
+  }
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to write the announcement");
   if (response.stop_reason === "max_tokens") throw new Error("announcement was cut off (max_tokens)");
   return response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");

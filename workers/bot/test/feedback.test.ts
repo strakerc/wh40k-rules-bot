@@ -19,9 +19,15 @@ class MemoryFeedbackStore implements FeedbackStore {
   paused = new Map<string, string>();
   async trackedAnswers() { return this.answers; }
   async answersForReactionCheck(_s: string, _g: string | undefined, limit: number) { return this.answers.slice(0, limit); }
-  async getCursor(c: string) { return this.cursors.get(c) ?? null; }
-  async setCursor(c: string, id: string) { this.cursors.set(c, id); }
-  async addReply(r: NewReply) { if (!this.replies.has(r.messageId)) this.replies.set(r.messageId, { ...r }); }
+  async channelStates() {
+    const ids = new Set([...this.cursors.keys(), ...this.paused.keys()]);
+    return new Map([...ids].map((c) => [c, { cursor: this.cursors.get(c) ?? "0", pausedUntil: this.paused.get(c) ?? null }]));
+  }
+  async saveReplies(c: string, replies: NewReply[], cursor: string) {
+    for (const r of replies) if (!this.replies.has(r.messageId)) this.replies.set(r.messageId, { ...r });
+    this.cursors.set(c, cursor);
+    this.paused.delete(c);
+  }
   async setReactions(id: string, counts: { emoji: string; count: number }[]) { this.reactions.set(id, counts); this.checked.add(id); }
   async markReactionsChecked(id: string) { this.checked.add(id); }
   async pausedChannels(now: string) { return new Set([...this.paused].filter(([, until]) => until > now).map(([c]) => c)); }
@@ -57,7 +63,7 @@ class FakeApi implements BotApi {
   }
   async postMessage(channelId: string, body: unknown) { this.posted.push({ channelId, body }); return { id: `p${this.posted.length}` }; }
   async listChannels() { return []; }
-  async memberName() { return null; }
+  async memberName(_id: string): Promise<string | null> { return null; }
 }
 
 function feedbackDeps(verdict: ReplyVerdict = { kind: "other", correction: "", reference: "" }, over: Partial<FeedbackDeps> = {}) {
@@ -72,7 +78,7 @@ function feedbackDeps(verdict: ReplyVerdict = { kind: "other", correction: "", r
     now: () => "2026-11-28T01:00:00.000Z",
     nowMs: () => Date.parse("2026-11-28T01:00:00.000Z"),
     guildId: "g1",
-    budget: { left: 40 },
+    budget: { requests: 40, queries: 40 },
     ...over,
   };
   return { d, store, feedback, api, search, sorted };
@@ -153,7 +159,7 @@ describe("collectFeedback", () => {
   });
 
   it("stops early when the request budget runs out, and carries on next run", async () => {
-    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" }, { budget: { left: 1 } });
+    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" }, { budget: { requests: 2, queries: 40 } });
     f.api.channel = [msg("101", { content: "thanks", message_reference: { message_id: "100" } })];
     const s = await collectFeedback(f.d);
     expect(s.stoppedEarly).toBe("budget");
@@ -175,9 +181,9 @@ describe("collectFeedback", () => {
     f.api.messagesAfter = async () => { throw new DiscordHttpError(403, "Missing Access"); };
     await collectFeedback(f.d);
     expect(f.feedback.paused.get("c1")).toBe("2026-11-28T07:00:00.000Z");
-    const left = f.d.budget.left;
+    const left = f.d.budget.requests;
     await collectFeedback(f.d);
-    expect(f.d.budget.left).toBe(left); // no reply page, no reaction check for that channel
+    expect(f.d.budget.requests).toBe(left); // no reply page, no reaction check for that channel
   });
 
   it("tries a reply again on later runs when Claude fails, and gives up after three tries", async () => {
@@ -189,6 +195,32 @@ describe("collectFeedback", () => {
     await collectFeedback(f.d);
     await collectFeedback(f.d);
     expect(f.feedback.replies.get("101")).toMatchObject({ kind: "other", attempts: 3 });
+  });
+
+  it("saves only the replies its database budget allows and starts the next run at the first one left", async () => {
+    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 } });
+    f.api.channel = ["101", "102", "103", "104", "105"].map((id) => msg(id, { content: "x", message_reference: { message_id: "100" } }));
+    await collectFeedback(f.d);
+    expect([...f.feedback.replies.keys()]).toEqual(["101", "102"]); // 2 reads + 2 replies + the cursor
+    expect(f.feedback.cursors.get("c1")).toBe("102");
+  });
+
+  it("doesn't use a reply correction in answers when its review card can't be shown", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
+    f.api.postMessage = async () => { throw new DiscordHttpError(403, "Missing Permissions"); };
+    f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    expect(f.store.corrections.size).toBe(1);
+    expect(f.search.upserted).toEqual([]);
+  });
+
+  it("credits a reply correction by the member's server nickname", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
+    f.api.memberName = async () => "Grimdark Dave";
+    f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    expect(f.store.corrections.get(1)!.author_name).toBe("Grimdark Dave");
+    expect(f.api.posted[0]!.body.embeds[0].footer.text).toContain("Grimdark Dave");
   });
 
   it("stops early on a Discord rate limit", async () => {

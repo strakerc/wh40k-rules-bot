@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ReleaseStatus, ReleaseStore } from "../src/feedbackStore";
 import {
-  announceReleases, bannedWordsIn, buildReleasePrompt, checkPost, MAX_ATTEMPTS, mentionedIds, noteForPrompt, parsePost,
+  announceReleases, bannedWordsIn, buildReleasePrompt, checkPost, MAX_ATTEMPTS, mentionedIds, noteForPrompt, parsePost, TransientError,
   type CastMember, type ReleaseDeps,
 } from "../src/release";
 import { extractNote, isSilent, type ReleaseItem } from "../src/releaseNotes";
@@ -97,8 +97,11 @@ class MemoryReleaseStore implements ReleaseStore {
   async recentReleasePosts() {
     return [...this.rows.values()].filter((r) => r.title).map((r) => ({ title: r.title!, opening: r.opening ?? "" }));
   }
+  async markPosting(prs: number[]) {
+    for (const n of prs) this.rows.set(n, { ...this.rows.get(n), status: "posting", attempts: this.rows.get(n)?.attempts ?? 0 });
+  }
   async recordReleases(prs: number[], r: { status: "announced" | "dry_run"; title: string; opening: string; messageId: string | null }) {
-    for (const n of prs) this.rows.set(n, { status: r.status, attempts: (this.rows.get(n)?.attempts ?? 0) + 1, title: r.title, opening: r.opening, messageId: r.messageId });
+    for (const n of prs) this.rows.set(n, { status: r.status, attempts: this.rows.get(n)?.attempts ?? 0, title: r.title, opening: r.opening, messageId: r.messageId });
   }
   async recordReleaseFailure(prs: number[], _at: string, max: number) {
     for (const n of prs) {
@@ -164,6 +167,21 @@ describe("announceReleases", () => {
     expect(f.store.rows.get(8)?.status).toBe("failed");
     fail = false;
     expect((await announceReleases(f.d)).status).toBe("posted");
+  });
+
+  it("doesn't count a busy or slow Claude as a failed attempt", async () => {
+    const f = releaseDeps({ write: async () => { throw new TransientError("overloaded"); } });
+    for (let i = 0; i < MAX_ATTEMPTS + 1; i++) expect((await announceReleases(f.d)).status).toBe("deferred");
+    expect(f.store.rows.size).toBe(0);
+  });
+
+  it("never posts twice, even if recording the post fails", async () => {
+    const f = releaseDeps();
+    f.store.recordReleases = async () => { throw new Error("D1 down"); };
+    await expect(announceReleases(f.d)).rejects.toThrow("D1 down");
+    expect(f.store.rows.get(8)?.status).toBe("posting");
+    expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
+    expect(f.posts).toHaveLength(1);
   });
 
   it("records a dry run so turning posting on later doesn't replay old changes", async () => {

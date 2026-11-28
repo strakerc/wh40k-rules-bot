@@ -43,8 +43,8 @@ ALTER TABLE bot_corrections ADD COLUMN source TEXT NOT NULL DEFAULT 'button';
 -- Every merged change the bot has announced (or decided not to), by pull request number.
 CREATE TABLE bot_releases (
   pr_number     INTEGER PRIMARY KEY,
-  status        TEXT NOT NULL,            -- announced | dry_run | failed | given_up
-  attempts      INTEGER NOT NULL DEFAULT 0,
+  status        TEXT NOT NULL,            -- posting | announced | dry_run | failed | given_up
+  attempts      INTEGER NOT NULL DEFAULT 0, -- failed attempts
   title         TEXT,                     -- achievement title of the post, so later posts don't reuse it
   opening       TEXT,                     -- first sentence of the post, same reason
   message_id    TEXT,

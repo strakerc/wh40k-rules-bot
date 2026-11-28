@@ -39,13 +39,13 @@ export interface FeedbackStore {
   trackedAnswers(sinceIso: string, guildId: string | undefined, limit: number): Promise<TrackedAnswer[]>;
   /** Of those, the ones whose reactions were read longest ago (never read first). */
   answersForReactionCheck(sinceIso: string, guildId: string | undefined, limit: number): Promise<TrackedAnswer[]>;
-  getCursor(channelId: string): Promise<string | null>;
-  setCursor(channelId: string, messageId: string, at: string): Promise<void>;
+  /** How far each channel has been read, and until when it is skipped (the bot couldn't read it). */
+  channelStates(): Promise<Map<string, { cursor: string; pausedUntil: string | null }>>;
   /** Channels the bot couldn't read recently; they are skipped until the pause ends. */
   pausedChannels(nowIso: string): Promise<Set<string>>;
   pauseChannel(channelId: string, fromMessageId: string, untilIso: string, at: string): Promise<void>;
-  /** Ignores a reply already saved. */
-  addReply(r: NewReply): Promise<void>;
+  /** Saves replies (ignoring ones already saved) and the channel's new read position, in one batch. */
+  saveReplies(channelId: string, replies: NewReply[], cursor: string, at: string): Promise<void>;
   setReactions(answerId: string, counts: { emoji: string; count: number }[], at: string): Promise<void>;
   /** Records a check that couldn't read the message, keeping the counts saved before. */
   markReactionsChecked(answerId: string, at: string): Promise<void>;
@@ -59,12 +59,15 @@ export interface FeedbackStore {
   releaseLock(name: string, token: number): Promise<void>;
 }
 
-export type ReleaseStatus = "announced" | "dry_run" | "failed" | "given_up";
+/** posting: the post is being sent. Treated as done, so a run that dies mid-post can lose a post but never repeat one. */
+export type ReleaseStatus = "posting" | "announced" | "dry_run" | "failed" | "given_up";
 
 export interface ReleaseStore {
   releaseStatus(prNumbers: number[]): Promise<Map<number, { status: ReleaseStatus; attempts: number }>>;
   /** Titles and opening lines of recent posts, newest first, so new posts don't repeat them. */
   recentReleasePosts(limit: number): Promise<{ title: string; opening: string }[]>;
+  /** Marks the changes as being posted, before the post is sent. */
+  markPosting(prNumbers: number[], at: string): Promise<void>;
   recordReleases(prNumbers: number[], r: { status: "announced" | "dry_run"; title: string; opening: string; messageId: string | null; at: string }): Promise<void>;
   /** Counts a failed attempt; after maxAttempts the change is given up on so it can't block later ones. */
   recordReleaseFailure(prNumbers: number[], at: string, maxAttempts: number): Promise<void>;
@@ -94,19 +97,11 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       return results;
     },
 
-    async getCursor(channelId) {
-      const row = await db.prepare("SELECT last_message_id FROM bot_channel_cursors WHERE channel_id = ?1").bind(channelId).first<{ last_message_id: string }>();
-      return row?.last_message_id ?? null;
-    },
-
-    async setCursor(channelId, messageId, at) {
-      await db
-        .prepare(
-          `INSERT INTO bot_channel_cursors (channel_id, last_message_id, updated_at) VALUES (?1, ?2, ?3)
-           ON CONFLICT (channel_id) DO UPDATE SET last_message_id = excluded.last_message_id, paused_until = NULL, updated_at = excluded.updated_at`,
-        )
-        .bind(channelId, messageId, at)
-        .run();
+    async channelStates() {
+      const { results } = await db
+        .prepare("SELECT channel_id, last_message_id, paused_until FROM bot_channel_cursors")
+        .all<{ channel_id: string; last_message_id: string; paused_until: string | null }>();
+      return new Map(results.map((r) => [r.channel_id, { cursor: r.last_message_id, pausedUntil: r.paused_until }]));
     },
 
     async pausedChannels(nowIso) {
@@ -127,14 +122,23 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
         .run();
     },
 
-    async addReply(r) {
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO bot_replies (message_id, answer_id, channel_id, author_id, author_name, content, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
-        )
-        .bind(r.messageId, r.answerId, r.channelId, r.authorId, r.authorName, r.content, r.createdAt)
-        .run();
+    async saveReplies(channelId, replies, cursor, at) {
+      await db.batch([
+        ...replies.map((r) =>
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO bot_replies (message_id, answer_id, channel_id, author_id, author_name, content, created_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+            )
+            .bind(r.messageId, r.answerId, r.channelId, r.authorId, r.authorName, r.content, r.createdAt),
+        ),
+        db
+          .prepare(
+            `INSERT INTO bot_channel_cursors (channel_id, last_message_id, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (channel_id) DO UPDATE SET last_message_id = excluded.last_message_id, paused_until = NULL, updated_at = excluded.updated_at`,
+          )
+          .bind(channelId, cursor, at),
+      ]);
     },
 
     async setReactions(answerId, counts, at) {
@@ -214,13 +218,26 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       return results.map((r) => ({ title: r.title, opening: r.opening ?? "" }));
     },
 
+    async markPosting(prNumbers, at) {
+      await db.batch(
+        prNumbers.map((n) =>
+          db
+            .prepare(
+              `INSERT INTO bot_releases (pr_number, status, attempts, updated_at) VALUES (?1, 'posting', 0, ?2)
+               ON CONFLICT (pr_number) DO UPDATE SET status = 'posting', updated_at = excluded.updated_at`,
+            )
+            .bind(n, at),
+        ),
+      );
+    },
+
     async recordReleases(prNumbers, r) {
       await db.batch(
         prNumbers.map((n) =>
           db
             .prepare(
-              `INSERT INTO bot_releases (pr_number, status, attempts, title, opening, message_id, updated_at) VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)
-               ON CONFLICT (pr_number) DO UPDATE SET status = excluded.status, attempts = bot_releases.attempts + 1,
+              `INSERT INTO bot_releases (pr_number, status, attempts, title, opening, message_id, updated_at) VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6)
+               ON CONFLICT (pr_number) DO UPDATE SET status = excluded.status,
                  title = excluded.title, opening = excluded.opening, message_id = excluded.message_id, updated_at = excluded.updated_at`,
             )
             .bind(n, r.status, r.title, r.opening, r.messageId, r.at),

@@ -4,7 +4,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { DEFAULT_MODEL } from "./answer";
 import { botApi, matchChannel, type BotApi } from "./botApi";
 import { classifyReply } from "./classify";
-import { collectFeedback } from "./feedback";
+import { collectFeedback, type Budget } from "./feedback";
 import { d1FeedbackStore } from "./feedbackStore";
 import type { Env } from "./index";
 import { announceReleases, MAX_ITEMS_PER_POST, writeWithClaude, type CastMember } from "./release";
@@ -15,21 +15,25 @@ import { d1Store } from "./store";
 
 const LOCK = "scheduled";
 /**
- * Longer than a run can take: at most 2 announcement calls and 3 reply sorts, each cut off at
- * CLAUDE_TIMEOUT_MS (1 minute, no retries), plus Discord and D1. A crashed run's lock frees itself after this.
+ * Longer than a run can take: at most 2 announcement calls (RELEASE_TIMEOUT_MS each) and 3 reply sorts
+ * (CLAUDE_TIMEOUT_MS each), no retries, plus Discord and D1. A crashed run's lock frees itself after this.
  */
 const LOCK_TTL_MS = 14 * 60 * 1000;
-/** The Workers Free plan allows 50 outbound requests per invocation; keep a margin for D1/AI bindings and retries. */
+/** The Workers Free plan allows 50 outbound requests and 50 D1 queries per invocation; keep a margin. */
 const REQUEST_BUDGET = 40;
+const QUERY_BUDGET = 40;
+/** Sorting a reply is a short call. */
 const CLAUDE_TIMEOUT_MS = 60 * 1000;
+/** Writing an announcement runs at high effort, so it gets longer. */
+const RELEASE_TIMEOUT_MS = 3 * 60 * 1000;
 
 /** Names for the members a release note mentions, from the server. Tidbits come from the member roster once it exists. */
-export function discordCast(api: BotApi, budget: { left: number }): (ids: string[]) => Promise<CastMember[]> {
+export function discordCast(api: BotApi, budget: Budget): (ids: string[]) => Promise<CastMember[]> {
   return async (ids) => {
     const out: CastMember[] = [];
     for (const id of ids.slice(0, MAX_ITEMS_PER_POST * 2)) {
-      if (budget.left <= 0) break;
-      budget.left--;
+      if (budget.requests <= 0) break;
+      budget.requests--;
       const name = await api.memberName(id).catch(() => null);
       if (name) out.push({ id, name, tidbits: [] });
     }
@@ -53,8 +57,10 @@ export async function runScheduled(env: Env): Promise<void> {
   try {
     const api = botApi(botToken, guildId);
     const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: 0 });
+    const releaseClient = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: RELEASE_TIMEOUT_MS, maxRetries: 0 });
     const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
-    const budget = { left: REQUEST_BUDGET };
+    // The lock took 1 query; the announcement job takes up to about 6 more.
+    const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 8 };
     const now = () => new Date().toISOString();
 
     const channelName = env.RELEASE_CHANNEL?.trim();
@@ -63,13 +69,13 @@ export async function runScheduled(env: Env): Promise<void> {
         items: (notes as ReleaseNotesFile).items,
         store: feedback,
         write: (system, user) => {
-          budget.left--;
-          return writeWithClaude(client, model, system, user);
+          budget.requests--;
+          return writeWithClaude(releaseClient, model, system, user);
         },
         lookupCast: discordCast(api, budget),
         post: async (content) => {
           if (!channelName) return null; // posting is off: the post is only logged
-          budget.left -= 2;
+          budget.requests -= 2;
           const found = matchChannel(await api.listChannels(), channelName);
           if ("error" in found) throw new Error(found.error);
           return api.postMessage(found.channel.id, { content });
