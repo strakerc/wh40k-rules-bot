@@ -3,6 +3,7 @@
 import { appendFileSync } from "node:fs";
 import { Cloudflare } from "./cloudflare";
 import { pdfLoader, r2Archive, restCardStore, restDeps, restJobStore } from "./deps";
+import { CATEGORY as FP_CATEGORY, faqPages, keptWhole } from "./factionPacks";
 import { CATEGORY as RI_CATEGORY, cardLoader, checkRapidIngress, type Card } from "./rapidIngress";
 import { runIndexing, summary } from "./run";
 
@@ -15,7 +16,7 @@ function required(name: string): string {
 const budget = Number(process.env.CHUNK_BUDGET || "850");
 if (!Number.isSafeInteger(budget) || budget <= 0) throw new Error("CHUNK_BUDGET must be a positive whole number");
 const force = process.env.FORCE?.trim() || undefined;
-if (force && force !== "all" && !/^(entry::[0-9a-f-]+::[a-z]+|ri::[a-z0-9-]+)$/i.test(force)) throw new Error("FORCE must be \"all\" or a document id");
+if (force && force !== "all" && force !== "faction-packs" && !/^(entry::[0-9a-f-]+::[a-z]+|ri::[a-z0-9-]+)$/i.test(force)) throw new Error("FORCE must be \"all\", \"faction-packs\" or a document id");
 
 const cf = new Cloudflare({
   apiToken: required("CLOUDFLARE_API_TOKEN"),
@@ -49,7 +50,11 @@ else try {
 }
 const openPdf = pdfLoader({ archive: r2Archive(cf, warn), warn });
 const openCard = cardLoader(cards);
-const open: Parameters<typeof restDeps>[1] = (doc) => (doc.category === RI_CATEGORY ? openCard(doc) : openPdf(doc));
+// Faction packs are out of date apart from their FAQs (see factionPacks.ts).
+const open: Parameters<typeof restDeps>[1] = async (doc) =>
+  doc.category === RI_CATEGORY ? openCard(doc)
+  : doc.category === FP_CATEGORY && !keptWhole(doc.title) ? faqPages(await openPdf(doc))
+  : openPdf(doc);
 
 const report = await runIndexing(restDeps(cf, open), restJobStore(cf), {
   chunkBudget: budget,
