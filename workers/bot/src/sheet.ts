@@ -72,6 +72,7 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
     if (name.length > LIMITS.realName) errors.push(`Row ${line}: real name cut to ${LIMITS.realName} characters.`);
     const tidbits = tidbitCols.map((i) => (cells[i] ?? "").trim()).filter(Boolean);
     if (tidbits.some((t) => t.length > LIMITS.tidbit)) errors.push(`Row ${line}: a tidbit was cut to ${LIMITS.tidbit} characters.`);
+    if (tidbits.length > LIMITS.tidbitsPerMember) errors.push(`Row ${line}: only the first ${LIMITS.tidbitsPerMember} tidbits are kept.`);
     rows.push({
       id,
       name: name ? name.slice(0, LIMITS.realName) : null,
@@ -89,7 +90,7 @@ export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id F
  * Run in order, each with ?1 = JSON.stringify(rows) and ?2 = an ISO timestamp. Safe to re-run.
  * Sheet tidbits keep their # across syncs: only ones that left the sheet are deleted and only new ones are added.
  * Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone,
- * and so does a name the member set themselves with /me. A sheet tidbit someone removed in Discord stays removed.
+ * and so does a name set with /me or /roster name (only names from the sheet or from Discord brackets are replaced). A sheet tidbit someone removed in Discord stays removed.
  * Sheet tidbits are capped at 30 per member by sheetRows and don't count toward the /roster add limit.
  */
 export const SHEET_SYNC_SQL = [
@@ -98,7 +99,7 @@ export const SHEET_SYNC_SQL = [
    SET real_name_source = 'sheet',
        real_name = (SELECT json_extract(j.value, '$.name') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id),
        updated_at = ?2
-   WHERE forgotten = 0 AND real_name_source IS NOT 'self'
+   WHERE forgotten = 0 AND (real_name_source IS NULL OR real_name_source IN ('sheet', 'discord'))
      AND user_id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_extract(value, '$.name') IS NOT NULL)
      AND real_name IS NOT (SELECT json_extract(j.value, '$.name') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id)`,
   // Drop sheet tidbits that are no longer in the sheet (a cell or a whole row deleted).

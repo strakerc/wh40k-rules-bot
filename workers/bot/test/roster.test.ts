@@ -382,6 +382,30 @@ describe("the admin's Google Sheet", () => {
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["paints Ultramarines"]);
   });
 
+  it("after forget-me and coming back, server syncs don't refill the name either", async () => {
+    const f = fakeDeps();
+    await f.members.syncServer([ALEX], NOW);
+    await f.members.forget(ALEX.id, NOW);
+    await f.members.addTidbit(ALEX, "back again", "self", ALEX.id, NOW);
+    await f.members.syncServer([ALEX], NOW);
+    applySheet(f, `Discord ID,Real name\r\n${ALEX.id},Alexander`, NOW);
+    expect((await f.members.get(ALEX.id))?.realName).toBeNull();
+  });
+
+  it("a removed tidbit of any source stays removed, and /roster name beats the sheet", async () => {
+    const f = fakeDeps();
+    await f.members.syncServer([ALEX], NOW);
+    const own = await f.members.addTidbit(ALEX, "paints badly", "self", ALEX.id, NOW);
+    await f.members.setRealName(ALEX, "Alexandra", "admin", NOW);
+    const csv = `Discord ID,Real name,Tidbit 1\r\n${ALEX.id},Alex,Paints Badly`;
+    applySheet(f, csv, NOW);
+    await f.members.removeTidbit(ALEX.id, own.ok ? own.id : 0, NOW);
+    applySheet(f, csv, NOW);
+    const alex = await f.members.get(ALEX.id);
+    expect(alex?.tidbits).toEqual([]);
+    expect(alex?.realName).toBe("Alexandra");
+  });
+
   it("keeps a name the member set themselves, and a sheet tidbit removed in Discord stays removed", async () => {
     const f = fakeDeps();
     await f.members.syncServer([ALEX], NOW);

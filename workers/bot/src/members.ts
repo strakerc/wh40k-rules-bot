@@ -208,12 +208,15 @@ export function d1MemberStore(db: D1Database): MemberStore {
            ON CONFLICT (user_id) DO UPDATE SET
              username = excluded.username,
              display_name = excluded.display_name,
-             real_name_source = CASE WHEN bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL THEN 'discord' ELSE bot_members.real_name_source END,
-             real_name = COALESCE(bot_members.real_name, excluded.real_name),
+             -- A name is filled from brackets only when none is set, and never for a member who controls their own.
+             real_name_source = CASE WHEN bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL
+                                      AND bot_members.real_name_source IS NOT 'self' THEN 'discord' ELSE bot_members.real_name_source END,
+             real_name = CASE WHEN bot_members.real_name_source IS 'self' THEN bot_members.real_name
+                              ELSE COALESCE(bot_members.real_name, excluded.real_name) END,
              updated_at = excluded.updated_at
            WHERE bot_members.forgotten = 0
              AND (bot_members.username IS NOT excluded.username OR bot_members.display_name IS NOT excluded.display_name
-                  OR (bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL))`,
+                  OR (bot_members.real_name IS NULL AND excluded.real_name IS NOT NULL AND bot_members.real_name_source IS NOT 'self'))`,
         )
         .bind(JSON.stringify(rows), now)
         .run();
@@ -224,7 +227,12 @@ export function d1MemberStore(db: D1Database): MemberStore {
       const m = await ensure(who, now);
       if (m.forgotten && by !== "self") return { ok: false, reason: "forgotten" };
       await unforget(m, who, now);
-      await db.prepare("UPDATE bot_members SET real_name = ?2, real_name_source = ?3, updated_at = ?4 WHERE id = ?1").bind(m.id, name, by, now).run();
+      // The forgotten check is repeated in the write, in case /forget-me lands in between.
+      const res = await db
+        .prepare("UPDATE bot_members SET real_name = ?2, real_name_source = ?3, updated_at = ?4 WHERE id = ?1 AND (forgotten = 0 OR ?3 = 'self')")
+        .bind(m.id, name, by, now)
+        .run();
+      if (!res.meta.changes) return { ok: false, reason: "forgotten" };
       return { ok: true, id: m.id };
     },
 
@@ -236,13 +244,17 @@ export function d1MemberStore(db: D1Database): MemberStore {
         .prepare(
           `INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6
-           WHERE NOT EXISTS (SELECT 1 FROM bot_member_tidbits WHERE member_id = ?1 AND lower(text) = lower(?2))
+           WHERE (?3 = 'self' OR (SELECT forgotten FROM bot_members WHERE id = ?1) = 0)
+             AND NOT EXISTS (SELECT 1 FROM bot_member_tidbits WHERE member_id = ?1 AND lower(text) = lower(?2))
              AND (SELECT COUNT(*) FROM bot_member_tidbits WHERE member_id = ?1 AND source = ?3 AND source_ref IS NOT 'sheet') < ?7
            RETURNING id`,
         )
         .bind(m.id, text, source, addedBy, sourceRef, now, LIMITS.tidbitsPerMember)
         .first<{ id: number }>();
       if (!row) {
+        if (source !== "self" && (await db.prepare("SELECT forgotten FROM bot_members WHERE id = ?1").bind(m.id).first<{ forgotten: number }>())?.forgotten) {
+          return { ok: false, reason: "forgotten" };
+        }
         const dup = await db
           .prepare("SELECT 1 AS dup FROM bot_member_tidbits WHERE member_id = ?1 AND lower(text) = lower(?2)")
           .bind(m.id, text)
@@ -264,16 +276,12 @@ export function d1MemberStore(db: D1Database): MemberStore {
         .first<{ id: number; member_id: number; text: string; source_ref: string | null }>();
       if (!t) return false;
       const del = db.prepare("DELETE FROM bot_member_tidbits WHERE id = ?1").bind(t.id);
-      // A sheet tidbit would come back on the next sheet sync, so remember that it was removed.
-      if (t.source_ref === "sheet") {
-        await db.batch([
-          db.prepare("INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_lower, removed_at) VALUES (?1, lower(?2), ?3)")
-            .bind(t.member_id, t.text, now),
-          del,
-        ]);
-      } else {
-        await del.run();
-      }
+      // Remember the removal, whatever the source, so the admin's sheet can't bring the same text back.
+      await db.batch([
+        db.prepare("INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_lower, removed_at) VALUES (?1, lower(?2), ?3)")
+          .bind(t.member_id, t.text, now),
+        del,
+      ]);
       return true;
     },
 
@@ -284,7 +292,7 @@ export function d1MemberStore(db: D1Database): MemberStore {
         db.prepare(
           `INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_lower, removed_at)
            SELECT t.member_id, lower(t.text), ?2 FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id
-           WHERE m.user_id = ?1 AND t.source_ref = 'sheet'`,
+           WHERE m.user_id = ?1`,
         ).bind(userId, now),
         db.prepare("DELETE FROM bot_member_tidbits WHERE member_id IN (SELECT id FROM bot_members WHERE user_id = ?1)").bind(userId),
         db.prepare(

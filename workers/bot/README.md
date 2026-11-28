@@ -56,7 +56,7 @@ You need the ingest Worker set up first (it creates the D1 database and fills th
 
 1. Go to <https://discord.com/developers/applications> and click **New Application**. Name it (e.g. *40k Rules*).
 2. On **General Information**, copy the **Application ID** and the **Public Key**.
-3. On **Bot**, click **Reset Token** and copy the token. Keep it secret; it is only used once, to register commands. Leave *Message Content Intent* off: the bot doesn't need it.
+3. On **Bot**, click **Reset Token** and copy the token. Keep it secret. Store it as the `DISCORD_BOT_TOKEN` Worker secret: the cron uses it to register commands and sync the member roster, and `/roster sync` needs it too. Leave *Message Content Intent* off: the bot doesn't need it.
 4. On **Installation**, under *Guild Install*, set scopes to `applications.commands` and `bot`, and permissions to *Send Messages*, *Embed Links* and *Read Message History*. Copy the install link, open it, and add the bot to your server.
 
 ### 2. Create the Cloudflare resources
