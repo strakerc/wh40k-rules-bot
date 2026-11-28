@@ -31,6 +31,11 @@ export const MAX_CALLBACKS_PER_RUN = 3;
 const LEARNED_PER_DAY_MS = 24 * 60 * 60 * 1000;
 /** After this many failed attempts to sort a stretch of chat, it is skipped so it can't block the channel. */
 export const MAX_FAILURES = 3;
+/**
+ * A channel that failed this often is read alone next time, so a stretch Claude can't sort only uses up its own
+ * channel's attempts: a failure in a run with other channels never gives up on anything.
+ */
+const SOLO_AFTER = 2;
 /** How long a channel the bot can't read is skipped. */
 const CHANNEL_PAUSE_MS = 6 * 60 * 60 * 1000;
 const MIN_TIDBIT_CHARS = 10;
@@ -191,11 +196,22 @@ interface Line {
 }
 
 function speaker(m: DiscordMessage): string {
-  return flat(m.author.global_name || m.author.username).slice(0, 60) || "someone";
+  return safe(m.author.global_name || m.author.username).slice(0, 60) || "someone";
 }
 
 function flat(s: string): string {
   return s.replace(/\s+/g, " ").trim();
+}
+
+/** Typed by members (messages, names, channel and thread names): flattened, and can't close the <chat> wrapper. */
+function safe(s: string): string {
+  // Repeated, so pieces left around a removed tag ("<cha<chat>t>") can't join into a new one.
+  let out = s;
+  for (let prev = ""; prev !== out; ) {
+    prev = out;
+    out = out.replace(/<\s*\/?\s*chat\s*>/gi, "");
+  }
+  return flat(out);
 }
 
 /** The chat as Claude reads it: grouped by channel, each message labelled m1, m2... so picks can't name a wrong id. */
@@ -204,16 +220,17 @@ export function buildTranscript(groups: { label: string; lines: Line[] }[], name
   const out: string[] = [];
   for (const g of groups) {
     if (!g.lines.length) continue;
-    out.push(`## ${flat(g.label).slice(0, 100)}`);
+    out.push(`## ${safe(g.label).slice(0, 100)}`);
     for (const l of g.lines) {
       const m = l.message;
       const replyTo = m.message_reference?.message_id ? labelOf.get(m.message_reference.message_id) : undefined;
-      const text = flat(m.content)
-        .slice(0, MAX_MESSAGE_CHARS)
-        // Mentions read as names, so a tidbit never carries a raw id (and can never ping anyone).
-        .replace(/<@!?(\d{15,22})>/g, (_, id: string) => `@${names.get(id) ?? "someone"}`)
-        .replace(/<@&\d+>|@everyone|@here/g, "@group")
-        .replace(/<\/?chat>/gi, "");
+      const text = safe(
+        flat(m.content)
+          .slice(0, MAX_MESSAGE_CHARS)
+          // Mentions read as names, so a tidbit never carries a raw id (and can never ping anyone).
+          .replace(/<@!?(\d{15,22})>/g, (_, id: string) => `@${names.get(id) ?? "someone"}`)
+          .replace(/<@&\d+>|@everyone|@here/g, "@group"),
+      );
       out.push(`[${l.label}] ${speaker(m)}${replyTo ? ` (replying to ${replyTo})` : ""}: ${text}`);
     }
     out.push("");
@@ -223,7 +240,11 @@ export function buildTranscript(groups: { label: string; lines: Line[] }[], name
 
 /** A tidbit fit to keep, or null: one line, a sensible length, no links or mentions. */
 export function cleanTidbit(raw: string): string | null {
-  const t = flat(raw).replace(/^["'“”]+|["'“”]+$/g, "").trim();
+  let t = flat(raw);
+  // Quotes around the whole tidbit go; quotes inside it (the member's own words) stay balanced.
+  const pairs: Record<string, string> = { '"': '"', "“": "”", "'": "'" };
+  const close = pairs[t[0] ?? ""];
+  if (close && t.length > 1 && t.endsWith(close) && !t.slice(1, -1).includes(t[0]!) && !t.slice(1, -1).includes(close)) t = t.slice(1, -1).trim();
   if (t.length < MIN_TIDBIT_CHARS || t.length > MAX_TIDBIT_CHARS) return null;
   if (/https?:|www\.|<[@#][!&]?\d|@everyone|@here|discord\.gg/i.test(t)) return null;
   return t;
@@ -265,26 +286,33 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
   const cursors = await d.store.cursors();
 
   const now = d.now();
-  const firstRead = snowflakeAt(d.nowMs() - LOOKBACK_MS);
-  // Channels with something new since they were last read, the one read longest ago (or never) first.
+  // Never further back than LOOKBACK_MS: on a first read, and after a long pause.
+  const oldest = snowflakeAt(d.nowMs() - LOOKBACK_MS);
+  const startOf = (state: ChatCursor | undefined) =>
+    state && compareSnowflakes(state.cursor, oldest) > 0 ? state.cursor : oldest;
+  // Channels with something new since they were last read. A channel that keeps failing goes first, alone;
+  // otherwise the one read longest ago (or never) goes first.
   const due = readable
     .map((c) => ({ c, state: cursors.get(c.id) }))
     .filter(({ c, state }) => {
       if (state?.pausedUntil && state.pausedUntil > now) return false;
-      return !!c.lastMessageId && compareSnowflakes(c.lastMessageId, state?.cursor ?? firstRead) > 0;
+      return !!c.lastMessageId && compareSnowflakes(c.lastMessageId, startOf(state)) > 0;
     })
-    .sort((a, b) => (a.state?.updatedAt ?? "").localeCompare(b.state?.updatedAt ?? ""));
+    .sort((a, b) =>
+      Number((b.state?.failures ?? 0) >= SOLO_AFTER) - Number((a.state?.failures ?? 0) >= SOLO_AFTER)
+      || (a.state?.updatedAt ?? "").localeCompare(b.state?.updatedAt ?? ""));
+  const solo = (due[0]?.state?.failures ?? 0) >= SOLO_AFTER;
 
   const updates: (CursorUpdate & { from: string; read: number })[] = [];
   const groups: { label: string; lines: Line[] }[] = [];
   const names = new Map<string, string>();
   let count = 0;
   let chars = 0;
-  for (const { c, state } of due.slice(0, CHANNELS_PER_RUN)) {
+  for (const { c, state } of due.slice(0, solo ? 1 : CHANNELS_PER_RUN)) {
     if (count >= MAX_MESSAGES || chars >= MAX_TRANSCRIPT_CHARS) break;
     if (!has(d, 1 + 1, 2)) break; // this page, then Claude and the save
     take(d, 1, 0);
-    const from = state?.cursor ?? firstRead;
+    const from = startOf(state);
     let page: DiscordMessage[];
     try {
       page = await d.api.messagesAfter(c.id, from);
@@ -295,12 +323,12 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
       }
       if (!(err instanceof DiscordHttpError)) throw err;
       log("chat_channel_failed", { channel: c.label, status: err.status });
-      if (err.status === 403 || err.status === 404) {
-        updates.push({
-          channelId: c.id, cursor: from, from, read: 0, failures: state?.failures ?? 0,
-          pausedUntil: new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString(),
-        });
-      }
+      // A channel the bot can't read is skipped for a while; one that errored goes to the back of the queue.
+      const gone = err.status === 403 || err.status === 404;
+      updates.push({
+        channelId: c.id, cursor: from, from, read: 0, failures: state?.failures ?? 0,
+        pausedUntil: gone ? new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString() : null,
+      });
       continue;
     }
     summary.channels++;
@@ -335,9 +363,11 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
       // Claude may just be busy: read the same messages again next run, up to MAX_FAILURES times. A refusal is final.
       log("chat_callbacks_sort_failed", { error: String(err) });
       if (!(err instanceof RefusedError)) {
+        const alone = updates.filter((u) => u.read).length === 1;
         for (const u of updates) {
           if (!u.read) continue;
-          u.failures++;
+          // Only a channel read alone can be given up on: then the failure is certainly its own.
+          u.failures = alone ? u.failures + 1 : Math.min(u.failures + 1, SOLO_AFTER);
           if (u.failures < MAX_FAILURES) u.cursor = u.from;
           else u.failures = 0; // given up on: move past it
         }
@@ -348,7 +378,7 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
       }
     }
   }
-  for (const u of updates) if (u.read) u.failures = 0;
+  for (const u of updates) if (!u.pausedUntil && u.cursor !== u.from) u.failures = 0;
 
   const byLabel = new Map(all.map((l) => [l.label, l]));
   const callbacks: NewCallback[] = [];

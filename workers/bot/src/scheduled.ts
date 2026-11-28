@@ -63,8 +63,9 @@ function firstName(humanName: string | null, displayName: string | null): string
 export function rosterCast(
   members: Pick<MemberStore, "getMembers"> & Partial<Pick<MemberStore, "recentCallbacks">>,
   budget: Budget,
-  nowMs: () => number = Date.now,
+  opts: { nowMs?: () => number; builderName?: string } = {},
 ): (ids: string[]) => Promise<CastMember[]> {
+  const nowMs = opts.nowMs ?? Date.now;
   return async (wanted) => {
     const ids = [...new Set(wanted)].slice(0, MAX_ITEMS_PER_POST * 2);
     const cast: CastMember[] = [];
@@ -79,13 +80,20 @@ export function rosterCast(
     if (members.recentCallbacks) {
       budget.queries -= 1;
       const since = new Date(nowMs() - CAMEO_DAYS * 24 * 60 * 60 * 1000).toISOString();
-      const taken = new Set(cast.map((c) => c.name.toLowerCase()));
-      const pick = (await members.recentCallbacks(since, 5)).find((c) => {
-        const name = firstName(c.humanName, c.displayName);
-        return name && !ids.includes(c.discordId) && !taken.has(name.toLowerCase());
-      });
-      if (pick) {
-        cast.push({ id: pick.discordId, name: firstName(pick.humanName, pick.displayName)!, armies: pick.armies, tidbits: [pick.text], cameo: true });
+      // Never someone a note names (even past the cast limit), nor anyone sharing a name with the cast or the builder.
+      const named = new Set(wanted);
+      const taken = new Set([...cast.map((c) => c.name), opts.builderName ?? ""].map((n) => n.trim().split(/\s+/)[0]!.toLowerCase()));
+      try {
+        const pick = (await members.recentCallbacks(since, 5)).find((c) => {
+          const name = firstName(c.humanName, c.displayName);
+          return name && !named.has(c.discordId) && !taken.has(name.split(/\s+/)[0]!.toLowerCase());
+        });
+        if (pick) {
+          cast.push({ id: pick.discordId, name: firstName(pick.humanName, pick.displayName)!, armies: pick.armies, tidbits: [pick.text], cameo: true });
+        }
+      } catch (err) {
+        // A cameo is a bonus: the announcement goes out without one.
+        console.error(JSON.stringify({ event: "cameo_lookup_failed", error: String(err) }));
       }
     }
     return cast;
@@ -184,7 +192,7 @@ export async function runScheduled(env: Env, first?: () => Promise<void>): Promi
             budget.requests--;
             return writeWithClaude(releaseClient, model, system, user);
           },
-          lookupCast: rosterCast(d1MemberStore(env.DB), budget),
+          lookupCast: rosterCast(d1MemberStore(env.DB), budget, { builderName: env.BUILDER_NAME?.trim() || "Builder" }),
           post: async (content) => {
             if (!channelName) return null; // posting is off: the post is only logged
             budget.requests -= 2;
