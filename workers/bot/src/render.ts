@@ -9,15 +9,50 @@ const EMBED_TOTAL_LIMIT = 6000;
 const COLOR = { high: 0x2e8b57, medium: 0xd4a017, low: 0xb22222 } as const;
 const CONFIDENCE_LABEL = { high: "High confidence", medium: "Medium confidence", low: "Low confidence: check the rules yourself" };
 
+/** Brackets and parentheses would break the Markdown link a title sits in. */
+function linkText(s: string, max: number): string {
+  return truncate(s.replace(/[[\]()]/g, " ").replace(/\s+/g, " ").trim(), max);
+}
+
+/** "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one. */
+export function citationLabel(s: Source, docMax = 60, headingMax = 60): string {
+  const section = s.heading ? `, ${linkText(s.heading, headingMax)}` : "";
+  return `${linkText(s.docTitle, docMax)}, p. ${s.page}${section}`;
+}
+
 export function referenceLine(s: Source): string {
-  const name = s.heading ? `${s.docTitle}: ${s.heading}` : s.docTitle;
-  return `**[${s.key}]** [${truncate(name, 120)}, p. ${s.page}](${s.url})`;
+  return `[${citationLabel(s, 120, 120)}](${s.url})`;
 }
 
 export function noteLine(n: Note): string {
-  const tag = n.verified ? "verified correction" : "member correction";
+  const tag = n.verified ? "Verified correction" : "Member correction";
   const old = n.outdated ? ", rules updated since" : "";
-  return `**[${n.key}]** ${tag} by ${truncate(n.authorName, 40)}${old}`;
+  return `${tag} by ${escapeMarkdown(truncate(n.authorName, 40))}${old}`;
+}
+
+/** One run of citations, e.g. "[S1]", "[S1, S3]" or "[S1][N2]". */
+const CITATION_RUN = /(?:\[\s*[SN]\d+(?:\s*[,;]\s*[SN]\d+)*\s*\])+/g;
+
+/**
+ * Claude cites sources as [S1] and notes as [N1]. Members shouldn't have to decode those, so each run of citations
+ * becomes a readable reference: "(Core Rules, p. 12, 3.2 Lone Operative)", linked to the PDF at that page, or "(member correction)".
+ * Keys that don't match anything given to Claude are dropped.
+ */
+export function readableCitations(text: string, ctx: Context): string {
+  const sources = new Map(ctx.sources.map((s) => [s.key, s]));
+  const notes = new Map(ctx.notes.map((n) => [n.key, n]));
+  return text
+    .replace(CITATION_RUN, (run) => {
+      const labels = [...new Set(run.match(/[SN]\d+/g) ?? [])].flatMap((key) => {
+        const s = sources.get(key);
+        if (s) return [`[${citationLabel(s)}](${s.url})`];
+        const n = notes.get(key);
+        if (n) return [n.verified ? "verified member correction" : "member correction"];
+        return [];
+      });
+      return labels.length ? `(${[...new Set(labels)].join("; ")})` : "";
+    })
+    .replace(/ +([.,;:!?])/g, "$1");
 }
 
 /** Discord limit: 1024 chars per field value. Splits lines across fields if needed. */
@@ -82,7 +117,7 @@ export function renderAnswer(answerId: string, answer: Answer, ctx: Context): Di
   // Keep at least 1500 for the answer itself, dropping trailing reference fields if needed.
   const size = () => title.length + footer.length + embedFields.reduce((n, f) => n + f.name.length + f.value.length, 0);
   while (embedFields.length > 1 && size() > EMBED_TOTAL_LIMIT - 1500) embedFields.pop();
-  const description = truncate(answer.answer, Math.min(4000, EMBED_TOTAL_LIMIT - size() - 1));
+  const description = truncate(readableCitations(answer.answer, ctx), Math.min(4000, EMBED_TOTAL_LIMIT - size() - 1));
   return {
     embeds: [
       {

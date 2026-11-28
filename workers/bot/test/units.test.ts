@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildUserMessage, citedKeys } from "../src/answer";
 import { truncate, verifySignature } from "../src/discord";
 import { isOutdated, pageUrl } from "../src/retrieve";
-import { renderAnswer, withQuestion } from "../src/render";
+import { readableCitations, referenceLine, renderAnswer, withQuestion } from "../src/render";
 
 function toHex(buf: ArrayBuffer | Uint8Array): string {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -109,5 +109,32 @@ describe("truncate", () => {
     const out = truncate("ab😀cd", 4);
     expect(out).toBe("ab…");
     expect(truncate("abc😀", 5)).toBe("abc😀");
+  });
+});
+
+describe("readable citations", () => {
+  const src = (key: string, over: Record<string, unknown> = {}) => ({
+    key, chunkId: key, docId: "core", docTitle: "Core Rules", docVersion: "v", page: 12, heading: "3.2 Lone Operative",
+    text: "", url: "https://assets.warhammer-community.com/core.pdf#page=12", ...over,
+  });
+  const ctx = {
+    sources: [src("S1"), src("S6", { docTitle: "Balance Dataslate (v1.2)", page: 4, heading: null, url: "https://x/b.pdf#page=4" })],
+    notes: [{ key: "N1", id: 1, question: "q", correction: "c", reference: null, verified: true, authorName: "Al", outdated: false }],
+  };
+
+  it("replaces S and N codes with document, page and section", () => {
+    expect(readableCitations("It can't be targeted [S1]. Unless it moved [S1, S6][N1].", ctx)).toBe(
+      "It can't be targeted ([Core Rules, p. 12, 3.2 Lone Operative](https://assets.warhammer-community.com/core.pdf#page=12))."
+      + " Unless it moved ([Core Rules, p. 12, 3.2 Lone Operative](https://assets.warhammer-community.com/core.pdf#page=12);"
+      + " [Balance Dataslate v1.2, p. 4](https://x/b.pdf#page=4); verified member correction).",
+    );
+  });
+
+  it("drops codes Claude made up and leaves other brackets alone", () => {
+    expect(readableCitations("Roll a D6 [S9]. See [this] too.", ctx)).toBe("Roll a D6. See [this] too.");
+  });
+
+  it("lists references without codes", () => {
+    expect(referenceLine(ctx.sources[0]!)).toBe("[Core Rules, p. 12, 3.2 Lone Operative](https://assets.warhammer-community.com/core.pdf#page=12)");
   });
 });

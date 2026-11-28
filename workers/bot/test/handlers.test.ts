@@ -32,7 +32,8 @@ describe("/rules", () => {
     expect(msg.content).toBe("**<@u1> asked:**\n> Can I shoot a Lone Operative?");
     const refs = msg.embeds[0].fields[0];
     expect(refs.name).toBe("References");
-    expect(refs.value).toContain("Core Rules: Lone Operative, p. 12");
+    expect(refs.value).toContain("Core Rules, p. 12, Lone Operative");
+    expect(msg.embeds[0].description).toBe("Yes, see ([Core Rules, p. 12, Lone Operative](https://assets.warhammer-community.com/core_v1.pdf#page=12)).");
     expect(refs.value).toContain("https://assets.warhammer-community.com/core_v1.pdf#page=12");
     expect(msg.components[0].components.map((c: any) => c.custom_id)).toEqual(["up:int1", "down:int1", "fix:int1"]);
 
@@ -96,8 +97,8 @@ describe("/rules", () => {
     await handle(ask("q"), f.deps);
     await f.settle();
     const refs = (f.edits[0] as any).embeds[0].fields[0].value as string;
-    expect(refs).toContain("[S2]");
-    expect(refs).not.toContain("[S1]");
+    expect(refs).toContain("p. 2, Other");
+    expect(refs).not.toContain("p. 1,");
   });
 });
 
