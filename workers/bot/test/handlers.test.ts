@@ -60,6 +60,25 @@ describe("/rules", () => {
     expect(refs).not.toContain("p. 1");
   });
 
+  it("cites Wahapedia by faction and section, linked to its page with no page number", async () => {
+    const f = fakeDeps();
+    f.store.chunks.set("wp::det::D1:abc:1:2", chunk("wp::det::D1:abc:1:2", {
+      doc_id: "wp::det::D1", page: 1,
+      title: "Wahapedia: Space Marines - Gladius Task Force", heading: "Stratagem: ARMOUR OF CONTEMPT (1CP)",
+      url: "https://wahapedia.ru/wh40k11ed/factions/space-marines", category: "wahapedia",
+    }));
+    f.search.ruleHits = [{ id: "wp::det::D1:abc:1:2", score: 0.9 }];
+    await handle(ask("What does Armour of Contempt do?"), f.deps);
+    await f.settle();
+    const src = f.asked[0]!.ctx.sources[0]!;
+    expect(src.kind).toBe("community-reference");
+    expect(src.unofficial).toBeUndefined();
+    expect(src.url).toBe("https://wahapedia.ru/wh40k11ed/factions/space-marines");
+    const refs = (f.edits[0] as any).embeds[0].fields[0].value as string;
+    expect(refs).toContain("[Wahapedia: Space Marines - Gladius Task Force, Stratagem: ARMOUR OF CONTEMPT 1CP](https://wahapedia.ru/wh40k11ed/factions/space-marines)");
+    expect(refs).not.toContain("p. 1");
+  });
+
   it("is ephemeral when private is set", async () => {
     const f = fakeDeps();
     const res = await body(await handle(ask("q?", [{ name: "private", type: 5, value: true }]), f.deps));

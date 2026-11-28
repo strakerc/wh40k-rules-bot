@@ -1,0 +1,424 @@
+// Faction rules, detachments, stratagems, enhancements, datasheets and the mission deck from
+// Wahapedia (wahapedia.ru, Warhammer 40,000 11th edition).
+//
+// Faction content comes from Wahapedia's own data export (a set of "|"-separated CSV files the
+// site publishes for tools like this one), so a refresh is about twenty requests, not a crawl of
+// 1,300 pages. The mission deck isn't in the export, so that one page is read as HTML.
+//
+// Everything here is pure: it turns the export and the page into documents made of heading and
+// body lines, and documents into Markdown and back. The network, the private data repository and
+// Cloudflare are in wahapediaSync.ts. Wahapedia reproduces Games Workshop's text, so this public
+// repo never holds any of it: the documents live in a private repository and in D1.
+
+import { createHash } from "node:crypto";
+import type { Line } from "../workers/ingest/src/extract";
+import { decode } from "./rapidIngress";
+
+export const CATEGORY = "wahapedia";
+export const BASE = "https://wahapedia.ru";
+export const ROOT = `${BASE}/wh40k11ed`;
+
+/** The export files read, by key. Last_update.csv tells us whether anything changed. */
+export const EXPORT_FILES = {
+  factions: "Factions",
+  sources: "Source",
+  detachments: "Detachments",
+  detachmentAbilities: "Detachment_abilities",
+  stratagems: "Stratagems",
+  enhancements: "Enhancements",
+  abilities: "Abilities",
+  datasheets: "Datasheets",
+  dsAbilities: "Datasheets_abilities",
+  dsKeywords: "Datasheets_keywords",
+  dsModels: "Datasheets_models",
+  dsOptions: "Datasheets_options",
+  dsWargear: "Datasheets_wargear",
+  dsComposition: "Datasheets_unit_composition",
+  dsLeader: "Datasheets_leader",
+} as const;
+export type ExportKey = keyof typeof EXPORT_FILES;
+export type Row = Record<string, string>;
+export type Export = Record<ExportKey, Row[]>;
+
+export const exportUrl = (file: string) => `${ROOT}/${file}.csv`;
+
+// Sizes that make the chunker treat "###" lines as headings and everything else as body text.
+const SIZE = { h1: 24, h2: 18, h3: 14, body: 10 } as const;
+
+export interface WahaDoc {
+  objectId: string;
+  title: string;
+  url: string;
+  /** Where the Markdown lives in the private data repository, relative to its docs folder. */
+  path: string;
+  lines: Line[];
+  /** The latest GW errata Wahapedia says this text includes (ISO date), when it says. */
+  errataDate: string | null;
+}
+
+/**
+ * Parses one export file: a header row, then one row per line, fields separated by "|" with a
+ * trailing "|". A row with too few fields continues on the next line (a field with a line break).
+ */
+/** Most lines one export row may span; fields with line breaks are rare and short. */
+const MAX_JOINED_LINES = 20;
+
+export function parseCsv(text: string): Row[] {
+  const lines = text.replace(/^﻿/, "").split(/\r?\n/);
+  const header = (lines.shift() ?? "").split("|").map((h) => h.trim());
+  // Every line ends with "|", so a whole row has one more field than there are columns.
+  const trailing = header.length > 1 && header[header.length - 1] === "";
+  while (header.length && header[header.length - 1] === "") header.pop();
+  if (!header.length) return [];
+  const rows: Row[] = [];
+  let pending = "";
+  let joined = 0;
+  for (const line of lines) {
+    pending = pending ? `${pending}\n${line}` : line;
+    const fields = pending.split("|");
+    if (fields.length < header.length + (trailing ? 1 : 0)) {
+      // A short row that never completes would swallow the rows after it: drop it instead.
+      if (++joined > MAX_JOINED_LINES) [pending, joined] = ["", 0];
+      continue;
+    }
+    joined = 0;
+    const row: Row = {};
+    header.forEach((h, i) => (row[h] = (fields[i] ?? "").trim()));
+    rows.push(row);
+    pending = "";
+  }
+  return rows;
+}
+
+const tagsOut = (s: string) =>
+  decode(s.replace(/<[^>]*>/g, "")).replace(/[ \t ]+/g, " ").replace(/ ([:,;.])/g, "$1").trim();
+
+/** Turns a field of the site's HTML into plain lines: list items become bullets, fluff is dropped. */
+export function htmlToLines(html: string): string[] {
+  const marked = html
+    .replace(/<(script|style|svg|noscript)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<p\b[^>]*\bShowFluff\b[^>]*>[\s\S]*?<\/p>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<\/td>\s*<td\b[^>]*>/gi, " ")
+    .replace(/<\/?(p|li|ul|ol|div|table|tbody|tr|h[1-6]|section|article|dl|dt|dd)\b[^>]*>/gi, "\n");
+  return marked.split("\n").map(tagsOut).filter((l) => l && l !== "•");
+}
+
+const text = (html: string) => htmlToLines(html).join(" ");
+
+/** "14.10.2026 0:00:00" → "2026-10-14"; Wahapedia writes 01.01.0001 for "no errata". */
+export function errataIso(date: string | undefined): string | null {
+  const m = /^(\d{2})\.(\d{2})\.(\d{4})/.exec(date ?? "");
+  if (!m || Number(m[3]) < 2000) return null;
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+/** A file-name-safe slug: lowercase ASCII letters, digits and dashes. */
+export function slugify(s: string, max = 60): string {
+  const slug = s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug.slice(0, max).replace(/-+$/, "") || "x";
+}
+
+const byLine = (a: Row, b: Row) => Number(a.line || 0) - Number(b.line || 0) || Number(a.line_in_wargear || 0) - Number(b.line_in_wargear || 0);
+
+function group(rows: Row[], key: string): Map<string, Row[]> {
+  const out = new Map<string, Row[]>();
+  for (const r of rows) {
+    const k = r[key] ?? "";
+    if (!k) continue;
+    const list = out.get(k);
+    if (list) list.push(r);
+    else out.set(k, [r]);
+  }
+  return out;
+}
+
+/** Collects heading and body lines; a heading is written only once text follows it. */
+class Doc {
+  readonly lines: Line[] = [];
+  private heading: string | null = null;
+
+  section(heading: string) {
+    this.heading = heading.replace(/\s+/g, " ").trim();
+  }
+
+  add(...texts: (string | null | undefined | false)[]) {
+    for (const t of texts) {
+      const clean = t ? t.replace(/\s+/g, " ").trim() : "";
+      if (!clean) continue;
+      if (this.heading) {
+        this.lines.push({ text: this.heading, size: SIZE.h3 });
+        this.heading = null;
+      }
+      this.lines.push({ text: clean, size: SIZE.body });
+    }
+  }
+}
+
+/** Battle formats we don't index: their detachments and stratagems only apply in that format. */
+const SKIPPED_TYPES = /^boarding actions/i;
+/** Warhammer Legends datasheets aren't used in matched play; leave them out to save embedding budget. */
+const SKIPPED_SOURCES = /legends/i;
+
+/**
+ * Builds the faction documents from the export: one with each faction's army rules, one per
+ * detachment (its rules, enhancements and stratagems) and one per datasheet.
+ */
+export function buildFactionDocs(exp: Export): WahaDoc[] {
+  const factions = new Map(exp.factions.filter((f) => f.id && f.name).map((f) => [f.id!, f]));
+  const sources = new Map(exp.sources.map((s) => [s.id!, s]));
+  // A faction's own book (its codex or faction pack entry) says which errata Wahapedia has applied.
+  const factionErrata = new Map<string, string | null>();
+  for (const [id, f] of factions) {
+    const own = exp.sources.find((s) => s.name === f.name && s.edition === "11");
+    factionErrata.set(id, errataIso(own?.errata_date));
+  }
+  const factionUrl = (id: string) => {
+    const link = factions.get(id)?.link ?? "";
+    return link.startsWith(`${ROOT}/`) ? link : ROOT;
+  };
+  // The faction's folder: its page name on Wahapedia, or its name and id if the link looks odd.
+  const factionSlug = (id: string) => {
+    const link = factions.get(id)?.link ?? "";
+    const m = new RegExp(`^${ROOT.replace(/\./g, "\\.")}/factions/([^/?#]+)/?$`).exec(link);
+    return m ? slugify(m[1]!) : `${slugify(factions.get(id)?.name ?? "")}-${slugify(id)}`;
+  };
+  const docs: WahaDoc[] = [];
+
+  // Army rules: the faction abilities (Oath of Moment, Waaagh! and the like).
+  const abilities = new Map(exp.abilities.map((a) => [a.id!, a]));
+  for (const [fid, rows] of group(exp.abilities, "faction_id")) {
+    const f = factions.get(fid);
+    if (!f) continue;
+    const d = new Doc();
+    for (const a of rows) {
+      d.section(a.name ?? "");
+      d.add(...htmlToLines(a.description ?? ""));
+    }
+    if (!d.lines.length) continue;
+    docs.push({ objectId: `wp::army::${fid}`, title: `Wahapedia: ${f.name} - Army rules`, url: factionUrl(fid), path: `${factionSlug(fid)}/army-rules.md`, lines: d.lines, errataDate: factionErrata.get(fid) ?? null });
+  }
+
+  // Detachments.
+  const detAbilities = group(exp.detachmentAbilities, "detachment_id");
+  const enhancements = group(exp.enhancements, "detachment_id");
+  const stratagems = group(exp.stratagems, "detachment_id");
+  for (const det of exp.detachments) {
+    const f = factions.get(det.faction_id ?? "");
+    if (!f || !det.id || !det.name || SKIPPED_TYPES.test(det.type ?? "")) continue;
+    const d = new Doc();
+    d.section(`Detachment: ${det.name}`);
+    d.add(
+      [det.force_disposition && `Force Disposition: ${det.force_disposition}.`, det.dp && `Detachment Points: ${det.dp}.`].filter(Boolean).join(" ") ||
+        `${f.name} detachment.`,
+    );
+    for (const a of detAbilities.get(det.id) ?? []) {
+      d.section(`Detachment rule: ${a.name}`);
+      d.add(...htmlToLines(a.description ?? ""));
+    }
+    for (const e of enhancements.get(det.id) ?? []) {
+      const cost = e.cost ? ` (${e.cost} pts)` : "";
+      d.section(`${e.upgrade === "true" ? "Upgrade" : "Enhancement"}: ${e.name}${cost}`);
+      d.add(...htmlToLines(e.support_leader ?? ""), ...htmlToLines(e.description ?? ""));
+    }
+    for (const s of stratagems.get(det.id) ?? []) {
+      if (SKIPPED_TYPES.test(s.type ?? "")) continue;
+      const cp = s.cp_cost ? ` (${s.cp_cost}CP)` : "";
+      d.section(`Stratagem: ${s.name}${cp}`);
+      d.add([s.type, s.turn, s.phase].filter(Boolean).join(", "), ...htmlToLines(s.description ?? ""));
+    }
+    docs.push({
+      objectId: `wp::det::${det.id}`,
+      title: `Wahapedia: ${f.name} - ${det.name}`,
+      url: factionUrl(det.faction_id!),
+      path: `${factionSlug(det.faction_id!)}/detachments/${slugify(det.name)}-${slugify(det.id)}.md`,
+      lines: d.lines,
+      errataDate: factionErrata.get(det.faction_id!) ?? null,
+    });
+  }
+
+  // Datasheets.
+  const names = new Map(exp.datasheets.map((s) => [s.id!, s.name ?? ""]));
+  const models = group(exp.dsModels, "datasheet_id");
+  const keywords = group(exp.dsKeywords, "datasheet_id");
+  const wargear = group(exp.dsWargear, "datasheet_id");
+  const dsAbilities = group(exp.dsAbilities, "datasheet_id");
+  const options = group(exp.dsOptions, "datasheet_id");
+  const composition = group(exp.dsComposition, "datasheet_id");
+  const leads = group(exp.dsLeader, "leader_id");
+  const ledBy = group(exp.dsLeader, "attached_id");
+  for (const ds of exp.datasheets) {
+    const f = factions.get(ds.faction_id ?? "");
+    const source = sources.get(ds.source_id ?? "");
+    if (!f || !ds.id || !ds.name || ds.virtual === "true" || SKIPPED_SOURCES.test(source?.name ?? "")) continue;
+    const d = new Doc();
+    const id = ds.id;
+
+    d.section(ds.name);
+    for (const m of [...(models.get(id) ?? [])].sort(byLine)) {
+      const stats = [["M", m.M], ["T", m.T], ["Sv", m.Sv], ["W", m.W], ["Ld", m.Ld], ["OC", m.OC]].filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(", ");
+      const inv = m.inv_sv && m.inv_sv !== "-" ? `; invulnerable save ${m.inv_sv}+${m.inv_sv_descr ? ` (${text(m.inv_sv_descr)})` : ""}` : "";
+      d.add(`${m.name}: ${stats}${inv}${m.base_size ? `; base ${m.base_size}` : ""}`);
+    }
+    const kw = keywords.get(id) ?? [];
+    const kwList = (faction: boolean) =>
+      kw.filter((k) => (k.is_faction_keyword === "true") === faction).map((k) => (k.model ? `${k.keyword} (${k.model})` : k.keyword)).join(", ");
+    d.add(kwList(false) && `Keywords: ${kwList(false)}`, kwList(true) && `Faction keywords: ${kwList(true)}`);
+    if (ds.role) d.add(`Battlefield role: ${ds.role}`);
+
+    d.section("Wargear");
+    for (const w of [...(wargear.get(id) ?? [])].sort(byLine)) {
+      const melee = /melee/i.test(w.type ?? "") || /melee/i.test(w.range ?? "");
+      const skill = w.BS_WS ? `${melee ? "WS" : "BS"} ${/^\d$/.test(w.BS_WS) ? `${w.BS_WS}+` : w.BS_WS}` : "";
+      const stats = [melee ? "Melee" : w.range && `Range ${w.range}`, w.A && `A ${w.A}`, skill, w.S && `S ${w.S}`, w.AP && `AP ${w.AP}`, w.D && `D ${w.D}`].filter(Boolean).join(", ");
+      const rules = w.description ? ` [${text(w.description)}]` : "";
+      d.add(`${w.dice ? `${w.dice}: ` : ""}${w.name}: ${stats}${rules}`);
+    }
+
+    d.section("Abilities");
+    const named: Record<string, string[]> = {};
+    for (const a of [...(dsAbilities.get(id) ?? [])].sort(byLine)) {
+      const shared = a.ability_id ? abilities.get(a.ability_id) : undefined;
+      const name = `${shared?.name ?? a.name ?? ""}${a.parameter ? ` ${a.parameter}` : ""}`.trim();
+      const who = a.model ? ` (${a.model})` : "";
+      // Core and faction abilities are written out in the Core Rules and the army rules.
+      if (/^(core|faction)$/i.test(a.type ?? "")) {
+        if (name) (named[a.type!] ??= []).push(`${name}${who}`);
+        continue;
+      }
+      const body = text(a.description || shared?.description || "");
+      const label = /wargear/i.test(a.type ?? "") ? `Wargear ability, ${name}` : name;
+      d.add(body ? `${label}${who}: ${body}` : `${label}${who}`);
+    }
+    for (const [type, list] of Object.entries(named)) d.add(`${type[0]!.toUpperCase()}${type.slice(1).toLowerCase()}: ${list.join(", ")}`);
+    if (ds.damaged_w) d.add(`Damaged (${ds.damaged_w}): ${text(ds.damaged_description ?? "")}`);
+
+    d.section("Unit composition");
+    for (const c of [...(composition.get(id) ?? [])].sort(byLine)) d.add(text(c.description ?? ""));
+    d.add(ds.loadout && text(ds.loadout), ds.transport && `Transport: ${text(ds.transport)}`);
+    for (const o of [...(options.get(id) ?? [])].sort(byLine)) d.add(`Wargear option: ${text(o.description ?? "")}`);
+    const leadNames = (leads.get(id) ?? []).map((l) => names.get(l.attached_id ?? "")).filter(Boolean);
+    if (leadNames.length) d.add(`${ds.is_support === "true" ? "Support" : "Leader"}: this model can be attached to ${leadNames.join(", ")}.`, ds.leader_footer && text(ds.leader_footer));
+    const ledNames = (ledBy.get(id) ?? []).map((l) => names.get(l.leader_id ?? "")).filter(Boolean);
+    if (ledNames.length) d.add(`Can be led by: ${ledNames.join(", ")}.`);
+
+    if (!d.lines.length) continue;
+    docs.push({
+      objectId: `wp::unit::${id}`,
+      title: `Wahapedia: ${f.name} - ${ds.name}`,
+      url: ds.link?.startsWith(`${ROOT}/`) ? ds.link : factionUrl(ds.faction_id!),
+      path: `${factionSlug(ds.faction_id!)}/units/${slugify(ds.name)}-${slugify(id)}.md`,
+      lines: d.lines,
+      errataDate: errataIso(source?.errata_date) ?? factionErrata.get(ds.faction_id!) ?? null,
+    });
+  }
+  return docs;
+}
+
+/** The newest mission deck page listed in the site map (".../the-rules/mission-deck-2026-27"), with its last-modified time. */
+export function missionPages(sitemap: string): { url: string; lastmod: string | null }[] {
+  const out: { url: string; lastmod: string | null }[] = [];
+  for (const m of sitemap.matchAll(/<url>\s*<loc>([^<]+)<\/loc>(?:\s*<lastmod>([^<]+)<\/lastmod>)?/g)) {
+    const url = m[1]!.trim().replace(/\/$/, "");
+    if (/^https:\/\/wahapedia\.ru\/wh40k11ed\/the-rules\/mission-deck-[0-9-]+$/.test(url)) out.push({ url, lastmod: m[2]?.trim() ?? null });
+  }
+  return out.sort((a, b) => b.url.localeCompare(a.url)).slice(0, 1);
+}
+
+/** Sections of the mission page that are site furniture or an interactive tool, not rules. */
+const SKIPPED_SECTIONS = /^(books|mission generator|disable ads)$/i;
+
+/** Reads the mission deck page: the mission sequence, its FAQ and every card in the decks. */
+export function parseMissionPage(url: string, html: string): WahaDoc | null {
+  const start = html.search(/<h1\b/);
+  if (start < 0) return null;
+  let body = html.slice(start);
+  const end = body.search(/<!--noindex-->|class="tooltip_templates"|<footer\b/);
+  if (end > 0) body = body.slice(0, end);
+  body = body.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
+  const h1 = /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(body);
+  const name = tagsOut(h1?.[1] ?? "");
+  if (!name) return null;
+  body = body.slice((h1?.index ?? 0) + (h1?.[0].length ?? 0));
+
+  const marked = body
+    .replace(/<p\b[^>]*\bShowFluff\b[^>]*>[\s\S]*?<\/p>/gi, "")
+    // Section headings (h2, and h3 that start a part of the page) and item headings (other h3, cards).
+    .replace(/<h([23])\b([^>]*)>([\s\S]*?)<\/h\1>/gi, (_, level: string, attrs: string, inner: string) =>
+      `\n\u0001${level === "2" || /outline_header/.test(attrs) ? "S" : "I"}${tagsOut(inner)}\n`)
+    .replace(/<div class="ca7Name">([\s\S]*?)<\/div>/gi, (_, inner: string) => `\n\u0001I${tagsOut(inner)}\n`)
+    .replace(/<\/span>/gi, "</span> ")
+    // FAQ entries are a table: a "Q:" or "A:" cell, then the text.
+    .replace(/<td\b[^>]*\bclass="faq_([QA])"[^>]*>[\s\S]*?<\/td>/gi, (_, qa: string) => `\n${qa}: `)
+    .replace(/<\/td>\s*<td\b[^>]*>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<\/?(p|li|ul|ol|div|section|article|header|dl|dt|dd|tr|table|tbody|h[1-6])\b[^>]*>/gi, "\n");
+
+  const d = new Doc();
+  let section: string | null = null;
+  let skipping = false;
+  for (const raw of marked.split("\n")) {
+    if (raw.startsWith("\u0001")) {
+      const t = raw.slice(2).trim();
+      if (!t) continue;
+      if (raw[1] === "S") {
+        section = t;
+        skipping = SKIPPED_SECTIONS.test(t);
+        if (!skipping) d.section(t);
+      } else if (!skipping) {
+        d.section(section ? `${section}: ${t}` : t);
+      }
+      continue;
+    }
+    // Skip the contents list above the first section, step numbers, and the opponent label of a card's force disposition icons.
+    if (skipping || section === null) continue;
+    if (/^\s*(\d{1,2}|Opponent)\s*$/.test(raw.replace(/<[^>]*>/g, ""))) continue;
+    // "Q: …" and "A: …" come with the cell's text on the next lines; join them up.
+    const t = tagsOut(raw).replace(/^([QA]):\s*$/, "$1:");
+    if (t) d.add(t);
+  }
+  const lines = joinFaq(d.lines);
+  if (lines.filter((l) => l.size === SIZE.body).length < 20) return null;
+  const slug = slugify(url.split("/").pop() ?? "missions");
+  return { objectId: `wp::mission::${slug}`, title: `Wahapedia: ${name}`, url, path: `missions/${slug}.md`, lines, errataDate: null };
+}
+
+function joinFaq(lines: Line[]): Line[] {
+  const out: Line[] = [];
+  for (const l of lines) {
+    const prev = out[out.length - 1];
+    if (prev && prev.size === SIZE.body && /^[QA]:$/.test(prev.text) && l.size === SIZE.body) prev.text = `${prev.text} ${l.text}`;
+    else out.push({ ...l });
+  }
+  return out;
+}
+
+const PREFIX: Record<number, string> = { [SIZE.h1]: "# ", [SIZE.h2]: "## ", [SIZE.h3]: "### " };
+
+/** A document as Markdown for the private data repository: "### " headings, one body line per line. */
+export function toMarkdown(doc: WahaDoc): string {
+  const body = doc.lines.map((l) => {
+    const p = PREFIX[l.size];
+    if (p) return p + l.text;
+    return /^(#|<!--|\\)/.test(l.text) ? `\\${l.text}` : l.text;
+  });
+  return [`<!-- ${doc.title.replace(/-{2,}/g, "-")} | ${doc.url} -->`, ...body].join("\n") + "\n";
+}
+
+/** The lines of a document read back from its Markdown (toMarkdown's inverse). */
+export function fromMarkdown(md: string): Line[] {
+  const lines: Line[] = [];
+  for (const raw of md.split("\n")) {
+    if (!raw || raw.startsWith("<!--")) continue;
+    const h = /^(#{1,3}) (.*)$/.exec(raw);
+    if (h) lines.push({ text: h[2]!, size: [SIZE.h1, SIZE.h2, SIZE.h3][h[1]!.length - 1]! });
+    else lines.push({ text: raw.startsWith("\\") ? raw.slice(1) : raw, size: SIZE.body });
+  }
+  return lines;
+}
+
+export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+/** The "file" of a document version: changes whenever its Markdown does, so the indexer replaces it. */
+export const versionFor = (md: string) => `wahapedia-${sha256(md).slice(0, 16)}`;

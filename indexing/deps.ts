@@ -167,11 +167,25 @@ export interface JobStore {
   titles(): Promise<Map<string, string>>;
 }
 
-export function restJobStore(cf: Cloudflare): JobStore {
+/**
+ * Which documents a run works on: one category only, or everything but it. Wahapedia's
+ * documents are indexed by their own workflow in the private data repository, which has
+ * their text; the rules PDF workflow leaves them alone, and the other way round.
+ */
+export interface JobScope {
+  category: string;
+  only: boolean;
+}
+
+export function restJobStore(cf: Cloudflare, scope?: JobScope): JobStore {
+  const inScope = scope ? `d.category ${scope.only ? "=" : "!="} ?1` : "1 = 1";
+  const scopeArgs = scope ? [scope.category] : [];
   return {
     async forget(force) {
       if (force === "faction-packs") await purgeFactionPacks(cf);
-      else if (force === "all") await cf.query("DELETE FROM index_jobs");
+      else if (force === "all" && scope) {
+        await cf.query(`DELETE FROM index_jobs WHERE object_id IN (SELECT d.object_id FROM documents d WHERE ${inScope})`, scopeArgs);
+      } else if (force === "all") await cf.query("DELETE FROM index_jobs");
       else await cf.query("DELETE FROM index_jobs WHERE object_id = ?1", [force]);
     },
 
@@ -180,11 +194,12 @@ export function restJobStore(cf: Cloudflare): JobStore {
         `SELECT d.object_id, d.file, j.file AS job_file, j.status, COALESCE(j.attempts, 0) AS attempts,
                 COALESCE(j.next_page, 1) AS next_page, j.updated_at
          FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id
-         WHERE d.removed_at IS NULL
+         WHERE d.removed_at IS NULL AND ${inScope}
          -- What members ask about most goes first: Core Rules and the key downloads, then faction
          -- packs, then missions, then legends, event companions and the rest. planIndexing keeps this order.
          ORDER BY CASE d.category WHEN 'core-rules-and-key-downloads' THEN 0 WHEN 'faction-packs' THEN 1
                   WHEN 'rapid-ingress' THEN 2 ELSE 3 END, d.object_id`,
+        scopeArgs,
       );
       return rows.map((r) => ({ objectId: r.object_id, file: r.file, jobFile: r.job_file, status: r.status, attempts: r.attempts, nextPage: r.next_page, updatedAt: r.updated_at }));
     },

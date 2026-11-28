@@ -1,0 +1,83 @@
+name: Refresh Wahapedia rules
+# Lives in the PRIVATE data repository (a copy is kept in the bot repo under
+# docs/wahapedia-data-repo/). It checks out the public bot repo for the code, refreshes the
+# documents in data/ from Wahapedia at most once a day, indexes new and changed ones into the
+# bot's D1 database and Vectorize index, and commits data/ so every rules change has a history.
+#
+# Needs one secret on this repository: CLOUDFLARE_API_TOKEN (the same kind of token the bot repo
+# uses: D1 Edit, Vectorize Edit, Workers AI Read, Workers R2 Storage Edit).
+on:
+  schedule:
+    # Twice a day: Wahapedia is checked at most daily, and the second run carries on
+    # indexing whatever the first left for lack of embedding budget.
+    - cron: "20 4,16 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '"sync" to read Wahapedia now, "reindex" to also re-embed everything, or one document id. Empty for a normal run.'
+        required: false
+        default: ""
+      chunk_budget:
+        description: "Most chunks to embed this run"
+        required: false
+        default: "2000"
+
+permissions:
+  contents: write # commit data/
+  actions: write # keep the schedule alive
+
+concurrency:
+  group: wahapedia
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - uses: actions/checkout@v4
+        with:
+          repository: strakerc/wh40k-rules-bot
+          ref: main
+          path: bot
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: bot/package-lock.json
+      - run: npm ci
+        working-directory: bot
+      - name: Refresh and index
+        id: run
+        working-directory: bot
+        run: npx tsx indexing/wahapediaMain.ts
+        env:
+          DATA_DIR: ${{ github.workspace }}/repo/data
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 7a560783eb547bf830dbcb92eb07a7aa
+          D1_DATABASE_ID: 18deaa64-5da3-44a5-b6f8-46c493f835fc
+          VECTORIZE_INDEX: wh40k-rules
+          R2_BUCKET: wh40k-rules-pdfs
+          CHUNK_BUDGET: ${{ inputs.chunk_budget }}
+          FORCE: ${{ inputs.force }}
+      # The documents are refreshed before indexing starts, so commit them even if indexing failed.
+      - name: Commit changes
+        if: always()
+        working-directory: repo
+        run: |
+          git add -A data
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Wahapedia refresh $(date -u +%Y-%m-%d)"
+          git push
+      # GitHub turns off scheduled workflows after 60 days without repo activity.
+      - name: Keep the schedule alive
+        if: always() && github.event_name == 'schedule'
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/refresh.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
