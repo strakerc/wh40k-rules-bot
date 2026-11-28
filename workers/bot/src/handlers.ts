@@ -228,6 +228,8 @@ async function component(i: Interaction, deps: Deps): Promise<Response> {
       const id = Number(arg);
       const c = Number.isInteger(id) ? await deps.store.getCorrection(id) : null;
       if (!c) return ephemeral("That correction is no longer on record.");
+      // Its author asked the bot to forget them: it stays rejected.
+      if (c.status === "rejected" && c.reviewed_by === "forgotten") return ephemeral("That correction was withdrawn.");
       const status = kind === "ok" ? "verified" : "rejected";
       await deps.store.reviewCorrection(id, status, user.id, deps.now());
       if (status === "rejected") {

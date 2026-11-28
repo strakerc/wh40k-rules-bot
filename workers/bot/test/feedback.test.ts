@@ -253,8 +253,8 @@ describe("collectFeedback", () => {
   });
 
   it("saves only the replies its database budget allows and starts the next run at the first one left", async () => {
-    // 5 for reading; 28 are kept back for sorting and a reaction check.
-    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 + 28 } });
+    // 5 for reading; 31 are kept back for sorting and a reaction check.
+    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 + 31 } });
     f.api.channel = ["101", "102", "103", "104", "105"].map((id) => msg(id, { content: "x", message_reference: { message_id: "100" } }));
     await collectFeedback(f.d);
     expect([...f.feedback.replies.keys()]).toEqual(["101", "102"]); // 2 reads + 2 replies + the cursor

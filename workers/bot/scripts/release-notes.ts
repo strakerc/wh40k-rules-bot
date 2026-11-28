@@ -35,13 +35,16 @@ interface Pull {
 
 const MAX_PAGES = 5;
 /** What this workflow deploys (its trigger paths). */
-const DEPLOYED = [/^workers\/bot\//, /^migrations\//, /^package(-lock)?\.json$/];
+const DEPLOYED = [/^workers\/bot\//, /^migrations\//, /^package(-lock)?\.json$/, /^\.github\/workflows\/deploy-bot\.yml$/];
 
 function git(args: string[]): string {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 }
 
-/** Whether the merge commit changed anything this workflow deploys. Unknown (not in the checkout): yes. */
+/**
+ * Whether the merge commit changed anything this workflow deploys. Unknown (not in the checkout): yes.
+ * PRs here are squash-merged, so the merge commit holds the whole change.
+ */
 function touchesBot(commit: string): boolean {
   if (!/^[0-9a-f]{7,40}$/i.test(commit)) return false;
   try {
@@ -52,14 +55,34 @@ function touchesBot(commit: string): boolean {
   }
 }
 
-/** Merge commits reverted by a later commit up to head ("This reverts commit <sha>", as GitHub's Revert writes). */
+/**
+ * Commits whose change is undone at head: reverted by a later commit ("This reverts commit <sha>", as GitHub's
+ * Revert button writes), unless that revert was itself reverted (the change landed again).
+ */
 function revertedCommits(head: string, sinceIso: string): string[] {
+  let log: string;
   try {
-    const log = git(["log", `--since=${sinceIso}`, "--format=%B", head]);
-    return [...log.matchAll(/This reverts commit ([0-9a-f]{7,40})/gi)].map((m) => m[1]!.toLowerCase());
+    log = git(["log", `--since=${sinceIso}`, "--format=%H%x00%B%x1e", head]);
   } catch {
     return [];
   }
+  const reverts = new Map<string, string[]>(); // commit -> the commits it reverts
+  for (const entry of log.split("\x1e")) {
+    const [sha, body = ""] = entry.trim().split("\x00");
+    if (!sha) continue;
+    reverts.set(sha.toLowerCase(), [...body.matchAll(/This reverts commit ([0-9a-f]{7,40})/gi)].map((m) => m[1]!.toLowerCase()));
+  }
+  const same = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
+  const memo = new Map<string, boolean>();
+  // Undone if some revert of it is itself still in effect. Reverts always come later, so this ends.
+  const undone = (target: string): boolean => {
+    if (memo.has(target)) return memo.get(target)!;
+    memo.set(target, false);
+    const result = [...reverts].some(([sha, targets]) => targets.some((t) => same(t, target)) && !undone(sha));
+    memo.set(target, result);
+    return result;
+  };
+  return [...new Set([...reverts.values()].flat())].filter(undone);
 }
 
 async function collect(): Promise<ReleaseNotesFile> {
@@ -80,11 +103,7 @@ async function collect(): Promise<ReleaseNotesFile> {
   }
   const head = process.env.GITHUB_SHA || "HEAD";
   const reverted = revertedCommits(head, new Date(cutoff).toISOString());
-  // Revert PRs made with GitHub's button say "Reverts owner/repo#N" in their body.
-  const revertedPrs = new Set(
-    pulls.filter((p) => p.merged_at).flatMap((p) => [...(p.body ?? "").matchAll(/^Reverts [\w.-]+\/[\w.-]+#(\d+)/gim)].map((m) => Number(m[1]))),
-  );
-  const isReverted = (p: Pull) => revertedPrs.has(p.number) || reverted.some((r) => p.merge_commit_sha!.toLowerCase().startsWith(r));
+  const isReverted = (p: Pull) => reverted.some((r) => p.merge_commit_sha!.toLowerCase().startsWith(r));
   const merged = pulls.filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head));
   const silent: number[] = [];
   const all = merged

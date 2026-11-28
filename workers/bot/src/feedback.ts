@@ -93,7 +93,7 @@ function log(event: string, data: Record<string, unknown>): void {
 }
 
 /** Kept back while replies are read, so sorting them always gets a turn. */
-const SORT_RESERVE: Budget = { requests: REPLIES_SORTED_PER_RUN * 3, queries: 2 + REPLIES_SORTED_PER_RUN * 4 };
+const SORT_RESERVE: Budget = { requests: REPLIES_SORTED_PER_RUN * 3, queries: 2 + REPLIES_SORTED_PER_RUN * 5 };
 /** Kept back while replies are read and sorted, so at least one reaction check gets a turn. */
 const REACTIONS_RESERVE: Budget = { requests: 1, queries: 2 + MAX_EMOJI + 2 };
 
@@ -253,9 +253,9 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       await d.feedback.markReply(r.message_id, "unreadable", d.now());
       continue;
     }
-    // Room for the whole path of a correction (Claude, name lookup, card; four writes),
+    // Room for the whole path of a correction (Claude, name lookup, card; up to five writes),
     // so a note is never left half made.
-    if (!has(d, 3, 4)) throw new OutOfBudget();
+    if (!has(d, 3, 5)) throw new OutOfBudget();
     spend(d, 1, 1);
     let verdict: ReplyVerdict;
     try {
@@ -290,7 +290,7 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
     });
     // Waiting for its card from here, so a run that stops now still shows it later. Checked once more: if the
     // member asked to be forgotten while the note was made, it is rejected and never shown or used.
-    take(d, 0, 2); // this write, then the rejection or the card's own write
+    take(d, 0, 3); // this write, then the rejection or the card's own writes
     if (!(await d.feedback.markReply(r.message_id, "correction_unshown", d.now(), id))) {
       await d.store.reviewCorrection(id, "rejected", "forgotten", d.now());
       continue;
@@ -328,12 +328,14 @@ async function showCard(
 }
 
 /**
- * Indexed first, so a card that says "Used in future answers" is never left with an unused note. If the reply
- * is gone, its author asked to be forgotten meanwhile, and the note is rejected (rejected notes are never used).
+ * Marks the card shown, then lets answers use the note. If marking fails the reply stays correction_unshown,
+ * and a later run finds the card and indexes the note then. If the reply is gone, its author asked to be
+ * forgotten meanwhile, and the note is rejected instead (rejected notes are never used). Up to two queries.
  */
 async function cardShown(d: FeedbackDeps, r: ReplyToSort, id: number, correction: string): Promise<void> {
-  await indexNote(d, id, r.question, correction);
-  if (!(await d.feedback.markReply(r.message_id, "correction", d.now(), id))) {
+  if (await d.feedback.markReply(r.message_id, "correction", d.now(), id)) {
+    await indexNote(d, id, r.question, correction);
+  } else {
     await d.store.reviewCorrection(id, "rejected", "forgotten", d.now());
   }
 }
@@ -343,18 +345,18 @@ async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
   const id = r.correction_id;
   if (r.correction_status === "verified") {
     // A moderator verified it, so its card is there (only a card has the button): use it.
-    spend(d, 0, 1);
+    spend(d, 0, 2);
     await cardShown(d, r, id, r.correction);
     return;
   }
-  spend(d, 2, 1); // looking for the card, posting it; the reply's new state, or the failed attempt
+  spend(d, 2, 2); // looking for the card, posting it; the reply's new state (or the failed attempt), a rejection
   // An earlier post that got no answer may have gone through: look under the reply before posting again.
   // The card may be well after the reply in a busy channel, so up to CARD_SEARCH_PAGES pages are read.
   const card = Ids.verify(id);
   let after = r.message_id;
   for (let pageNo = 0; pageNo < CARD_SEARCH_PAGES; pageNo++) {
     if (pageNo > 0) {
-      if (!has(d, 2, 1)) return; // no room to look further: try again next run
+      if (!has(d, 2, 2)) return; // no room to look further: try again next run
       take(d, 1, 0);
     }
     let page: DiscordMessage[];
