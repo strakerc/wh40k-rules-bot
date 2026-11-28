@@ -51,6 +51,11 @@ function normalizeQuotes(s: string): string {
   return s.replace(/[‘’ʼ]/g, "'");
 }
 
+/** A meaning with case, spacing and punctuation ignored, so "Poop." and "poop" are the same meaning. */
+export function meaningKey(meaning: string): string {
+  return termKey(meaning).replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim();
+}
+
 /** Lower-case, single spaces, straight apostrophes. Two terms with the same key are the same term. */
 export function termKey(term: string): string {
   return normalizeQuotes(term).trim().replace(/\s+/g, " ").toLowerCase();
@@ -68,7 +73,8 @@ function exactCase(term: string): boolean {
 /** The term as a whole word (or words), allowing a plural or possessive after it. */
 function termPattern(term: string): RegExp {
   const body = escapeRegExp(normalizeQuotes(term).trim()).replace(/\s+/g, "\\s+");
-  const plural = /s$/i.test(term) ? "" : "(?:s|es)?";
+  // Only a plain "s": "PBs", "Smurfs". "es" would turn AP into "apes" and AC into "aces".
+  const plural = /s$/i.test(term) ? "" : "s?";
   return new RegExp(`(?<![\\p{L}\\p{N}_'])${body}${plural}(?![\\p{L}\\p{N}_])`, exactCase(term) ? "gu" : "giu");
 }
 
@@ -170,8 +176,15 @@ export class Glossary {
     return this.compiled.flatMap((c) => c.entries).filter((e) => termKey(e.meaning).includes(k)).slice(0, limit);
   }
 
-  /** The shorthand in a question, with what it most likely means given the armies the question mentions. */
+  /**
+   * The shorthand in a question, with what it most likely means given the armies the question mentions. Each
+   * reading is listed once (its first place in the question). Members' unverified meanings are included, marked.
+   */
   find(question: string): TermHit[] {
+    return this.scan(question).hits;
+  }
+
+  private scan(question: string): { hits: TermHit[]; named: string[] } {
     const q = normalizeQuotes(question);
     type Span = { start: number; end: number; group?: Compiled; faction?: string };
     const spans: Span[] = [];
@@ -186,18 +199,23 @@ export class Glossary {
     spans.sort((a, b) => b.end - b.start - (a.end - a.start) || Number(!!a.faction) - Number(!!b.faction) || a.start - b.start);
     const taken: Span[] = [];
     for (const s of spans) if (!taken.some((t) => s.start < t.end && t.start < s.end)) taken.push(s);
+    taken.sort((a, b) => a.start - b.start);
 
-    // Armies the question names, or that a term which can only mean one thing belongs to.
+    // Armies the question names, or that a term which can only mean one thing belongs to. A member's
+    // unverified term never steers how the rest of the question is read.
+    const named: string[] = [];
     const mentioned: string[] = [];
     const resolved = taken.flatMap((s) => {
-      if (s.faction) { mentioned.push(s.faction); return []; }
+      if (s.faction) { named.push(s.faction); mentioned.push(s.faction); return []; }
       const entries = distinct(s.group!.entries);
-      if (entries.length === 1 && entries[0]!.factions.length === 1) mentioned.push(entries[0]!.factions[0]!);
+      const only = entries[0]!;
+      if (entries.length === 1 && only.factions.length === 1 && (only.source === "builtin" || only.verified)) mentioned.push(only.factions[0]!);
       return [{ span: s, entries }];
     });
     const context = withParents(mentioned);
 
-    return resolved
+    const seen = new Set<string>();
+    const hits = resolved
       .map(({ span, entries }) => {
         let kept = entries;
         if (entries.length > 1 && context.size) {
@@ -208,20 +226,30 @@ export class Glossary {
       })
       // Already spelled out: "Wardens" in "Custodian Wardens", "Tyrant" in "Hive Tyrant".
       .filter((h) => !h.meanings.some((m) => spelledOut(q, m.meaning, h.start, h.end)))
-      .sort((a, b) => a.start - b.start)
+      // "PB vs PBs" is read once.
+      .filter((h) => {
+        const k = h.meanings.map((m) => termKey(m.meaning)).join("|");
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
       .slice(0, MAX_HITS);
+    return { hits, named };
   }
 
   /**
    * The question with each piece of shorthand spelled out after it, for the embedding search:
    * "Can PBs (Plaguebearers) ..." finds the Plaguebearers datasheet where "PBs" alone finds nothing.
+   * Only built-in and verified meanings are spelled out; `hits` has every reading, for Claude.
    */
   expand(question: string): { text: string; hits: TermHit[] } {
     const hits = this.find(question);
     let text = "";
     let last = 0;
     for (const h of hits) {
-      text += `${question.slice(last, h.end)} (${h.meanings.map((m) => m.meaning).join(" or ")})`;
+      const sure = h.meanings.filter((m) => m.verified);
+      if (!sure.length) continue;
+      text += `${question.slice(last, h.end)} (${sure.map((m) => m.meaning).join(" or ")})`;
       last = h.end;
     }
     return { text: text + question.slice(last), hits };
@@ -229,12 +257,11 @@ export class Glossary {
 
   /** The armies a piece of text names, by full name or shorthand ("Smurfs, Orks" → Ultramarines, Orks). */
   factionsIn(text: string): Faction[] {
-    const keys = new Set<string>();
-    const q = normalizeQuotes(text);
-    for (const n of NAMES) if (q.search(n.re) >= 0) keys.add(n.faction);
-    for (const h of this.find(text)) {
+    const { hits, named } = this.scan(text);
+    const keys = new Set(named);
+    for (const h of hits) {
       for (const m of h.meanings) {
-        if (m.kind !== "army" || !m.faction) continue;
+        if (m.kind !== "army" || !m.verified) continue;
         const f = FACTIONS.find((x) => x.name === m.faction);
         if (f) keys.add(f.key);
       }
@@ -243,10 +270,14 @@ export class Glossary {
   }
 }
 
+function resolveFactionByName(input: string): Faction | null {
+  const k = termKey(input);
+  return FACTIONS.find((f) => termKey(f.name) === k || f.key === k || f.names.some((n) => termKey(n) === k)) ?? null;
+}
+
 /** "Chaos Daemons", "daemons", "CD": the army a member typed, or null if it isn't one the bot knows. */
 export function resolveFaction(input: string): Faction | null {
-  const k = termKey(input);
-  const byName = FACTIONS.find((f) => termKey(f.name) === k || f.key === k || f.names.some((n) => termKey(n) === k));
+  const byName = resolveFactionByName(input);
   if (byName) return byName;
   const found = Glossary.builtin.factionsIn(input);
   return found.length === 1 ? found[0]! : null;
@@ -254,6 +285,9 @@ export function resolveFaction(input: string): Faction | null {
 
 /** Allowed in a member's term: letters, digits, spaces and a little punctuation (C'tan, TH/SS, Tech-Priest). */
 const TERM_CHARS = /^[\p{L}\p{N}][\p{L}\p{N} '’&./-]*$/u;
+
+/** A meaning is a plain name or phrase: no links, mentions, markup or tags. */
+const MEANING_CHARS = /^[\p{L}\p{N}][\p{L}\p{N} '\u2019,.()&/!-]*$/u;
 
 /** Why a member's term can't be added, or null if it can. */
 export function checkMemberTerm(term: string, meaning: string): string | null {
@@ -265,7 +299,9 @@ export function checkMemberTerm(term: string, meaning: string): string | null {
   if (COMMON_WORDS.has(termKey(t)) && t !== t.toUpperCase()) {
     return `"${t}" is an everyday word, so it would change ordinary questions. Write it in capitals if it's an acronym.`;
   }
+  if (resolveFactionByName(t)) return `"${t}" is already the name of an army.`;
   if (m.length < 2 || m.length > TERM_LIMITS.meaning) return `The meaning must be 2 to ${TERM_LIMITS.meaning} characters.`;
+  if (!MEANING_CHARS.test(m)) return "The meaning can only use letters, numbers, spaces and ' , . ( ) & / - !";
   if (termKey(t) === termKey(m)) return "The meaning is the same as the shorthand.";
   return null;
 }

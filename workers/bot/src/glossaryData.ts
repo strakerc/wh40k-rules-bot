@@ -331,5 +331,11 @@ export const COMMON_WORDS = new Set([
   "now", "of", "off", "ok", "on", "one", "only", "or", "other", "our", "out", "ow", "pm", "re", "say", "see", "she", "so", "some",
   "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to", "too", "two", "up", "us", "use", "vs",
   "was", "way", "we", "well", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "yes", "you", "your",
+  // Chat shorthand that looks like a term: "um", "ik" (I know), "ig" (I guess), "bs", "sm" (so much), "tc" (take care).
+  "um", "ik", "ig", "bs", "sm", "tc", "dw", "rp", "sh", "ss", "bt", "lol", "ty", "np", "gg", "ya", "ye", "oh", "ah", "eh",
+  // Everyday rules words: a member's term must never change how these read.
+  "ability", "abilities", "advance", "army", "attack", "attacks", "battle", "charge", "command", "damage", "fight", "fights",
+  "hit", "hits", "infantry", "leader", "model", "models", "monster", "move", "objective", "phase", "roll", "rule", "rules",
+  "save", "shoot", "shooting", "turn", "unit", "units", "vehicle", "weapon", "weapons", "wound", "wounds",
   "rangers", "blades", "avatar", "spears", "tyrant", "crusaders", "sisters", "errant", "gallant", "valiant", "enforcer",
 ]);

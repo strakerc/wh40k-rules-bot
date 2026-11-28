@@ -1,6 +1,6 @@
 // Members' shorthand (bot_glossary_terms).
 
-import { termKey, type GlossaryEntry } from "./glossary";
+import { meaningKey, termKey, type GlossaryEntry } from "./glossary";
 
 export interface MemberTermRow {
   id: number;
@@ -22,10 +22,17 @@ export const TERMS_PER_DAY = 20;
 export interface GlossaryStore {
   /** Every term not rejected, verified first, newest first. */
   activeTerms(): Promise<MemberTermRow[]>;
-  /** null: that term already has that meaning (or it was rejected before). */
-  addTerm(t: { term: string; meaning: string; faction: string | null; authorId: string; authorName: string; createdAt: string }): Promise<number | null>;
+  /**
+   * null when it wasn't added: that term already has that meaning, a moderator rejected that meaning before (for any
+   * army), or the member has added `perDay` terms since `since`. Checked in the insert itself, so parallel adds can't
+   * get past it.
+   */
+  addTerm(t: {
+    term: string; meaning: string; faction: string | null; authorId: string; authorName: string; createdAt: string; since: string; perDay: number;
+  }): Promise<number | null>;
   addedSince(authorId: string, since: string): Promise<number>;
   getTerm(id: number): Promise<MemberTermRow | null>;
+  /** false if it was already reviewed. */
   reviewTerm(id: number, status: "verified" | "rejected", reviewerId: string, at: string): Promise<boolean>;
 }
 
@@ -52,10 +59,12 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
       const row = await db
         .prepare(
           `INSERT INTO bot_glossary_terms (term, term_key, meaning, meaning_key, faction, author_id, author_name, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+           WHERE NOT EXISTS (SELECT 1 FROM bot_glossary_terms WHERE term_key = ?2 AND meaning_key = ?4 AND status = 'rejected')
+             AND (SELECT COUNT(*) FROM bot_glossary_terms WHERE author_id = ?6 AND created_at >= ?9) < ?10
            ON CONFLICT (term_key, meaning_key, faction) DO NOTHING RETURNING id`,
         )
-        .bind(t.term, termKey(t.term), t.meaning, termKey(t.meaning), t.faction ?? "", t.authorId, t.authorName, t.createdAt)
+        .bind(t.term, termKey(t.term), t.meaning, meaningKey(t.meaning), t.faction ?? "", t.authorId, t.authorName, t.createdAt, t.since, t.perDay)
         .first<{ id: number }>();
       return row?.id ?? null;
     },
@@ -74,7 +83,8 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
 
     async reviewTerm(id, status, reviewerId, at) {
       const res = await db
-        .prepare("UPDATE bot_glossary_terms SET status = ?2, reviewed_by = ?3, reviewed_at = ?4 WHERE id = ?1")
+        // Only once: a second moderator pressing the other button at the same moment changes nothing.
+        .prepare("UPDATE bot_glossary_terms SET status = ?2, reviewed_by = ?3, reviewed_at = ?4 WHERE id = ?1 AND status = 'active'")
         .bind(id, status, reviewerId, at)
         .run();
       return (res.meta.changes ?? 0) > 0;

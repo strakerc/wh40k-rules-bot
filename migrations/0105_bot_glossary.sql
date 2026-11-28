@@ -5,7 +5,7 @@ CREATE TABLE bot_glossary_terms (
   term          TEXT NOT NULL,            -- as the member wrote it, e.g. "PB"
   term_key      TEXT NOT NULL,            -- lower-cased, single-spaced: the same term however it is typed
   meaning       TEXT NOT NULL,            -- e.g. "Plaguebearers"
-  meaning_key   TEXT NOT NULL,
+  meaning_key   TEXT NOT NULL,            -- lower-cased, punctuation dropped
   faction       TEXT NOT NULL DEFAULT '', -- faction key from glossaryData.ts, '' for every army
   author_id     TEXT NOT NULL,            -- 'forgotten' once its author used /forget-me
   author_name   TEXT NOT NULL,
@@ -14,6 +14,6 @@ CREATE TABLE bot_glossary_terms (
   reviewed_at   TEXT,
   created_at    TEXT NOT NULL
 );
--- The same meaning can't be added twice, and a rejected one can't be added again.
+-- The same meaning can't be added twice for an army (and the insert refuses a meaning rejected for any army).
 CREATE UNIQUE INDEX bot_glossary_terms_unique ON bot_glossary_terms (term_key, meaning_key, faction);
 CREATE INDEX bot_glossary_terms_author ON bot_glossary_terms (author_id, created_at);

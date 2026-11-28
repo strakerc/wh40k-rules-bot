@@ -14,7 +14,7 @@ import {
   truncate,
   type Interaction,
 } from "./discord";
-import { checkMemberTerm, factionName, Glossary, resolveFaction, termKey, type GlossaryEntry } from "./glossary";
+import { checkMemberTerm, factionName, Glossary, meaningKey, resolveFaction, type GlossaryEntry } from "./glossary";
 import { TERMS_PER_DAY, toEntry, type GlossaryStore } from "./glossaryStore";
 import { escapeMarkdown, renderTermAdded } from "./render";
 
@@ -69,7 +69,7 @@ async function add(i: Interaction, deps: GlossaryDeps): Promise<Response> {
   if (armyText && !faction) {
     return ephemeral(`I don't know the army "${escapeMarkdown(truncate(armyText, 40))}". Try its full name, like Chaos Daemons or Space Wolves, or leave it out.`);
   }
-  const known = Glossary.builtin.lookup(term).find((e) => termKey(e.meaning) === termKey(meaning));
+  const known = Glossary.builtin.lookup(term).find((e) => meaningKey(e.meaning) === meaningKey(meaning));
   if (known) return ephemeral(`I already know that one: ${describe(known)}`);
 
   const user = invoker(i);
@@ -78,7 +78,9 @@ async function add(i: Interaction, deps: GlossaryDeps): Promise<Response> {
     return ephemeral(`You've taught me ${TERMS_PER_DAY} terms today. That's plenty; try again tomorrow.`);
   }
   const name = displayName(i);
-  const id = await deps.glossary.addTerm({ term, meaning, faction: faction?.key ?? null, authorId: user.id, authorName: name, createdAt: deps.now() });
+  const id = await deps.glossary.addTerm({
+    term, meaning, faction: faction?.key ?? null, authorId: user.id, authorName: name, createdAt: deps.now(), since, perDay: TERMS_PER_DAY,
+  });
   if (id === null) return ephemeral("Someone already taught me that (or a moderator turned it down).");
   return json({
     type: ResponseType.CHANNEL_MESSAGE,
@@ -93,8 +95,12 @@ async function review(i: Interaction, deps: GlossaryDeps): Promise<Response> {
   const t = Number.isInteger(id) ? await deps.glossary.getTerm(id) : null;
   if (!t) return ephemeral("That term is no longer on record.");
   const status = kind === "gok" ? "verified" : "rejected";
-  await deps.glossary.reviewTerm(id, status, invoker(i).id, deps.now());
-  const label = status === "verified" ? `✅ Verified by ${displayName(i)}` : `❌ Rejected by ${displayName(i)}`;
+  let label = status === "verified" ? `✅ Verified by ${displayName(i)}` : `❌ Rejected by ${displayName(i)}`;
+  if (!(await deps.glossary.reviewTerm(id, status, invoker(i).id, deps.now()))) {
+    // Someone else got there first: show what actually stands.
+    const now = await deps.glossary.getTerm(id);
+    label = now?.status === "verified" ? "✅ Already verified" : now?.status === "rejected" ? "❌ Already rejected" : "Already reviewed";
+  }
   // Replace the buttons with the outcome so it can't be reviewed twice by accident.
   return json({
     type: ResponseType.UPDATE_MESSAGE,

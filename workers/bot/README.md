@@ -17,7 +17,8 @@ Members write `Can my PBs...` or `Smurfs vs Custards`. Before searching, the bot
 - The built-in dictionary is `src/glossaryData.ts`: army acronyms and nicknames, unit abbreviations within each army, and game terms. Fix or extend it with a PR.
 - Terms spelled like everyday words (`WE`, `AS`, `IF`, `AM`) only match in capitals, so "we" stays "we".
 - A term with several meanings (`BT` is Black Templars or a Bloodthirster) is narrowed by the armies the question names; general game terms (`WS` = Weapon Skill) stay possible alongside.
-- Members' terms (`bot_glossary_terms`) are used straight away and marked unverified to Claude until a moderator verifies them; rejected terms are never used and can't be added again. One member can add 20 a day. After `/forget-me` their terms stay but no longer say who added them.
+- Members' terms (`bot_glossary_terms`) reach Claude straight away, marked unverified. Only once a moderator verifies one is it also spelled out in the search and shown in the public footer. Rejected terms are never used and can't be added again (for any army). One member can add 20 a day; terms can't be everyday or rules words ("charge", "unit") or army names, and meanings are plain text (no links).
+- `/forget-me` deletes a member's unreviewed terms; reviewed ones stay without their name. (The card already posted in the channel stays, like any message.)
 - Each army also has a few good-natured community jokes (`lore`), which the announcer may use about the armies a member plays (from the roster). They are never used for rulings.
 
 ## How it learns

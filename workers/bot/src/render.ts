@@ -167,8 +167,12 @@ export function withQuestion(body: DiscordMessageBody, userId: string, question:
 /** "Read PB as Plaguebearers · ", so members can see (and fix with /glossary add) how their shorthand was read. */
 export function readAs(ctx: Context): string {
   if (!ctx.terms?.length) return "";
-  const parts = ctx.terms.map((t) => `${t.text} = ${t.meanings.map((m) => m.meaning).join(" or ")}`);
-  return `${truncate(`Read ${parts.join(", ")}`, 300)} · `;
+  // Members' unverified terms are only shown to Claude, never in the public reply.
+  const parts = ctx.terms.flatMap((t) => {
+    const sure = t.meanings.filter((m) => m.verified);
+    return sure.length ? [`${t.text} = ${sure.map((m) => m.meaning).join(" or ")}`] : [];
+  });
+  return parts.length ? `${truncate(`Read ${parts.join(", ")}`, 300)} · ` : "";
 }
 
 export function renderAnswer(answerId: string, answer: Answer, ctx: Context): DiscordMessageBody {

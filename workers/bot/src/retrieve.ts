@@ -74,9 +74,11 @@ export async function retrieve(question: string, search: Search, store: Store, g
   // "Can PBs..." is searched as "Can PBs (Plaguebearers)...", so slang finds the right datasheets and notes.
   const { text, hits: terms } = glossary.expand(question);
   const vector = await search.embed(text);
+  // Notes are embedded from the question as members wrote it, so they are searched the same way.
+  const noteVector = text === question ? vector : await search.embed(question);
   const [ruleHits, noteHits] = await Promise.all([
     search.queryRules(vector, RULES_TOP_K),
-    search.queryNotes(vector, NOTES_QUERY_K),
+    search.queryNotes(noteVector, NOTES_QUERY_K),
   ]);
 
   const order = new Map(ruleHits.map((h, i) => [h.id, i]));
