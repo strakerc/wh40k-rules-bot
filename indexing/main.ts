@@ -6,6 +6,7 @@ import { pdfLoader, r2Archive, restCardStore, restDeps, restJobStore } from "./d
 import { CATEGORY as FP_CATEGORY, updatesAndFaqPages, keptWhole } from "./factionPacks";
 import { CATEGORY as RI_CATEGORY, cardLoader, checkRapidIngress, type Card } from "./rapidIngress";
 import { runIndexing, summary } from "./run";
+import { CATEGORY as WP_CATEGORY } from "./wahapedia";
 
 function required(name: string): string {
   const v = process.env[name];
@@ -56,7 +57,7 @@ const open: Parameters<typeof restDeps>[1] = async (doc) =>
   : doc.category === FP_CATEGORY && !keptWhole(doc.title) ? updatesAndFaqPages(await openPdf(doc))
   : openPdf(doc);
 
-const report = await runIndexing(restDeps(cf, open), restJobStore(cf), {
+const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category: WP_CATEGORY, only: false }), {
   chunkBudget: budget,
   force,
   log: (line) => console.log(oneLine(line)),

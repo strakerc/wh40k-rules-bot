@@ -1,0 +1,304 @@
+import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { bodySize, chunkPages } from "../../workers/ingest/src/chunk";
+import {
+  EXPORT_FILES, buildFactionDocs, errataIso, fromMarkdown, htmlToLines, missionPages, parseCsv, parseMissionPage, slugify, toMarkdown,
+  versionFor, type Export,
+} from "../wahapedia";
+import { docLoader, docPath, reconcile, syncWahapedia, type Manifest, type WahaStore } from "../wahapediaSync";
+
+// Made-up rows in the export's format (no real rules text).
+const csv = (header: string, rows: string[][]) => [header + "|", ...rows.map((r) => r.join("|") + "|")].join("\r\n") + "\r\n";
+const R = "https://wahapedia.ru/wh40k11ed";
+
+const files: Record<string, string> = {
+  Factions: csv("id|name|link", [["XX", "Test Marines", `${R}/factions/test-marines`], ["YY", "Other Folk", `${R}/factions/other-folk`]]),
+  Source: csv("id|name|type|edition|version|errata_date|errata_link", [
+    ["1", "Test Marines", "Faction Pack", "11", "1.2", "14.10.2026 0:00:00", ""],
+    ["2", "Test Marines (Warhammer Legends)", "Faction Pack", "11", "", "01.01.0001 0:00:00", ""],
+  ]),
+  Detachments: csv("id|faction_id|name|legend|type|dp|force_disposition", [
+    ["D1", "XX", "Hammer Host", "<p class=\"ShowFluff\">Fluff</p>", "", "2", "Take and Hold"],
+    ["D2", "XX", "Ship Squad", "", "Boarding Actions", "", ""],
+  ]),
+  Detachment_abilities: csv("id|faction_id|name|legend|description|detachment|detachment_id", [
+    ["A1", "XX", "Hammer Blow", "", "Friendly units get <b>+1</b> to wound.<ul><li>One</li><li>Two</li></ul>", "Hammer Host", "D1"],
+  ]),
+  Stratagems: csv("faction_id|name|id|type|cp_cost|legend|turn|phase|detachment|detachment_id|description", [
+    ["XX", "BIG SWING", "S1", "Hammer Host – Battle Tactic Stratagem", "1", "", "Your turn", "Fight phase", "Hammer Host", "D1", "<b>WHEN:</b> Fight phase.<br><br><b>EFFECT:</b> Hit harder."],
+    ["XX", "BOARD IT", "S2", "Boarding Actions – Strategic Ploy Stratagem", "1", "", "Your turn", "Any phase", "Hammer Host", "D1", "Board."],
+  ]),
+  Enhancements: csv("faction_id|name|id|cost|detachment|detachment_id|upgrade|legend|description|support_leader", [
+    ["XX", "Shiny Helm", "E1", "20", "Hammer Host", "D1", "false", "", "Bearer has a 4+ save.", "LEADER: Captain model only."],
+  ]),
+  Abilities: csv("id|name|legend|faction_id|description", [
+    ["F1", "Oath of Testing", "", "XX", "Re-roll hit rolls against one target."],
+    ["C1", "Deep Strike", "", "", "Core text."],
+  ]),
+  Datasheets: csv("id|name|faction_id|source_id|legend|role|loadout|transport|virtual|is_support|leader_head|leader_footer|damaged_w|damaged_description|link", [
+    ["U1", "Test Squad", "XX", "1", "", "Battleline", "<b>Every model is equipped with:</b> 1 bolt rifle.", "", "false", "false", "", "", "", "", `${R}/factions/test-marines/Test-Squad`],
+    ["U2", "Test Captain", "XX", "1", "", "Characters", "", "", "false", "false", "", "", "1-3", "-1 to hit.", `${R}/factions/test-marines/Test-Captain`],
+    ["U3", "Old Squad", "XX", "2", "", "", "", "", "false", "false", "", "", "", "", `${R}/factions/test-marines/Old-Squad`],
+  ]),
+  Datasheets_abilities: csv("datasheet_id|line|ability_id|model|name|description|type|parameter", [
+    ["U1", "2", "F1", "", "", "", "Faction", ""],
+    ["U1", "1", "C1", "", "", "", "Core", ""],
+    ["U1", "3", "", "", "Steady Aim", "Re-roll ones.", "Datasheet", ""],
+  ]),
+  Datasheets_keywords: csv("datasheet_id|keyword|model|is_faction_keyword", [["U1", "Infantry", "", "false"], ["U1", "Test Marines", "", "true"]]),
+  Datasheets_models: csv("datasheet_id|line|name|M|T|Sv|inv_sv|inv_sv_descr|W|Ld|OC|base_size|base_size_descr", [
+    ["U1", "1", "Tester", "6\"", "4", "3+", "-", "", "2", "6+", "2", "32mm", ""],
+    ["U2", "1", "Test Captain", "6\"", "4", "3+", "4", "", "5", "6+", "1", "40mm", ""],
+  ]),
+  Datasheets_options: csv("datasheet_id|line|button|description", [["U1", "1", "•", "1 model can take a <b>flamer</b>."]]),
+  Datasheets_wargear: csv("datasheet_id|line|line_in_wargear|dice|name|description|range|type|A|BS_WS|S|AP|D", [
+    ["U1", "2", "1", "", "Chainsword", "", "Melee", "Melee", "3", "3", "4", "-1", "1"],
+    ["U1", "1", "1", "", "Bolt rifle", "ASSAULT, HEAVY", "24\"", "Ranged", "2", "3", "4", "-1", "1"],
+  ]),
+  Datasheets_unit_composition: csv("datasheet_id|line|description", [["U1", "1", "5-10 Tester models"]]),
+  Datasheets_leader: csv("leader_id|attached_id", [["U2", "U1"]]),
+};
+const exportOf = (f = files): Export => Object.fromEntries(Object.entries(EXPORT_FILES).map(([k, file]) => [k, parseCsv(f[file] ?? "")])) as Export;
+
+describe("parseCsv", () => {
+  it("reads the header and rows, dropping the trailing separator", () => {
+    expect(parseCsv("﻿id|name|\r\n1|One|\r\n2|Two|\r\n")).toEqual([{ id: "1", name: "One" }, { id: "2", name: "Two" }]);
+  });
+
+  it("joins a row whose field has a line break", () => {
+    expect(parseCsv("id|text|\r\n1|line one\nline two|\r\n")).toEqual([{ id: "1", text: "line one\nline two" }]);
+  });
+});
+
+describe("htmlToLines", () => {
+  it("turns lists into bullets and drops fluff and markup", () => {
+    expect(htmlToLines('<p class="ShowFluff legend">Fluff</p>Do <b>this</b> &amp; that:<ul><li>One</li><li>Two</li></ul>')).toEqual(["Do this & that:", "• One", "• Two"]);
+  });
+});
+
+describe("errataIso and slugify", () => {
+  it("reads Wahapedia dates and ignores its no-errata date", () => {
+    expect(errataIso("14.10.2026 0:00:00")).toBe("2026-10-14");
+    expect(errataIso("01.01.0001 0:00:00")).toBeNull();
+  });
+
+  it("makes safe file names", () => {
+    expect(slugify("Ûthar the Destined")).toBe("uthar-the-destined");
+    expect(slugify("../../etc")).toBe("etc");
+  });
+});
+
+describe("buildFactionDocs", () => {
+  const docs = buildFactionDocs(exportOf());
+  const byId = new Map(docs.map((d) => [d.objectId, d]));
+
+  it("makes army rules, detachment and datasheet documents, skipping Boarding Actions and Legends", () => {
+    expect([...byId.keys()].sort()).toEqual(["wp::army::XX", "wp::det::D1", "wp::unit::U1", "wp::unit::U2"]);
+    expect(byId.get("wp::det::D1")).toMatchObject({ title: "Wahapedia: Test Marines - Hammer Host", url: `${R}/factions/test-marines`, errataDate: "2026-10-14" });
+    expect(byId.get("wp::unit::U1")!.url).toBe(`${R}/factions/test-marines/Test-Squad`);
+  });
+
+  it("writes the detachment's rule, enhancements and stratagems under their own headings", () => {
+    const md = toMarkdown(byId.get("wp::det::D1")!);
+    expect(md).toContain("### Detachment: Hammer Host\nForce Disposition: Take and Hold. Detachment Points: 2.");
+    expect(md).toContain("### Detachment rule: Hammer Blow\nFriendly units get +1 to wound.\n• One\n• Two");
+    expect(md).toContain("### Enhancement: Shiny Helm (20 pts)\nLEADER: Captain model only.\nBearer has a 4+ save.");
+    expect(md).toContain("### Stratagem: BIG SWING (1CP)\nHammer Host – Battle Tactic Stratagem, Your turn, Fight phase\nWHEN: Fight phase.\nEFFECT: Hit harder.");
+    expect(md).not.toContain("BOARD IT");
+    expect(md).not.toContain("Fluff");
+  });
+
+  it("writes a datasheet's profiles, weapons, abilities and who can lead it", () => {
+    const md = toMarkdown(byId.get("wp::unit::U1")!);
+    expect(md).toContain('### Test Squad\nTester: M 6", T 4, Sv 3+, W 2, Ld 6+, OC 2; base 32mm\nKeywords: Infantry\nFaction keywords: Test Marines');
+    expect(md).toContain('### Wargear\nBolt rifle: Range 24", A 2, BS 3+, S 4, AP -1, D 1 [ASSAULT, HEAVY]\nChainsword: Melee, A 3, WS 3+, S 4, AP -1, D 1');
+    expect(md).toContain("### Abilities\nSteady Aim: Re-roll ones.\nCore: Deep Strike\nFaction: Oath of Testing");
+    expect(md).toContain("Wargear option: 1 model can take a flamer.");
+    expect(md).toContain("Can be led by: Test Captain.");
+    const captain = toMarkdown(byId.get("wp::unit::U2")!);
+    expect(captain).toContain("invulnerable save 4+");
+    expect(captain).toContain("Leader: this model can be attached to Test Squad.");
+    expect(captain).toContain("Damaged (1-3): -1 to hit.");
+  });
+
+  it("chunks one heading at a time, with the heading as the citation section", () => {
+    const page = { page: 1, lines: byId.get("wp::det::D1")!.lines };
+    const { chunks } = chunkPages("wp::det::D1", "v1", [page], bodySize([page]), null);
+    expect(chunks.map((c) => c.heading)).toEqual(["Detachment: Hammer Host", "Detachment rule: Hammer Blow", "Enhancement: Shiny Helm (20 pts)", "Stratagem: BIG SWING (1CP)"]);
+  });
+});
+
+describe("Markdown", () => {
+  it("round-trips, escaping body lines that look like headings or comments", () => {
+    const lines = [{ text: "Heading", size: 14 }, { text: "# not a heading", size: 10 }, { text: "<!-- not a comment", size: 10 }, { text: "\\slash", size: 10 }];
+    const md = toMarkdown({ objectId: "wp::army::XX", title: "T", url: "u", path: "x.md", lines, errataDate: null });
+    expect(fromMarkdown(md)).toEqual(lines);
+  });
+});
+
+const missionHtml = `<html><body><div>Contents</div><h1 class="page_header">Mission Deck 2026-27</h1><div>Books Contents FAQ</div>
+  <h2 id="Books" class="outline_header_book">Books</h2><table><tr><td>Mission Deck</td></tr></table>
+  <h3 class="outline_header_book">FAQ</h3><div class="faq"><table><tr><td class="faq_Q">Q:</td><td><i>Can I do the thing?</i></td></tr><tr><td class="faq_A">A:</td><td><div>Yes.</div></td></tr></table></div>
+  <h3 class="outline_header">Chapter Approved Battles</h3><div>Battles go like this, in order.</div><div>1</div><h3>Muster Armies</h3><div>Muster as the Core Rules say.</div>
+  <h3 class="outline_header mission_header">Mission Generator</h3><div>Pick things</div><select><option>A</option></select>
+  <h2 id="Primary-Mission-deck">Primary Mission deck</h2>
+  ${Array.from({ length: 12 }, (_, i) => `<div class="cgCardCA7"><div class="ca7Head"><div class="ca7HeadText"><div class="ca7Name">CARD ${i}</div><div class="ca7Type">Primary Mission</div></div></div><p class="ShowFluff ca7Legend">Fluff ${i}</p><div class="ca7Body"><div class="caPmHdr">ANY BATTLE ROUND</div><div class="caPmScore"><span>OR</span><span>For each objective.</span><span class="caPmVP">${i}VP</span></div></div><div class="ca7FdOpp"><div class="ca7FdLbl">Opponent</div></div></div>`).join("")}
+  <script>var x = "<h2>nope</h2>";</script>
+  <!--noindex--><div class="tooltip_templates"><h3>FAQ</h3>hidden</div></body></html>`;
+
+describe("parseMissionPage", () => {
+  const doc = parseMissionPage(`${R}/the-rules/mission-deck-2026-27`, missionHtml)!;
+  const md = toMarkdown(doc);
+
+  it("keeps the sequence, FAQ and cards, and drops furniture, the generator and fluff", () => {
+    expect(doc).toMatchObject({ objectId: "wp::mission::mission-deck-2026-27", title: "Wahapedia: Mission Deck 2026-27", path: "missions/mission-deck-2026-27.md" });
+    expect(md).toContain("### FAQ\nQ: Can I do the thing?\nA: Yes.");
+    expect(md).toContain("### Chapter Approved Battles\nBattles go like this, in order.\n### Chapter Approved Battles: Muster Armies\nMuster as the Core Rules say.");
+    expect(md).toContain("### Primary Mission deck: CARD 3\nPrimary Mission\nANY BATTLE ROUND\nOR For each objective. 3VP");
+    for (const gone of ["Contents", "Books", "Mission Generator", "Pick things", "Fluff", "Opponent", "nope", "hidden", "\n1\n"]) expect(md).not.toContain(gone);
+  });
+
+  it("finds the newest mission deck in the site map", () => {
+    const map = `<urlset><url><loc>${R}/the-rules/mission-deck-2025-26</loc><lastmod>a</lastmod></url><url><loc>${R}/the-rules/mission-deck-2026-27</loc><lastmod>b</lastmod></url><url><loc>${R}/the-rules/core-rules</loc></url></urlset>`;
+    expect(missionPages(map)).toEqual([{ url: `${R}/the-rules/mission-deck-2026-27`, lastmod: "b" }]);
+  });
+});
+
+// Enough faction documents to pass the "export looks complete" check.
+const bigExport = () => {
+  const rows = Array.from({ length: 220 }, (_, i) => [`U${i}`, `Unit ${i}`, "XX", "1", "", "", "", "", "false", "false", "", "", "", "", `${R}/factions/test-marines/Unit-${i}`]);
+  const header = "id|name|faction_id|source_id|legend|role|loadout|transport|virtual|is_support|leader_head|leader_footer|damaged_w|damaged_description|link";
+  const models = rows.map((r) => [r[0]!, "1", r[1]!, "6\"", "4", "3+", "", "", "2", "6+", "2", "", ""]);
+  return { ...files, Datasheets: csv(header, rows), Datasheets_models: csv("datasheet_id|line|name|M|T|Sv|inv_sv|inv_sv_descr|W|Ld|OC|base_size|base_size_descr", models) };
+};
+
+function fakeSite(f: Record<string, string>, update = "2026-11-23 01:43:36") {
+  const requests: string[] = [];
+  const site: Record<string, string> = {
+    [`${R}/Last_update.csv`]: csv("last_update", [[update]]),
+    [`${R}/SiteMap.xml`]: `<urlset><url><loc>${R}/the-rules/mission-deck-2026-27</loc><lastmod>2026-11-13</lastmod></url></urlset>`,
+    [`${R}/the-rules/mission-deck-2026-27/`]: missionHtml,
+    ...Object.fromEntries(Object.entries(f).map(([k, v]) => [`${R}/${k}.csv`, v])),
+  };
+  const get = (async (url: string, init?: RequestInit) => {
+    requests.push(url);
+    expect((init?.headers as Record<string, string>)["user-agent"]).toMatch(/^wh40k-rules-bot/);
+    const body = site[url];
+    return { ok: body !== undefined, status: body === undefined ? 404 : 200, url, text: async () => body ?? "" } as Response;
+  }) as typeof fetch;
+  return { get, requests };
+}
+
+describe("syncWahapedia", () => {
+  const sleep = async () => {};
+
+  it("writes Markdown and a manifest, then checks at most daily and only re-reads on a new export", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const site = fakeSite(bigExport());
+    const t0 = new Date("2026-11-28T03:00:00Z");
+    const first = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => t0 });
+    expect(first.report).toMatchObject({ factions: "refreshed", missions: "refreshed", warnings: [] });
+    expect(first.report.added.length).toBe(Object.keys(first.manifest.docs).length);
+    const entry = first.manifest.docs["wp::unit::U5"]!;
+    expect(entry).toMatchObject({ path: "test-marines/units/unit-5-u5.md", firstSeen: "2026-11-28", errataDate: "2026-10-14" });
+    const md = await readFile(docPath(dir, entry.path), "utf8");
+    expect(versionFor(md)).toBe(entry.file);
+    const fileCount = Object.keys(EXPORT_FILES).length + 3; // the export, Last_update, the site map and the mission page
+    expect(site.requests.length).toBe(fileCount);
+
+    // Within the day: no requests at all.
+    const again = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T09:00:00Z") });
+    expect(again.report.skipped).toBe(true);
+    expect(site.requests.length).toBe(fileCount);
+
+    // Next day, same export date and site map: two requests, nothing changed.
+    const next = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-29T09:00:00Z") });
+    expect(next.report).toMatchObject({ factions: "unchanged", missions: "unchanged", added: [], changed: [], removed: [] });
+    expect(site.requests.length).toBe(fileCount + 2);
+  });
+
+  it("records changes and removals, and keeps the old documents when the export looks broken", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const big = bigExport();
+    await syncWahapedia(dir, { fetch: fakeSite(big).get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+
+    const changed = { ...big, Datasheets_models: big.Datasheets_models!.replace("U7|1|Unit 7|6\"", "U7|1|Unit 7|7\"") };
+    const res = await syncWahapedia(dir, { fetch: fakeSite(changed, "2026-11-29 00:00:00").get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
+    expect(res.report.changed).toEqual(["Wahapedia: Test Marines - Unit 7"]);
+    expect(res.manifest.docs["wp::unit::U7"]!.firstSeen).toBe("2026-11-29");
+    expect(res.manifest.docs["wp::unit::U8"]!.firstSeen).toBe("2026-11-28");
+
+    const broken = { ...big, Datasheets: csv("id|name|faction_id|source_id|link", []) };
+    const bad = await syncWahapedia(dir, { fetch: fakeSite(broken, "2026-11-30 00:00:00").get, sleep, now: () => new Date("2026-11-30T03:00:00Z") });
+    expect(bad.report.factions).toBe("failed");
+    expect(bad.report.warnings[0]).toMatch(/keeping the old ones/);
+    expect(bad.manifest.docs["wp::unit::U7"]).toBeDefined();
+    // A failed source is tried again next run, not a day later.
+    expect(bad.manifest.checkedAt).toBe("2026-11-29T03:00:00.000Z");
+    expect((await readdir(join(dir, "docs", "test-marines", "units"))).length).toBe(220);
+  });
+
+  it("only talks to wahapedia.ru", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const get = (async (url: string) => ({ ok: true, status: 200, url: "https://evil.example/x", text: async () => "" }) as Response) as typeof fetch;
+    const res = await syncWahapedia(dir, { fetch: get, sleep });
+    expect(res.report.warnings.join(" ")).toMatch(/redirected off Wahapedia/);
+  });
+});
+
+describe("docPath", () => {
+  it("refuses paths outside the docs folder", () => {
+    expect(() => docPath("/data", "../manifest.json")).toThrow(/Unsafe/);
+    expect(() => docPath("/data", "a/b.txt")).toThrow(/Unsafe/);
+    expect(docPath("/data", "a/b.md")).toBe("/data/docs/a/b.md");
+  });
+});
+
+function memoryStore(rows: Awaited<ReturnType<WahaStore["rows"]>> = []) {
+  const calls = { upserted: [] as string[], removed: [] as string[] };
+  const store: WahaStore = {
+    rows: async () => rows,
+    upsert: async (r) => void calls.upserted.push(...r.map((x) => x.objectId)),
+    remove: async (ids) => void calls.removed.push(...ids),
+  };
+  return { store, calls };
+}
+
+const manifest = (ids: string[]): Manifest => ({
+  exportUpdate: null, exportCheckedAt: null, missions: null, checkedAt: null,
+  docs: Object.fromEntries(ids.map((id) => [id, { title: id, url: "u", path: `${id.replace(/:/g, "-")}.md`, file: `f-${id}`, sha256: "s", firstSeen: "2026-11-28", errataDate: null }])),
+});
+const row = (id: string, file = `f-${id}`, removed: string | null = null) => ({ object_id: id, file, title: id, url: "u", last_updated: "2026-11-28", removed_at: removed });
+
+describe("reconcile", () => {
+  it("writes new, changed and revived rows, and removes rows no longer in the manifest", async () => {
+    const { store, calls } = memoryStore([row("a"), row("b", "old"), row("c", "f-c", "2026-11-01"), row("x"), ...["p", "q", "r", "s", "t", "u", "v", "w", "y", "z", "zz", "zzz"].map((id) => row(id))]);
+    const m = manifest(["a", "b", "c", "d", "p", "q", "r", "s", "t", "u", "v", "w", "y", "z", "zz", "zzz"]);
+    expect(await reconcile(m, store, "now")).toEqual({ upserted: 3, removed: 1 });
+    expect(calls.upserted.sort()).toEqual(["b", "c", "d"]);
+    expect(calls.removed).toEqual(["x"]);
+  });
+
+  it("refuses to remove a large share of documents unless forced", async () => {
+    const { store, calls } = memoryStore(["a", "b", "c", "d", "e"].map((id) => row(id)));
+    await expect(reconcile(manifest(["a"]), store, "now")).rejects.toThrow(/not removing any/);
+    expect(calls.removed).toEqual([]);
+    expect(await reconcile(manifest(["a"]), store, "now", true)).toEqual({ upserted: 0, removed: 4 });
+  });
+});
+
+describe("docLoader", () => {
+  it("opens the recorded version and refuses anything else", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const { manifest: m } = await syncWahapedia(dir, { fetch: fakeSite(bigExport()).get, sleep: async () => {} });
+    const entry = m.docs["wp::det::D1"]!;
+    const open = docLoader(dir, m);
+    const doc = { objectId: "wp::det::D1", title: entry.title, category: "wahapedia", file: entry.file, r2Key: "", url: entry.url, sha256: entry.sha256, removedAt: null };
+    const pdf = await open(doc);
+    expect(pdf.numPages).toBe(1);
+    expect((await pdf.page(1)).lines[0]).toEqual({ text: "Detachment: Hammer Host", size: 14 });
+    await expect(open({ ...doc, file: "other" })).rejects.toThrow(/changed since/);
+  });
+});

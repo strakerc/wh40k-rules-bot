@@ -1,0 +1,306 @@
+// Keeps the Wahapedia documents (see wahapedia.ts) up to date in the private data repository and
+// in D1, and opens them for the indexer.
+//
+// The data repository holds manifest.json and one Markdown file per document under docs/. The
+// "Refresh Wahapedia rules" workflow in that repository runs this code from the public repo,
+// commits what changed, and so keeps a history of every rules change. Its logs are private.
+
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
+import type { PdfHandle } from "../workers/ingest/src/extract";
+import type { IndexDoc } from "../workers/ingest/src/indexer";
+import type { Cloudflare } from "./cloudflare";
+import {
+  BASE, CATEGORY, EXPORT_FILES, ROOT, buildFactionDocs, exportUrl, fromMarkdown, missionPages, parseCsv, parseMissionPage,
+  sha256, toMarkdown, versionFor, type Export, type ExportKey, type WahaDoc,
+} from "./wahapedia";
+
+/** No user agent of a browser, and nothing that identifies the people using the bot. */
+const USER_AGENT = "wh40k-rules-bot/1.0 (rules index; daily)";
+/** Look at the site at most this often (it says when the export last changed, so a check is two requests). */
+export const CHECK_EVERY_MS = 20 * 3600_000;
+/** Read everything again after this long even if Wahapedia says nothing changed. */
+export const FULL_REFRESH_MS = 7 * 24 * 3600_000;
+/** An export that yields far fewer documents than last time looks like a site change, not an update. */
+const MIN_KEPT_SHARE = 0.8;
+const MIN_FACTION_DOCS = 200;
+/** Removing more than this share of live documents from D1 at once needs FORCE. */
+const MAX_REMOVED_SHARE = 0.2;
+
+export interface ManifestDoc {
+  title: string;
+  url: string;
+  path: string;
+  file: string;
+  sha256: string;
+  /** When this version of the text first appeared (ISO date). */
+  firstSeen: string;
+  errataDate: string | null;
+}
+
+export interface Manifest {
+  exportUpdate: string | null;
+  exportCheckedAt: string | null;
+  missions: { url: string; lastmod: string | null; checkedAt: string } | null;
+  checkedAt: string | null;
+  docs: Record<string, ManifestDoc>;
+}
+
+export const emptyManifest = (): Manifest => ({ exportUpdate: null, exportCheckedAt: null, missions: null, checkedAt: null, docs: {} });
+
+/** One polite request: our user agent, a timeout, at least a second since the last one, and only ever wahapedia.ru. */
+export function politeFetcher(get: typeof fetch = fetch, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  let last = 0;
+  return async (url: string): Promise<string> => {
+    if (!url.startsWith(`${BASE}/`)) throw new Error(`Not a Wahapedia address: ${url}`);
+    const wait = last + 1000 - Date.now();
+    if (last && wait > 0) await sleep(wait);
+    last = Date.now();
+    const res = await get(url, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) throw new Error(`${url} returned HTTP ${res.status}`);
+    if (res.url && !res.url.startsWith(`${BASE}/`)) throw new Error(`${url} redirected off Wahapedia`);
+    return res.text();
+  };
+}
+
+/** Where a document's Markdown lives; refuses anything that would land outside docs/. */
+export function docPath(dataDir: string, rel: string): string {
+  const root = resolve(dataDir, "docs");
+  const full = resolve(root, rel);
+  if (!full.startsWith(root + sep) || !full.endsWith(".md")) throw new Error(`Unsafe document path: ${rel}`);
+  return full;
+}
+
+export async function loadManifest(dataDir: string): Promise<Manifest> {
+  try {
+    return { ...emptyManifest(), ...(JSON.parse(await readFile(join(dataDir, "manifest.json"), "utf8")) as Partial<Manifest>) };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return emptyManifest();
+    throw err;
+  }
+}
+
+async function saveManifest(dataDir: string, m: Manifest) {
+  await mkdir(dataDir, { recursive: true });
+  const docs = Object.fromEntries(Object.entries(m.docs).sort(([a], [b]) => a.localeCompare(b)));
+  await writeFile(join(dataDir, "manifest.json"), JSON.stringify({ ...m, docs }, null, 1) + "\n");
+}
+
+export interface SyncOptions {
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => Date;
+  /** Read Wahapedia again even if it was checked within the day. */
+  force?: boolean;
+  log?: (line: string) => void;
+}
+
+export interface SyncReport {
+  skipped: boolean;
+  factions: "unchanged" | "refreshed" | "failed";
+  missions: "unchanged" | "refreshed" | "failed";
+  added: string[];
+  changed: string[];
+  removed: string[];
+  warnings: string[];
+}
+
+const isMission = (id: string) => id.startsWith("wp::mission::");
+
+/**
+ * Replaces one group of documents (the faction export, or the mission page) in the manifest and
+ * the docs folder: writes new and changed Markdown, deletes what the group no longer has.
+ */
+async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) => boolean, docs: WahaDoc[], today: string, report: SyncReport) {
+  const seen = new Set<string>();
+  for (const doc of docs) {
+    if (seen.has(doc.objectId)) continue;
+    seen.add(doc.objectId);
+    const md = toMarkdown(doc);
+    const file = versionFor(md);
+    const prev = m.docs[doc.objectId];
+    if (prev?.file === file && prev.path === doc.path && prev.title === doc.title && prev.url === doc.url && prev.errataDate === doc.errataDate) continue;
+    const full = docPath(dataDir, doc.path);
+    if (prev && prev.path !== doc.path) await rm(docPath(dataDir, prev.path), { force: true });
+    await mkdir(dirname(full), { recursive: true });
+    await writeFile(full, md);
+    m.docs[doc.objectId] = {
+      title: doc.title, url: doc.url, path: doc.path, file, sha256: sha256(md),
+      firstSeen: prev?.file === file ? prev.firstSeen : today, errataDate: doc.errataDate,
+    };
+    if (!prev) report.added.push(doc.title);
+    else if (prev.file !== file) report.changed.push(doc.title);
+  }
+  for (const [id, prev] of Object.entries(m.docs)) {
+    if (!inGroup(id) || seen.has(id)) continue;
+    await rm(docPath(dataDir, prev.path), { force: true });
+    delete m.docs[id];
+    report.removed.push(prev.title);
+  }
+}
+
+/**
+ * Brings the data repository up to date with Wahapedia: at most once a day, two small requests
+ * say whether the export or the mission page changed, and only then are they read again
+ * (twenty-odd files, one a second). A source that fails leaves its documents as they were.
+ */
+export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Promise<{ manifest: Manifest; report: SyncReport }> {
+  const now = opts.now ?? (() => new Date());
+  const log = opts.log ?? (() => {});
+  const m = await loadManifest(dataDir);
+  const report: SyncReport = { skipped: false, factions: "unchanged", missions: "unchanged", added: [], changed: [], removed: [], warnings: [] };
+  const at = now();
+  const age = (iso: string | null | undefined) => (iso ? at.getTime() - Date.parse(iso) : Infinity);
+  if (!opts.force && age(m.checkedAt) < CHECK_EVERY_MS) {
+    report.skipped = true;
+    return { manifest: m, report };
+  }
+  const page = politeFetcher(opts.fetch, opts.sleep);
+  const today = at.toISOString().slice(0, 10);
+
+  try {
+    const update = parseCsv(await page(exportUrl("Last_update")))[0]?.last_update ?? null;
+    if (!update) throw new Error("Last_update.csv has no date");
+    if (opts.force || update !== m.exportUpdate || age(m.exportCheckedAt) >= FULL_REFRESH_MS) {
+      const exp = {} as Export;
+      for (const [key, file] of Object.entries(EXPORT_FILES) as [ExportKey, string][]) exp[key] = parseCsv(await page(exportUrl(file)));
+      const docs = buildFactionDocs(exp);
+      const before = Object.keys(m.docs).filter((id) => !isMission(id)).length;
+      if (docs.length < MIN_FACTION_DOCS || docs.length < before * MIN_KEPT_SHARE) {
+        throw new Error(`the export gave only ${docs.length} documents (had ${before}); keeping the old ones`);
+      }
+      await applyGroup(dataDir, m, (id) => !isMission(id), docs, today, report);
+      report.factions = "refreshed";
+    }
+    m.exportUpdate = update;
+    m.exportCheckedAt = at.toISOString();
+  } catch (err) {
+    report.factions = "failed";
+    report.warnings.push(`Wahapedia faction export: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  try {
+    const [deck] = missionPages(await page(`${ROOT}/SiteMap.xml`));
+    if (!deck) throw new Error("the site map lists no mission deck page");
+    const prev = m.missions;
+    if (opts.force || !prev || prev.url !== deck.url || prev.lastmod !== deck.lastmod || age(prev.checkedAt) >= FULL_REFRESH_MS) {
+      const doc = parseMissionPage(deck.url, await page(`${deck.url}/`));
+      if (!doc) throw new Error(`${deck.url} has no mission deck on it`);
+      await applyGroup(dataDir, m, isMission, [doc], today, report);
+      report.missions = "refreshed";
+    }
+    m.missions = { url: deck.url, lastmod: deck.lastmod, checkedAt: at.toISOString() };
+  } catch (err) {
+    report.missions = "failed";
+    report.warnings.push(`Wahapedia mission deck: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  // A failed source is tried again on the next run rather than a day later.
+  if (report.factions !== "failed" && report.missions !== "failed") m.checkedAt = at.toISOString();
+  await saveManifest(dataDir, m);
+  log(`Wahapedia: factions ${report.factions}, missions ${report.missions}; ${report.added.length} added, ${report.changed.length} changed, ${report.removed.length} removed`);
+  return { manifest: m, report };
+}
+
+export interface DocRow {
+  objectId: string;
+  title: string;
+  slug: string;
+  file: string;
+  url: string;
+  createdAt: string;
+  lastUpdated: string;
+  sha256: string;
+}
+
+export interface WahaStore {
+  /** Every Wahapedia document row in D1, removed ones included. */
+  rows(): Promise<{ object_id: string; file: string; title: string; url: string; last_updated: string | null; removed_at: string | null }[]>;
+  upsert(rows: DocRow[], at: string): Promise<void>;
+  /** Marks documents removed and deletes their chunks and vectors. */
+  remove(ids: string[], at: string): Promise<void>;
+}
+
+export function rowFor(id: string, d: ManifestDoc): DocRow {
+  const slug = d.path.replace(/\.md$/, "").replace(/\//g, "--").slice(0, 120);
+  return { objectId: id, title: d.title, slug, file: d.file, url: d.url, createdAt: d.firstSeen, lastUpdated: d.errataDate ?? d.firstSeen, sha256: d.sha256 };
+}
+
+/** Makes D1's Wahapedia rows match the manifest. Returns how many rows were written and removed. */
+export async function reconcile(m: Manifest, store: WahaStore, at: string, force = false): Promise<{ upserted: number; removed: number }> {
+  const rows = new Map((await store.rows()).map((r) => [r.object_id, r]));
+  const want = Object.entries(m.docs).map(([id, d]) => rowFor(id, d));
+  const stale = want.filter((w) => {
+    const r = rows.get(w.objectId);
+    return !r || r.removed_at !== null || r.file !== w.file || r.title !== w.title || r.url !== w.url || r.last_updated !== w.lastUpdated;
+  });
+  const live = [...rows.values()].filter((r) => r.removed_at === null);
+  const gone = live.filter((r) => !m.docs[r.object_id]).map((r) => r.object_id);
+  if (!force && gone.length > Math.max(3, live.length * MAX_REMOVED_SHARE)) {
+    throw new Error(`Would remove ${gone.length} of ${live.length} Wahapedia documents; not removing any (run with FORCE=sync to allow it)`);
+  }
+  if (stale.length) await store.upsert(stale, at);
+  if (gone.length) await store.remove(gone, at);
+  return { upserted: stale.length, removed: gone.length };
+}
+
+/** Opens a document for the indexer from the data repository, only if it is the version D1 describes. */
+export function docLoader(dataDir: string, m: Manifest): (doc: IndexDoc) => Promise<PdfHandle> {
+  return async (doc) => {
+    const entry = m.docs[doc.objectId];
+    if (!entry || entry.file !== doc.file) throw new Error("Wahapedia document changed since it was recorded; it is picked up after the next refresh");
+    const md = await readFile(docPath(dataDir, entry.path), "utf8");
+    if (versionFor(md) !== entry.file) throw new Error("Wahapedia document file doesn't match its manifest entry");
+    const page = { page: 1, lines: fromMarkdown(md) };
+    return { numPages: 1, page: async () => page, close: async () => {} };
+  };
+}
+
+const ROWS_PER_INSERT = 11; // 9 bound columns each; D1 allows 100 parameters
+const IDS_PER_STATEMENT = 90;
+
+/** WahaStore over the Cloudflare REST API. */
+export function restWahaStore(cf: Pick<Cloudflare, "query" | "deleteVectors">): WahaStore {
+  return {
+    async rows() {
+      return cf.query("SELECT object_id, file, title, url, last_updated, removed_at FROM documents WHERE category = ?1", [CATEGORY]);
+    },
+
+    async upsert(rows, at) {
+      for (let i = 0; i < rows.length; i += ROWS_PER_INSERT) {
+        const batch = rows.slice(i, i + ROWS_PER_INSERT);
+        const values = batch
+          .map((_, j) => {
+            const p = (k: number) => `?${j * 9 + k}`;
+            return `(${p(1)}, ${p(2)}, ${p(3)}, '${CATEGORY}', ${p(4)}, ${p(5)}, NULL, ${p(6)}, ${p(7)}, '', ${p(8)}, ${p(9)}, NULL)`;
+          })
+          .join(", ");
+        const params = batch.flatMap((r) => [r.objectId, r.title, r.slug, r.file, r.url, r.createdAt, r.lastUpdated, r.sha256, at]);
+        await cf.query(
+          `INSERT INTO documents (object_id, title, slug, category, file, url, file_size, created_at, last_updated, r2_key, sha256, fetched_at, removed_at)
+           VALUES ${values}
+           ON CONFLICT (object_id) DO UPDATE SET title = excluded.title, slug = excluded.slug, category = excluded.category,
+             file = excluded.file, url = excluded.url, created_at = excluded.created_at, last_updated = excluded.last_updated,
+             sha256 = excluded.sha256, fetched_at = excluded.fetched_at, removed_at = NULL`,
+          params,
+        );
+      }
+    },
+
+    async remove(ids, at) {
+      for (let i = 0; i < ids.length; i += IDS_PER_STATEMENT) {
+        const batch = ids.slice(i, i + IDS_PER_STATEMENT);
+        const list = batch.map((_, j) => `?${j + 2}`).join(", ");
+        await cf.query(`UPDATE documents SET removed_at = ?1 WHERE object_id IN (${list}) AND category = '${CATEGORY}'`, [at, ...batch]);
+        const chunkIds = (await cf.query<{ id: string }>(`SELECT id FROM chunks WHERE doc_id IN (${batch.map((_, j) => `?${j + 1}`).join(", ")})`, batch)).map((r) => r.id);
+        // Vectors before their D1 rows, since the rows are how they're found.
+        for (let k = 0; k < chunkIds.length; k += IDS_PER_STATEMENT) {
+          const part = chunkIds.slice(k, k + IDS_PER_STATEMENT);
+          await cf.deleteVectors(part);
+          await cf.query(`DELETE FROM chunks WHERE id IN (${part.map((_, j) => `?${j + 1}`).join(", ")})`, part);
+        }
+        await cf.query(`DELETE FROM index_jobs WHERE object_id IN (${batch.map((_, j) => `?${j + 1}`).join(", ")})`, batch);
+      }
+    },
+  };
+}

@@ -61,7 +61,9 @@ function formatSource(s: Source): string {
     const head = [label, s.docTitle, s.heading].filter(Boolean).map((x) => inert(x!)).join(" | ");
     return `<source id="${s.key}" kind="unofficial-summary"${updated}>\n${head}\n${inert(s.text)}\n</source>`;
   }
-  const head = [s.docTitle, `page ${s.page}`, s.heading].filter(Boolean).map((x) => inert(x!)).join(" | ");
+  // Wahapedia pages have no page numbers.
+  const page = s.kind === "community-reference" ? null : `page ${s.page}`;
+  const head = [s.docTitle, page, s.heading].filter(Boolean).map((x) => inert(x!)).join(" | ");
   return `<source id="${s.key}" kind="${attr(s.kind ?? "other")}"${updated}>\n${head}\n${inert(s.text)}\n</source>`;
 }
 

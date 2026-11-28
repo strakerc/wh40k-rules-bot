@@ -22,7 +22,7 @@ export interface Source {
   page: number;
   heading: string | null;
   text: string;
-  url: string; // official PDF link opened at the page, or the summary's web page
+  url: string; // official PDF link opened at the page, or the summary's or Wahapedia's web page
   /** A community summary (Rapid Ingress), not Games Workshop text: it has no pages and official text beats it. */
   unofficial?: boolean;
   /** What kind of rules text this is: core rules, faction rules, a rules update or FAQ, and so on. */
@@ -114,6 +114,8 @@ export async function retrieve(question: string, search: Search, store: Store): 
 function toSource(c: ChunkRow, i: number): Source {
   const kind = classifyChunk(c);
   const unofficial = kind === "unofficial-summary";
+  // Summaries and Wahapedia are web pages: link the page itself, not a PDF page anchor.
+  const webPage = unofficial || kind === "community-reference";
   return {
     key: `S${i + 1}`,
     chunkId: c.id,
@@ -123,8 +125,7 @@ function toSource(c: ChunkRow, i: number): Source {
     page: c.page,
     heading: c.heading,
     text: c.text,
-    // Summaries are web pages: link the page itself, not a PDF page anchor.
-    url: unofficial ? c.url : pageUrl(c.url, c.page),
+    url: webPage ? c.url : pageUrl(c.url, c.page),
     ...(unofficial ? { unofficial: true } : {}),
     kind,
     updated: c.last_updated ?? null,
