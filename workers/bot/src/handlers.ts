@@ -21,6 +21,8 @@ import type { Answer } from "./answer";
 import { RefusedError } from "./answer";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
 import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed } from "./render";
+import type { MemberStore } from "./members";
+import { isRosterInteraction, rosterInteraction } from "./roster";
 import type { SourceRef, Store } from "./store";
 
 /** Everything the queue consumer needs to answer a /rules call. The token is valid for 15 minutes. */
@@ -54,11 +56,25 @@ export interface Deps {
   judgeRoleId?: string;
   /** When set, the bot only works in this server, so outside moderators can't verify notes. */
   allowedGuildId?: string;
+  members: MemberStore;
+  /** Pulls the server's member list into the roster; undefined when DISCORD_BOT_TOKEN isn't set. */
+  syncMembers?: () => Promise<number>;
 }
 
 export async function handle(i: Interaction, deps: Deps): Promise<Response> {
   if (i.type !== InteractionType.PING && deps.allowedGuildId && i.guild_id !== deps.allowedGuildId) {
     return ephemeral("This bot isn't set up for this server.");
+  }
+  // Keep the roster's names current. Never blocks or fails the reply.
+  const user = i.member?.user;
+  // The roster is for the one locked server; without the lock nothing is recorded.
+  if (user && i.guild_id && i.guild_id === deps.allowedGuildId) {
+    deps.defer(deps.members.seen({ id: user.id, username: user.username, globalName: user.global_name, nick: i.member?.nick }, deps.now())
+      .catch((err) => console.error(JSON.stringify({ event: "member_seen_failed", error: String(err) }))));
+  }
+  if (isRosterInteraction(i)) {
+    if (!deps.allowedGuildId) return ephemeral("The roster needs ALLOWED_GUILD_ID set to this server.");
+    return rosterInteraction(i, deps);
   }
   switch (i.type) {
     case InteractionType.PING:

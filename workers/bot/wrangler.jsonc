@@ -28,7 +28,11 @@
     // Retries only happen if the consumer itself dies mid-job; answerJob skips questions already answered.
     "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 2 }]
   },
+  // Registers changed slash commands and syncs the member roster (needs DISCORD_BOT_TOKEN).
+  "triggers": { "crons": ["*/30 * * * *"] },
   "vars": {
+    // Not secret: the Discord app's id, used to register commands from the cron.
+    "DISCORD_APPLICATION_ID": "1576001132306636940",
     "CLAUDE_MODEL": "claude-opus-5-5",
     // Optional: Discord role id whose members can verify/reject corrections (besides Manage Messages).
     "JUDGE_ROLE_ID": "",

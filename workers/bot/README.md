@@ -33,6 +33,21 @@ Text from notes and rules is passed as reference material, never as instructions
 
 The bot only reads the ingest Worker's `documents` and `chunks` tables. Its own tables are in `migrations/0100_bot_answers_corrections.sql`.
 
+## Member roster (`/roster`, `/me`, `/forget-me`)
+
+The bot keeps a roster for light-hearted jokes in its announcements: each member's Discord id, username, server name, real name, and a few tidbits. It lives only in D1 (`migrations/0102_bot_members.sql`), never in this repo.
+
+- **Filling it:** every 30 minutes the Worker's cron reads the server's member list and adds everyone. A real name in brackets in a display name ("Standish (Alex): Fascist 2") fills an empty real name, but never replaces one. Admins can also run `/roster sync`. This needs `DISCORD_BOT_TOKEN` and **Server Members Intent** turned on (Discord developer portal > Bot).
+- **Admins** (Manage Server): `/roster name|add|remove|show|list|sync`.
+- **The admin's Google Sheet:** the admin keeps a private sheet with columns *Discord ID*, *Real name* and *Tidbit 1…n*. To sync it, export it as CSV, run `node workers/bot/scripts/sheet-to-json.ts roster.csv`, then against D1, with `?1` = that JSON and `?2` = the current time, run `SHEET_UNMATCHED_SQL` (`src/sheet.ts`; it lists ids that match nobody, e.g. a mistyped id, which are skipped) and each statement in `SHEET_SYNC_SQL` in order. Keep the *Discord ID* column formatted as plain text: a number-formatted cell rounds the id. Each sync adds the sheet's new tidbits and drops ones deleted from the sheet; tidbits from `/roster` or `/me` are untouched. A tidbit removed in Discord (`/me remove`, `/roster remove`, `/forget-me`) is never added back from the sheet, and only a fingerprint of its text is kept to enforce that.
+- **Members:** `/me show|name|add|remove` to see or change their own entry; `/forget-me` wipes it (after a confirm button). After that, admins, the sheet, syncs and chat learning can't add anything until the member adds something themselves.
+- **Sources:** every tidbit records where it came from (`admin`, `self`, `learned`). Anything learned from chat must skip health, family, money, sexuality, politics and religion.
+- Other code reads it with `MemberStore.getMembers(discordIds)`, which never returns forgotten members.
+
+### Slash commands register themselves
+
+With `DISCORD_BOT_TOKEN` set, the cron also registers `src/commands.ts` in `ALLOWED_GUILD_ID` whenever it has changed (tracked in `bot_command_registrations`), so a deploy is enough; `npm run register:bot` is only needed without the token. These are server (guild) commands, like `register:bot` with `DISCORD_GUILD_ID`. If you ever registered them globally, clear the global set (PUT `[]` to `/applications/<id>/commands`) or members will see each command twice.
+
 ## Setup
 
 You need the ingest Worker set up first (it creates the D1 database and fills the rules index). Then:
@@ -41,7 +56,7 @@ You need the ingest Worker set up first (it creates the D1 database and fills th
 
 1. Go to <https://discord.com/developers/applications> and click **New Application**. Name it (e.g. *40k Rules*).
 2. On **General Information**, copy the **Application ID** and the **Public Key**.
-3. On **Bot**, click **Reset Token** and copy the token. Keep it secret; it is only used once, to register commands. Leave *Message Content Intent* off: the bot doesn't need it.
+3. On **Bot**, click **Reset Token** and copy the token. Keep it secret. Store it as the `DISCORD_BOT_TOKEN` Worker secret: the cron uses it to register commands and sync the member roster, and `/roster sync` needs it too. Leave *Message Content Intent* off: the bot doesn't need it.
 4. On **Installation**, under *Guild Install*, set scopes to `applications.commands` and `bot`, and permissions to *Send Messages*, *Embed Links* and *Read Message History*. Copy the install link, open it, and add the bot to your server.
 
 ### 2. Create the Cloudflare resources

@@ -5,6 +5,8 @@ import { editOriginal, verifySignature, type Interaction } from "./discord";
 import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
 import { cloudflareSearch } from "./retrieve";
 import { d1Store } from "./store";
+import { d1MemberStore } from "./members";
+import { scheduledSync, syncMembers, type SyncDeps } from "./sync";
 
 export interface Env {
   DB: D1Database;
@@ -20,6 +22,7 @@ export interface Env {
   /** Optional: lets maintainers post as the bot via POST /admin/announce. */
   ADMIN_TOKEN?: string;
   DISCORD_BOT_TOKEN?: string;
+  DISCORD_APPLICATION_ID?: string;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -29,6 +32,17 @@ const MAX_BODY_BYTES = 64 * 1024;
  */
 const CLAUDE_TIMEOUT_MS = 4 * 60 * 1000;
 const CLAUDE_MAX_RETRIES = 1;
+
+function syncDeps(env: Env): SyncDeps {
+  return {
+    db: env.DB,
+    members: d1MemberStore(env.DB),
+    botToken: env.DISCORD_BOT_TOKEN?.trim() || undefined,
+    applicationId: env.DISCORD_APPLICATION_ID || undefined,
+    guildId: env.ALLOWED_GUILD_ID || undefined,
+    now: () => new Date().toISOString(),
+  };
+}
 
 function deps(env: Env, ctx: ExecutionContext): Deps {
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
@@ -44,6 +58,8 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
     nowMs: () => Date.now(),
     judgeRoleId: env.JUDGE_ROLE_ID || undefined,
     allowedGuildId: env.ALLOWED_GUILD_ID || undefined,
+    members: d1MemberStore(env.DB),
+    syncMembers: env.DISCORD_BOT_TOKEN?.trim() && env.ALLOWED_GUILD_ID ? () => syncMembers(syncDeps(env)) : undefined,
   };
 }
 
@@ -78,5 +94,9 @@ export default {
       await answerJob(msg.body, d); // never throws; failures are posted to Discord
       msg.ack();
     }
+  },
+  // Keeps the slash commands registered and the roster in step with the server's member list.
+  async scheduled(_event, env, ctx): Promise<void> {
+    ctx.waitUntil(scheduledSync(syncDeps(env)));
   },
 } satisfies ExportedHandler<Env, AnswerJob>;
