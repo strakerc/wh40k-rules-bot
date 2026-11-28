@@ -51,7 +51,7 @@ function world(docs: IndexDoc[], pdfs: Record<string, Uint8Array>) {
     planRows: async () =>
       docs.map((d): PlanRow => {
         const j = jobs.get(d.objectId);
-        return { objectId: d.objectId, file: d.file, jobFile: j?.file ?? null, status: j?.status ?? null, attempts: j?.attempts ?? 0, nextPage: j?.nextPage ?? 1 };
+        return { objectId: d.objectId, file: d.file, jobFile: j?.file ?? null, status: j?.status ?? null, attempts: j?.attempts ?? 0, nextPage: j?.nextPage ?? 1, updatedAt: null };
       }),
     giveUp: async (a) => void Object.assign(jobs.get(a.objectId)!, { status: "failed", error: a.error }),
     start: async ({ msg, resetAttempts, countAttempt }) => {

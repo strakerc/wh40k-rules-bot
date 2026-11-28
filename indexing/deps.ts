@@ -23,13 +23,14 @@ export function isPdf(data: Uint8Array): boolean {
 
 export interface PdfSource {
   fetch?: typeof fetch;
-  /** Called once per version, after the bytes are checked, to archive them and record the hash. */
+  /** Called once per version (and again if its bytes change), to archive them and record the hash. */
   archive(doc: IndexDoc, data: Uint8Array<ArrayBuffer>, hash: string): Promise<void>;
+  warn?(line: string): void;
 }
 
 /**
  * Downloads the exact version a document row describes from the official site,
- * checks it is a PDF and, once a hash is on record, that it is the same file.
+ * checks it is a PDF and archives it unless the same bytes are already on record.
  * The bytes are kept for the rest of the run, so later ranges don't download again.
  */
 export function pdfLoader(source: PdfSource): (doc: IndexDoc) => Promise<PdfHandle> {
@@ -44,8 +45,11 @@ export function pdfLoader(source: PdfSource): (doc: IndexDoc) => Promise<PdfHand
       data = new Uint8Array(await res.arrayBuffer());
       if (!isPdf(data)) throw new Error("Downloaded file is not a PDF");
       const hash = sha256(data);
-      if (doc.sha256 && doc.sha256 !== hash) throw new Error("Downloaded PDF does not match the stored hash for this version");
-      if (!doc.sha256) await source.archive(doc, data, hash);
+      if (doc.sha256 !== hash) {
+        // Unexpected (GW gives each upload a new name), but the official file is the truth.
+        if (doc.sha256) source.warn?.(`${doc.title}: the official PDF changed without a new filename; archiving it again`);
+        await source.archive(doc, data, hash);
+      }
       cache.clear(); // one document at a time; don't hold every faction pack in memory
       cache.set(key, data);
     }
@@ -169,12 +173,13 @@ export function restJobStore(cf: Cloudflare): JobStore {
     },
 
     async planRows() {
-      const rows = await cf.query<{ object_id: string; file: string; job_file: string | null; status: string | null; attempts: number; next_page: number }>(
-        `SELECT d.object_id, d.file, j.file AS job_file, j.status, COALESCE(j.attempts, 0) AS attempts, COALESCE(j.next_page, 1) AS next_page
+      const rows = await cf.query<{ object_id: string; file: string; job_file: string | null; status: string | null; attempts: number; next_page: number; updated_at: string | null }>(
+        `SELECT d.object_id, d.file, j.file AS job_file, j.status, COALESCE(j.attempts, 0) AS attempts,
+                COALESCE(j.next_page, 1) AS next_page, j.updated_at
          FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id
          WHERE d.removed_at IS NULL ORDER BY d.object_id`,
       );
-      return rows.map((r) => ({ objectId: r.object_id, file: r.file, jobFile: r.job_file, status: r.status, attempts: r.attempts, nextPage: r.next_page }));
+      return rows.map((r) => ({ objectId: r.object_id, file: r.file, jobFile: r.job_file, status: r.status, attempts: r.attempts, nextPage: r.next_page, updatedAt: r.updated_at }));
     },
 
     async giveUp(a) {

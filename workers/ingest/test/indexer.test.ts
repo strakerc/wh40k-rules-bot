@@ -119,7 +119,7 @@ describe("indexRange", () => {
 });
 
 describe("planIndexing", () => {
-  const base = { objectId: "a", file: "f2", jobFile: "f2", status: "done", attempts: 0, nextPage: 1 };
+  const base = { objectId: "a", file: "f2", jobFile: "f2", status: "done", attempts: 0, nextPage: 1, updatedAt: "2026-01-01T00:00:00Z" };
   const summary = (plan: ReturnType<typeof planIndexing>) =>
     plan.map((p) => (p.kind === "queue" ? [p.msg.objectId, p.msg.fromPage, p.resetAttempts, p.countAttempt] : [p.objectId, "give-up"]));
 
@@ -145,6 +145,12 @@ describe("planIndexing", () => {
   it("finishes half-done documents before starting new ones", () => {
     const plan = planIndexing([{ ...base, objectId: "new", status: null, jobFile: null }, { ...base, objectId: "half", status: "paused", nextPage: 30 }]);
     expect(summary(plan).map((r) => r[0])).toEqual(["half", "new"]);
+  });
+
+  it("leaves a pending document alone while another run may still be on it", () => {
+    const now = Date.parse("2026-01-01T00:30:00Z");
+    expect(planIndexing([{ ...base, status: "pending", nextPage: 5 }], now)).toEqual([]);
+    expect(summary(planIndexing([{ ...base, status: "pending", nextPage: 5 }], now + 60 * 60_000))).toEqual([["a", 5, false, true]]);
   });
 
   it("leaves done and skipped documents alone", () => {

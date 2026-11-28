@@ -2,7 +2,7 @@ import { fetchFeed } from "./feed";
 import { formatFailure, formatReport } from "./discord";
 import { deliverPending } from "./notify";
 import {
-  claimMessage, loadDocuments, markNotified, markRemoved, markRestored, pendingRuns, pendingPdf, releaseMessage, saveDocument,
+  claimMessage, loadDocuments, markNotified, markRemoved, markRestored, pendingRuns, preparePdf, releaseMessage, saveDocument,
 } from "./store";
 import { runSync } from "./sync";
 
@@ -36,7 +36,7 @@ async function sync(env: Env) {
       {
         fetchFeed: () => fetchFeed(feedOptions(env)),
         loadDocuments: () => loadDocuments(env.DB),
-        preparePdf: async (entry) => pendingPdf(entry),
+        preparePdf: (entry) => preparePdf(entry),
         saveDocument: (entry, stored) => saveDocument(env.DB, entry, stored, now()),
         markRemoved: (objectId) => markRemoved(env.DB, objectId, now()),
         markRestored: (objectId) => markRestored(env.DB, objectId),

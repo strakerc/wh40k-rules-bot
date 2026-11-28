@@ -33,13 +33,14 @@ describe("pdfLoader", () => {
     expect(s.archived).toEqual([{ key: doc.r2Key, hash: sha256(pdf) }]);
   });
 
-  it("skips archiving when the version already has a hash, and checks it", async () => {
+  it("skips archiving when the same bytes are on record, and re-archives changed bytes", async () => {
     const pdf = await makePdf([[{ text: "RULE", size: 16 }]]);
     const s = await setup(pdf);
     await (await s.load({ ...doc, sha256: sha256(pdf) })).close();
     expect(s.archived).toEqual([]);
     const t = await setup(pdf);
-    await expect(t.load({ ...doc, sha256: "0".repeat(64) })).rejects.toThrow(/does not match/);
+    await (await t.load({ ...doc, sha256: "0".repeat(64) })).close();
+    expect(t.archived).toEqual([{ key: doc.r2Key, hash: sha256(pdf) }]);
   });
 
   it("rejects an error page served instead of a PDF", async () => {

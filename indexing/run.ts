@@ -56,9 +56,19 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
   const queued: { next: IndexMessage | null } = { next: null };
   const d = counting(deps, (n) => (report.chunks += n), (m) => (queued.next = m));
 
+  // Bookkeeping that fails (D1 down past its retries) is logged, not thrown, so the run
+  // still reaches its summary. A job left "pending" is picked up again later.
+  const safely = async (what: string, f: () => Promise<void>) => {
+    try {
+      await f();
+    } catch (err) {
+      log(`Could not record ${what}: ${message(err)}`);
+    }
+  };
+
   for (const action of actions) {
     if (action.kind === "give-up") {
-      await jobs.giveUp(action);
+      await safely(`giving up on ${title(action.objectId)}`, () => jobs.giveUp(action));
       report.gaveUp.push(title(action.objectId));
       log(`Gave up on ${title(action.objectId)}: ${action.error}`);
       continue;
@@ -70,9 +80,9 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
     }
 
     const name = title(action.msg.objectId);
-    await jobs.start(action);
     let msg: IndexMessage = action.msg;
     try {
+      await jobs.start(action);
       for (;;) {
         queued.next = null;
         const outcome = await indexRange(d, msg, opts.index ?? DEFAULT_INDEX_OPTIONS);
@@ -82,7 +92,7 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
           break;
         }
         if (outcome !== "continued" || !queued.next) {
-          log(`${name}: ${outcome}`);
+          log(`Left ${name} (${outcome})`);
           break;
         }
         msg = queued.next;
@@ -96,12 +106,12 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
       }
     } catch (err) {
       if (err instanceof BudgetError) {
-        await jobs.pause(msg.objectId, msg.file, msg.fromPage);
+        await safely(`the pause of ${name}`, () => jobs.pause(msg.objectId, msg.file, msg.fromPage));
         report.paused.push(name);
         report.stoppedOnBudget = true;
         log(`Paused ${name} at page ${msg.fromPage}: ${err.message}`);
       } else {
-        await jobs.fail(msg.objectId, msg.file, message(err));
+        await safely(`the failure of ${name}`, () => jobs.fail(msg.objectId, msg.file, message(err)));
         report.failed.push({ title: name, error: message(err) });
         log(`Failed ${name} at page ${msg.fromPage}: ${message(err)}`);
       }

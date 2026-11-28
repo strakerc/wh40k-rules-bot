@@ -125,13 +125,16 @@ export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: Index
     await pdf.close();
   }
 
+  // Chunks go to D1 first: cleanup finds a version's vectors through its D1 rows, so a
+  // range that stops part-way (out of embedding budget, say) never leaves vectors behind
+  // that nothing can find. A chunk without a vector is simply not searchable yet.
+  await deps.saveChunks(chunks);
   for (let i = 0; i < chunks.length; i += opts.embedBatch) {
     const batch = chunks.slice(i, i + opts.embedBatch);
     const vectors = await deps.embed(batch.map((c) => embeddingText(doc.title, c)));
     if (vectors.length !== batch.length) throw new Error(`Embedding returned ${vectors.length} vectors for ${batch.length} chunks`);
     await deps.upsertVectors(batch.map((c, j) => ({ id: c.id, values: vectors[j]!, metadata: { doc_id: c.docId, page: c.page } })));
   }
-  await deps.saveChunks(chunks);
 
   // The document may have been updated or removed while we parsed: undo our writes.
   if (!isCurrent(await deps.getDocument(msg.objectId), msg.file)) {
@@ -162,7 +165,11 @@ export interface PlanRow {
   status: string | null;
   attempts: number;
   nextPage: number;
+  updatedAt: string | null;
 }
+
+/** A "pending" job touched more recently than this may still be running elsewhere. */
+export const ACTIVE_MS = 70 * 60_000; // the workflow's 60-minute timeout, plus margin
 
 /** Attempts per document version, counting failures and runs that died mid-document. */
 export const MAX_ATTEMPTS = 3;
@@ -175,13 +182,13 @@ export type PlanAction =
  * Decides which live documents need (re)indexing and where to start:
  * - never indexed, or a new version: from page 1, with attempts reset;
  * - "paused" (a run stopped on its daily budget): resume, no attempt counted;
- * - "pending" (a run died part-way): resume, counting an attempt, and give up
- *   after MAX_ATTEMPTS so a PDF that keeps crashing shows as failed;
+ * - "pending" and untouched for ACTIVE_MS (a run died part-way): resume, counting
+ *   an attempt, and give up after MAX_ATTEMPTS so a PDF that keeps crashing shows
+ *   as failed. A recently touched pending job is left alone: another run (a manual
+ *   one, say) may be working on it;
  * - "failed" with attempts left: resume.
- * Runs never overlap (the workflow uses a concurrency group), so a pending
- * row at the start of a run always means the previous run stopped abruptly.
  */
-export function planIndexing(rows: PlanRow[]): PlanAction[] {
+export function planIndexing(rows: PlanRow[], now: number = Date.now()): PlanAction[] {
   const out: PlanAction[] = [];
   const resume = (r: PlanRow, countAttempt: boolean): PlanAction => ({
     kind: "queue", msg: { objectId: r.objectId, file: r.file, fromPage: r.nextPage }, resetAttempts: false, countAttempt,
@@ -194,6 +201,8 @@ export function planIndexing(rows: PlanRow[]): PlanAction[] {
     } else if (r.status === "failed" && r.attempts < MAX_ATTEMPTS) {
       out.push(resume(r, false));
     } else if (r.status === "pending") {
+      const touched = r.updatedAt ? Date.parse(r.updatedAt) : NaN;
+      if (now - touched < ACTIVE_MS) continue;
       out.push(
         r.attempts + 1 >= MAX_ATTEMPTS
           ? { kind: "give-up", objectId: r.objectId, file: r.file,

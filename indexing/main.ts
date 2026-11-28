@@ -31,7 +31,7 @@ const warn = (line: string) => {
   warnings.push(oneLine(line));
   console.log(`::warning::${oneLine(line)}`);
 };
-const report = await runIndexing(restDeps(cf, pdfLoader({ archive: r2Archive(cf, warn) })), restJobStore(cf), {
+const report = await runIndexing(restDeps(cf, pdfLoader({ archive: r2Archive(cf, warn), warn })), restJobStore(cf), {
   chunkBudget: budget,
   force,
   log: (line) => console.log(oneLine(line)),

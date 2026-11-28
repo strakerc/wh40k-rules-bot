@@ -19,12 +19,18 @@ export async function loadDocuments(db: D1Database): Promise<StoredDocument[]> {
 }
 
 /**
- * Where a new PDF version will live. The Worker doesn't download PDFs: hashing a 40 MB
- * faction pack would blow the free plan's 10 ms CPU limit. The indexing workflow
- * (indexing/) downloads each version, archives it in R2 under this key and fills in
- * sha256, which stays empty until then.
+ * Checks a new PDF version is downloadable (a HEAD request, so no body) and says where
+ * it will live. The Worker doesn't download PDFs: hashing a 40 MB faction pack would
+ * blow the free plan's 10 ms CPU limit. The indexing workflow (indexing/) downloads
+ * each version, archives it in R2 under this key and fills in sha256, which stays
+ * empty until then. A failed check keeps the document out of D1, so it is reported
+ * and retried next run.
  */
-export function pendingPdf(entry: DownloadEntry): { r2Key: string; sha256: string } {
+export async function preparePdf(entry: DownloadEntry, fetcher: typeof fetch = fetch): Promise<{ r2Key: string; sha256: string }> {
+  const res = await fetcher(entry.url, { method: "HEAD" });
+  if (!res.ok) throw new Error(`PDF download returned HTTP ${res.status}`);
+  const type = res.headers.get("content-type") ?? "";
+  if (/html/i.test(type)) throw new Error("Download link serves a web page, not a PDF");
   return { r2Key: r2KeyFor(entry), sha256: "" };
 }
 

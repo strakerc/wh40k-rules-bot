@@ -19,7 +19,7 @@ The [40k downloads page](https://www.warhammer-community.com/en-gb/downloads/war
 
 1. A cron trigger on the `wh40k-ingest` Worker (every 6 hours) reads the feed. A run with no changes makes one request.
 2. It compares each entry with the `documents` table in D1. A known id with a new filename is an update; an unknown id is new; an id missing from the feed is removed.
-3. New and updated documents are recorded in D1 (at most `MAX_DOWNLOADS_PER_RUN`, 20, per run; the rest roll over). The Worker doesn't download PDFs itself, so it stays inside the free plan's 10 ms CPU limit.
+3. New and updated documents are recorded in D1 once a HEAD request shows their PDF link works (at most `MAX_DOWNLOADS_PER_RUN`, 20, per run; the rest roll over). The Worker doesn't download PDFs itself, so it stays inside the free plan's 10 ms CPU limit.
 4. If `DISCORD_WEBHOOK_URL` is set, a summary with links to the official downloads is posted to Discord, including files that failed and runs that failed outright. Messages are saved with the run first, so a failed post is retried on the next run without repeats.
 
 An empty feed is treated as an error, never as "every rule was deleted".
