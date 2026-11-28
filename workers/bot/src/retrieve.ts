@@ -63,7 +63,7 @@ export const MAX_EXTRA_AMENDMENTS = 6;
 /**
  * A chunk this short is usually a whole rule under its own heading ("Unless otherwise stated, they can only do so from
  * the second battle round onwards."). Its embedding carries little, so it ranks below the longer rules around it even
- * when it is the line that decides the question. Short chunks next to a found chunk are added to it.
+ * when it is the line that decides the question. Short chunks next to a found chunk are added right after it.
  */
 export const SHORT_CHUNK_CHARS = 400;
 export const MAX_SHORT_NEIGHBOURS = 4;
@@ -158,13 +158,14 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
   const order = new Map(hits.map((h, i) => [h.id, i]));
   const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
   const top = all.slice(0, RULES_TOP_K);
-  const base = [...top, ...(await shortNeighbours(top, store))];
+  const base = await withShortNeighbours(top, store);
   const seen = new Set(base.map((c) => c.id));
-  const extra = all.slice(RULES_TOP_K).filter(isAmendment).slice(0, MAX_EXTRA_AMENDMENTS);
+  const extra = all.slice(RULES_TOP_K).filter((c) => !seen.has(c.id) && isAmendment(c)).slice(0, MAX_EXTRA_AMENDMENTS);
   extra.forEach((c) => seen.add(c.id));
 
   const room = MAX_EXTRA_AMENDMENTS - extra.length;
-  const official = base.filter((c) => classifyChunk(c) !== "unofficial-summary");
+  // Amendments are searched for the rules the question found, not for the short rules added beside them.
+  const official = top.filter((c) => classifyChunk(c) !== "unofficial-summary");
   const terms = ruleTerms(official.map((c) => c.heading));
   if (room > 0 && terms.length) {
     const baseDocs = new Set(official.map((c) => c.doc_id));
@@ -200,23 +201,35 @@ export function neighbourIds(id: string): string[] {
   return [`${prefix}:${page}:${i + 1}`, `${prefix}:${page + 1}:0`, ...(i > 0 ? [`${prefix}:${page}:${i - 1}`] : [])];
 }
 
-/** Short chunks next to the found ones, nearest the best hit first. Extra context only: a failed lookup adds none. */
-async function shortNeighbours(found: ChunkRow[], store: Store): Promise<ChunkRow[]> {
+/** Neighbours are only added beside rules text: in FAQs and rules updates every entry is short and about its own rule. */
+const NEIGHBOUR_KINDS = new Set(["core-rules", "faction-rules"]);
+
+/**
+ * The found chunks, each followed by the short chunks next to it (up to MAX_SHORT_NEIGHBOURS in all, nearest the
+ * best hit first). A short rule at the very end of the page before a found chunk is not looked for. Extra context
+ * only: a failed lookup adds none.
+ */
+async function withShortNeighbours(found: ChunkRow[], store: Store): Promise<ChunkRow[]> {
   const have = new Set(found.map((c) => c.id));
-  const wanted = [...new Set(found.flatMap((c) => neighbourIds(c.id)))].filter((id) => !have.has(id));
-  if (!wanted.length) return [];
+  const owner = new Map<string, string>(); // neighbour id -> the found chunk it is shown after
+  for (const c of found) {
+    if (!NEIGHBOUR_KINDS.has(classifyChunk(c))) continue;
+    for (const id of neighbourIds(c.id)) if (!have.has(id) && !owner.has(id)) owner.set(id, c.id);
+  }
+  if (!owner.size) return found;
   let rows: ChunkRow[] = [];
   try {
-    rows = await store.getChunks(wanted);
+    rows = await store.getChunks([...owner.keys()]);
   } catch (err) {
     console.error("neighbour lookup failed", err);
-    return [];
+    return found;
   }
-  const order = new Map(wanted.map((id, i) => [id, i]));
-  return rows
-    .filter((c) => c.text.length <= SHORT_CHUNK_CHARS)
-    .sort((a, b) => order.get(a.id)! - order.get(b.id)!)
+  const order = [...owner.keys()];
+  const kept = rows
+    .filter((c) => c.text.length <= SHORT_CHUNK_CHARS && NEIGHBOUR_KINDS.has(classifyChunk(c)))
+    .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
     .slice(0, MAX_SHORT_NEIGHBOURS);
+  return found.flatMap((c) => [c, ...kept.filter((k) => owner.get(k.id) === c.id)]);
 }
 
 /** Bindings-backed search: Workers AI for embeddings, Vectorize for both indexes. */

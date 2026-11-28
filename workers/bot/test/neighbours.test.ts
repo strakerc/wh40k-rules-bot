@@ -22,13 +22,13 @@ describe("neighbourIds", () => {
 });
 
 describe("retrieve with short neighbours", () => {
-  it("adds the one-line rule between two found rules, after the found ones", async () => {
+  it("adds the one-line rule between two found rules, right after the first of them", async () => {
     const repositioned = chunk("core:ab12:68:1", { heading: "REPOSITIONED UNITS 20.02", text: long });
     const arriving = chunk("core:ab12:69:0", { heading: "ARRIVING FROM STRATEGIC RESERVES 20.03", text: "Only from the second battle round onwards." });
     const ingress = chunk("core:ab12:69:1", { heading: "INGRESS MOVE 20.04", text: long });
     const { store, search } = setup([repositioned, arriving, ingress], [repositioned.id, ingress.id]);
     const ctx = await retrieve("can you uppy downy turn 1?", search, store);
-    expect(ctx.sources.map((s) => s.chunkId)).toEqual([repositioned.id, ingress.id, arriving.id]);
+    expect(ctx.sources.map((s) => s.chunkId)).toEqual([repositioned.id, arriving.id, ingress.id]);
   });
 
   it("leaves out long neighbours, ones already found and more than the limit", async () => {
@@ -37,9 +37,23 @@ describe("retrieve with short neighbours", () => {
     const longNext = chunk("core:ab12:1:0", { text: long });
     const { store, search } = setup([...found, ...shortNext, longNext], found.map((c) => c.id));
     const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);
-    expect(ids.slice(0, RULES_TOP_K)).toEqual(found.map((c) => c.id));
-    expect(ids.slice(RULES_TOP_K)).toEqual(shortNext.slice(0, MAX_SHORT_NEIGHBOURS).map((c) => c.id));
+    const added = shortNext.slice(0, MAX_SHORT_NEIGHBOURS);
+    expect(ids).toEqual(found.flatMap((c, i) => (i < MAX_SHORT_NEIGHBOURS ? [c.id, added[i]!.id] : [c.id])));
     expect(ids).not.toContain(longNext.id);
+  });
+
+  it("adds nothing beside FAQ entries, and lists a neighbour that is also a lower hit only once", async () => {
+    const faqDoc = { title: "Core Rules FAQ", heading: "FAQ" };
+    const faqHit = chunk("faq:cd34:3:2", { ...faqDoc, text: "Q: About Overwatch? A: Yes." });
+    const otherFaq = chunk("faq:cd34:3:3", { ...faqDoc, text: "Q: About Lone Operative? A: No." });
+    const rule = chunk("core:ab12:68:1", { heading: "REPOSITIONED UNITS 20.02", text: long });
+    const arriving = chunk("core:ab12:69:0", { heading: "ARRIVING FROM STRATEGIC RESERVES 20.03", text: "short" });
+    const filler = Array.from({ length: RULES_TOP_K - 2 }, (_, i) => chunk(`core:ab12:${100 + i * 10}:0`, { heading: `RULE ${i}`, text: long }));
+    const { store, search } = setup([faqHit, otherFaq, rule, arriving, ...filler], [faqHit.id, rule.id, ...filler.map((c) => c.id), arriving.id]);
+    const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).not.toContain(otherFaq.id);
+    expect(ids.filter((id) => id === arriving.id)).toHaveLength(1);
+    expect(ids.indexOf(arriving.id)).toBe(ids.indexOf(rule.id) + 1);
   });
 
   it("answers from the found rules when the neighbour lookup fails", async () => {
