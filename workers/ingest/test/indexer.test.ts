@@ -153,6 +153,11 @@ describe("planIndexing", () => {
     expect(summary(planIndexing([{ ...base, status: "pending", nextPage: 5 }], now + 60 * 60_000))).toEqual([["a", 5, false, true]]);
   });
 
+  it("keeps the given order among new documents (core rules are listed first)", () => {
+    const plan = planIndexing(["core", "b", "a"].map((objectId) => ({ ...base, objectId, status: null, jobFile: null })));
+    expect(summary(plan).map((r) => r[0])).toEqual(["core", "b", "a"]);
+  });
+
   it("leaves done and skipped documents alone", () => {
     expect(planIndexing([base, { ...base, status: "skipped" }])).toEqual([]);
   });

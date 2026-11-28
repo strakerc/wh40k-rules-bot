@@ -177,7 +177,9 @@ export function restJobStore(cf: Cloudflare): JobStore {
         `SELECT d.object_id, d.file, j.file AS job_file, j.status, COALESCE(j.attempts, 0) AS attempts,
                 COALESCE(j.next_page, 1) AS next_page, j.updated_at
          FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id
-         WHERE d.removed_at IS NULL ORDER BY d.object_id`,
+         WHERE d.removed_at IS NULL
+         -- Core Rules and the key downloads first: almost every question needs them. planIndexing keeps this order.
+         ORDER BY CASE d.category WHEN 'core-rules-and-key-downloads' THEN 0 ELSE 1 END, d.object_id`,
       );
       return rows.map((r) => ({ objectId: r.object_id, file: r.file, jobFile: r.job_file, status: r.status, attempts: r.attempts, nextPage: r.next_page, updatedAt: r.updated_at }));
     },
