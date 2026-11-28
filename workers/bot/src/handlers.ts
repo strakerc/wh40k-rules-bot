@@ -20,7 +20,7 @@ import {
 import type { Answer } from "./answer";
 import { RefusedError } from "./answer";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
-import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed } from "./render";
+import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed, withQuestion } from "./render";
 import type { MemberStore } from "./members";
 import { isRosterInteraction, rosterInteraction } from "./roster";
 import type { SourceRef, Store } from "./store";
@@ -138,7 +138,7 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
       await deps.store.finishAnswer({
         id, answer: answer.answer, sources, noteIds, confidence: answer.confidence, model: answer.model,
       });
-      body = renderAnswer(id, question, answer, ctx);
+      body = renderAnswer(id, answer, ctx);
       answered = true;
     }
   } catch (err) {
@@ -149,7 +149,7 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
   }
   let messageId: string;
   try {
-    messageId = (await deps.editOriginal(job.applicationId, job.token, body)).id;
+    messageId = (await deps.editOriginal(job.applicationId, job.token, withQuestion(body, job.userId, question))).id;
   } catch (err) {
     console.error(JSON.stringify({ event: "edit_failed", interaction: id, error: String(err) }));
     // Don't leave the member staring at "thinking…": fall back to a plain message.

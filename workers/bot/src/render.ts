@@ -48,10 +48,26 @@ export function buttons(answerId: string) {
   ];
 }
 
-export function renderAnswer(answerId: string, question: string, answer: Answer, ctx: Context): DiscordMessageBody {
+/** Discord's limit on a message's content. The quoted question gets most of it; the bot's own text the rest. */
+const CONTENT_LIMIT = 2000;
+const QUOTE_LIMIT = 1600;
+
+/**
+ * Quotes the question and who asked it above the bot's reply, so others in the channel can review it and weigh in.
+ * The asker is shown as a mention; replies are always sent with allowed_mentions empty, so nobody is pinged.
+ */
+export function withQuestion(body: DiscordMessageBody, userId: string, question: string): DiscordMessageBody {
+  const quoted = question.trim().split("\n").map((line) => `> ${line}`).join("\n");
+  // Truncate after quoting: a question of many short lines grows by two characters a line.
+  const header = truncate(`**<@${userId}> asked:**\n${quoted}`, QUOTE_LIMIT);
+  return { ...body, content: truncate(body.content ? `${header}\n\n${body.content}` : header, CONTENT_LIMIT) };
+}
+
+export function renderAnswer(answerId: string, answer: Answer, ctx: Context): DiscordMessageBody {
   const cited = ctx.sources.filter((s) => answer.sourceKeys.includes(s.key));
   const notes = ctx.notes.filter((n) => answer.noteKeys.includes(n.key));
-  const title = truncate(question, 256);
+  // The question itself is quoted above the embed (withQuestion), so the title is just a label.
+  const title = "Ruling";
   const footer = `${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn.`;
   const embedFields = [
     ...fields("References", cited.map(referenceLine)),

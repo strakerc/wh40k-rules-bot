@@ -28,6 +28,7 @@ describe("/rules", () => {
 
     expect(f.asked[0]!.ctx.sources[0]!.key).toBe("S1");
     const msg = f.edits[0] as any;
+    expect(msg.content).toBe("**<@u1> asked:**\n> Can I shoot a Lone Operative?");
     const refs = msg.embeds[0].fields[0];
     expect(refs.name).toBe("References");
     expect(refs.value).toContain("Core Rules: Lone Operative, p. 12");
@@ -51,6 +52,7 @@ describe("/rules", () => {
     await f.settle();
     expect(f.asked).toHaveLength(0);
     expect(f.edits[0]!.content).toContain("couldn't find any rules text");
+    expect(f.edits[0]!.content!.startsWith("**<@u1> asked:**\n> anything")).toBe(true);
   });
 
   it("posts an apology rather than leaving Discord stuck on 'thinking' when Claude fails", async () => {
