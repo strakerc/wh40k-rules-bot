@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": ["node"]
+  },
+  "include": ["./**/*.ts", "../workers/ingest/src/indexer.ts", "../workers/ingest/src/chunk.ts", "../workers/ingest/src/extract.ts"]
+}

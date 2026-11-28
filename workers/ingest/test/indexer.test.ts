@@ -48,7 +48,7 @@ function fakeEnv(doc0: IndexDoc, pdf: Uint8Array, opts: { existing?: Chunk[]; jo
   return { deps, chunks, vectors, queue, embedded, job: () => job, setDoc: (d: IndexDoc) => (doc = d) };
 }
 
-const doc: IndexDoc = { objectId: DOC, title: "Faction Pack: Death Guard", category: "faction-packs", file: "v2.pdf", r2Key: "k", removedAt: null };
+const doc: IndexDoc = { objectId: DOC, title: "Faction Pack: Death Guard", category: "faction-packs", file: "v2.pdf", r2Key: "k", url: "https://a/v2.pdf", sha256: "h", removedAt: null };
 
 describe("indexRange", () => {
   it("indexes a short document in one job, with headings and vectors", async () => {
@@ -119,32 +119,35 @@ describe("indexRange", () => {
 });
 
 describe("planIndexing", () => {
-  const base = { objectId: "a", file: "f2", jobFile: "f2", status: "done", attempts: 0, nextPage: 1, updatedAt: "2026-11-27T00:00:00Z" };
-  const now = Date.parse("2026-11-27T12:00:00Z");
+  const base = { objectId: "a", file: "f2", jobFile: "f2", status: "done", attempts: 0, nextPage: 1 };
   const summary = (plan: ReturnType<typeof planIndexing>) =>
     plan.map((p) => (p.kind === "queue" ? [p.msg.objectId, p.msg.fromPage, p.resetAttempts, p.countAttempt] : [p.objectId, "give-up"]));
 
   it("queues never-indexed and newly updated documents from page 1", () => {
-    const plan = planIndexing([{ ...base, status: null, jobFile: null }, { ...base, objectId: "b", jobFile: "f1" }], now, 10);
+    const plan = planIndexing([{ ...base, status: null, jobFile: null }, { ...base, objectId: "b", jobFile: "f1", nextPage: 40 }]);
     expect(summary(plan)).toEqual([["a", 1, true, false], ["b", 1, true, false]]);
   });
 
-  it("retries failures with attempts left, and resumes stalled jobs counting an attempt", () => {
+  it("resumes paused documents for free and counts an attempt for ones a run died on", () => {
     const plan = planIndexing([
-      { ...base, status: "failed", attempts: 1, nextPage: 26 },
-      { ...base, objectId: "b", status: "failed", attempts: 3 },
-      { ...base, objectId: "c", status: "pending", nextPage: 51 },
-      { ...base, objectId: "d", status: "pending", updatedAt: "2026-11-27T11:30:00Z" },
-    ], now, 10);
-    expect(summary(plan)).toEqual([["a", 26, false, false], ["c", 51, false, true]]);
+      { ...base, status: "paused", nextPage: 21 },
+      { ...base, objectId: "b", status: "pending", attempts: 1, nextPage: 41 },
+      { ...base, objectId: "c", status: "failed", attempts: 1, nextPage: 61 },
+      { ...base, objectId: "d", status: "failed", attempts: 3 },
+    ]);
+    expect(summary(plan)).toEqual([["a", 21, false, false], ["b", 41, false, true], ["c", 61, false, false]]);
   });
 
-  it("gives up on a job that keeps dying", () => {
-    expect(summary(planIndexing([{ ...base, status: "pending", attempts: 2 }], now, 10))).toEqual([["a", "give-up"]]);
+  it("gives up on a document that keeps killing the run", () => {
+    expect(summary(planIndexing([{ ...base, status: "pending", attempts: 2, nextPage: 5 }]))).toEqual([["a", "give-up"]]);
   });
 
-  it("leaves done and skipped documents alone and respects the limit", () => {
-    expect(planIndexing([base, { ...base, status: "skipped" }], now, 10)).toEqual([]);
-    expect(planIndexing([{ ...base, status: null }, { ...base, objectId: "b", status: null }], now, 1)).toHaveLength(1);
+  it("finishes half-done documents before starting new ones", () => {
+    const plan = planIndexing([{ ...base, objectId: "new", status: null, jobFile: null }, { ...base, objectId: "half", status: "paused", nextPage: 30 }]);
+    expect(summary(plan).map((r) => r[0])).toEqual(["half", "new"]);
+  });
+
+  it("leaves done and skipped documents alone", () => {
+    expect(planIndexing([base, { ...base, status: "skipped" }])).toEqual([]);
   });
 });

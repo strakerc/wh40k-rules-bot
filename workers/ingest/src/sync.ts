@@ -7,14 +7,15 @@ import type { SyncReport } from "./discord";
 export interface SyncDeps {
   fetchFeed(): Promise<DownloadEntry[]>;
   loadDocuments(): Promise<StoredDocument[]>;
-  storePdf(entry: DownloadEntry): Promise<{ r2Key: string; sha256: string }>;
+  /** Where this version's PDF is (or will be) kept. */
+  preparePdf(entry: DownloadEntry): Promise<{ r2Key: string; sha256: string }>;
   saveDocument(entry: DownloadEntry, stored: { r2Key: string; sha256: string }): Promise<void>;
   markRemoved(objectId: string): Promise<void>;
   markRestored(objectId: string): Promise<void>;
 }
 
 export interface SyncOptions {
-  /** Most PDFs to download in one run; the rest are picked up by the next run. */
+  /** Most new or changed documents to record in one run; the rest are picked up by the next run. */
   maxDownloads: number;
 }
 
@@ -23,8 +24,8 @@ function message(err: unknown): string {
 }
 
 /**
- * One check of the downloads feed. A document is only saved to D1 after its
- * PDF is safely in R2, so a failed or deferred download is retried next run.
+ * One check of the downloads feed. A document that fails or is deferred is not
+ * saved to D1, so the next run picks it up again.
  * Per-document failures are collected in report.errors and never abort the run.
  */
 export async function runSync(deps: SyncDeps, opts: SyncOptions): Promise<SyncReport & { feedCount: number }> {
@@ -54,7 +55,7 @@ export async function runSync(deps: SyncDeps, opts: SyncOptions): Promise<SyncRe
 
   for (const { entry, previousFile } of work.slice(0, limit)) {
     try {
-      const stored = await deps.storePdf(entry);
+      const stored = await deps.preparePdf(entry);
       await deps.saveDocument(entry, stored);
       if (previousFile === null) report.added.push(entry);
       else report.changed.push({ entry, previousFile });

@@ -11,7 +11,7 @@ function fakeDeps(feed: DownloadEntry[], docs: StoredDocument[], opts: { failPdf
   const deps: SyncDeps = {
     fetchFeed: async () => feed,
     loadDocuments: async () => docs,
-    storePdf: async (e) => {
+    preparePdf: async (e) => {
       if (opts.failPdf?.has(e.objectId)) throw new Error("PDF download returned HTTP 403");
       return { r2Key: `pdfs/${e.file}`, sha256: "abc" };
     },

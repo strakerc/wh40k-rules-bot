@@ -18,100 +18,14 @@ export async function loadDocuments(db: D1Database): Promise<StoredDocument[]> {
   }));
 }
 
-export async function sha256Hex(data: ArrayBuffer): Promise<string> {
-  return toHex(await crypto.subtle.digest("SHA-256", data));
-}
-
-const PDF_MAGIC = "%PDF-";
-
 /**
- * Streams one PDF into R2 while hashing it. Faction packs reach ~40 MB, so when
- * the size is known the file passes through in chunks and is never held whole.
- * The first bytes are checked before anything is written, so an error page
- * served with HTTP 200 can never overwrite a good copy.
+ * Where a new PDF version will live. The Worker doesn't download PDFs: hashing a 40 MB
+ * faction pack would blow the free plan's 10 ms CPU limit. The indexing workflow
+ * (indexing/) downloads each version, archives it in R2 under this key and fills in
+ * sha256, which stays empty until then.
  */
-export async function storePdf(
-  bucket: R2Bucket,
-  entry: DownloadEntry,
-  fetcher: typeof fetch = fetch,
-): Promise<{ r2Key: string; sha256: string; bytes: number }> {
-  const res = await fetcher(entry.url);
-  if (!res.ok) throw new Error(`PDF download returned HTTP ${res.status}`);
-  if (!res.body) throw new Error("PDF download had no body");
-  const r2Key = r2KeyFor(entry);
-  const options: R2PutOptions = {
-    httpMetadata: { contentType: "application/pdf" },
-    customMetadata: { objectId: entry.objectId, title: entry.title, lastUpdated: entry.lastUpdated ?? "" },
-  };
-
-  const body = await requirePdfHeader(res.body);
-  // Content-Length only matches the bytes we read when the body is not compressed.
-  const encoding = (res.headers.get("content-encoding") ?? "identity").toLowerCase();
-  const length = Number(res.headers.get("content-length"));
-  const streamable = encoding === "identity" && Number.isSafeInteger(length) && length > 0;
-
-  if (!streamable) {
-    const data = await new Response(body).arrayBuffer();
-    await bucket.put(r2Key, data, options);
-    return { r2Key, sha256: await sha256Hex(data), bytes: data.byteLength };
-  }
-
-  // One stream with natural backpressure: each chunk is hashed, then handed to R2.
-  const digest = new crypto.DigestStream("SHA-256");
-  const digestWriter = digest.getWriter();
-  const hashing = new TransformStream<Uint8Array, Uint8Array>({
-    async transform(chunk, controller) {
-      await digestWriter.write(chunk);
-      controller.enqueue(chunk);
-    },
-    async flush() {
-      await digestWriter.close();
-    },
-  });
-  const fixed = new FixedLengthStream(length);
-  await Promise.all([body.pipeThrough(hashing).pipeTo(fixed.writable), bucket.put(r2Key, fixed.readable, options)]);
-  return { r2Key, sha256: toHex(await digest.digest), bytes: length };
-}
-
-/** Reads just enough to check the PDF signature, then returns a stream of the whole body. */
-export async function requirePdfHeader(source: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
-  const reader = source.getReader();
-  const head: Uint8Array[] = [];
-  let size = 0;
-  while (size < PDF_MAGIC.length) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    head.push(value);
-    size += value.byteLength;
-  }
-  const first = new Uint8Array(Math.min(size, PDF_MAGIC.length));
-  let offset = 0;
-  for (const chunk of head) {
-    if (offset >= first.length) break;
-    first.set(chunk.subarray(0, first.length - offset), offset);
-    offset += Math.min(chunk.byteLength, first.length - offset);
-  }
-  if (String.fromCharCode(...first) !== PDF_MAGIC) {
-    await reader.cancel();
-    throw new Error("Downloaded file is not a PDF");
-  }
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of head) controller.enqueue(chunk);
-    },
-    async pull(controller) {
-      const { done, value } = await reader.read();
-      if (done) controller.close();
-      else controller.enqueue(value);
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
-}
-
-function toHex(buf: ArrayBuffer): string {
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+export function pendingPdf(entry: DownloadEntry): { r2Key: string; sha256: string } {
+  return { r2Key: r2KeyFor(entry), sha256: "" };
 }
 
 export async function saveDocument(

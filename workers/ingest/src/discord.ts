@@ -6,7 +6,7 @@ export interface SyncReport {
   restored: DownloadEntry[];
   removed: { title: string }[];
   errors: { objectId: string; title: string; error: string }[];
-  /** Files waiting for a later run because of the per-run download cap. */
+  /** Files waiting for a later run because of the per-run cap. */
   deferred: number;
 }
 
