@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildUserMessage, citedKeys } from "../src/answer";
 import { truncate, verifySignature } from "../src/discord";
 import { isOutdated, pageUrl } from "../src/retrieve";
-import { readableCitations, referenceLine, renderAnswer, withQuestion } from "../src/render";
+import { noteLine, readableCitations, readableCitationsWithin, referenceLine, renderAnswer, withQuestion } from "../src/render";
 
 function toHex(buf: ArrayBuffer | Uint8Array): string {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -126,12 +126,33 @@ describe("readable citations", () => {
     expect(readableCitations("It can't be targeted [S1]. Unless it moved [S1, S6][N1].", ctx)).toBe(
       "It can't be targeted ([Core Rules, p. 12, 3.2 Lone Operative](https://assets.warhammer-community.com/core.pdf#page=12))."
       + " Unless it moved ([Core Rules, p. 12, 3.2 Lone Operative](https://assets.warhammer-community.com/core.pdf#page=12);"
-      + " [Balance Dataslate v1.2, p. 4](https://x/b.pdf#page=4); verified member correction).",
+      + " [Balance Dataslate v1.2, p. 4](https://x/b.pdf#page=4); verified correction by Al).",
     );
   });
 
-  it("drops codes Claude made up and leaves other brackets alone", () => {
-    expect(readableCitations("Roll a D6 [S9]. See [this] too.", ctx)).toBe("Roll a D6. See [this] too.");
+  it("drops codes Claude made up without leaving stray spaces, and leaves other text alone", () => {
+    expect(readableCitations("Roll a D6 [S9]. Roll [N7] again. See [this], S4 weapons and 2 : 1.", ctx))
+      .toBe("Roll a D6. Roll again. See [this], S4 weapons and 2 : 1.");
+  });
+
+  it("reads ranges and 'and'", () => {
+    const out = readableCitations("Yes [S1–S6] and [S1 and N1].", ctx);
+    expect(out).toContain("Balance Dataslate");
+    expect(out).toContain("verified correction by Al");
+    expect(out).not.toMatch(/\b[SN]\d/);
+  });
+
+  it("never cuts a citation link in half when the answer is too long", () => {
+    const text = "word ".repeat(30) + "[S1] " + "word ".repeat(30) + "[S1]";
+    const out = readableCitationsWithin(text, ctx, 200);
+    expect(out.length).toBeLessThanOrEqual(200);
+    expect(out.endsWith("…")).toBe(true);
+    expect((out.match(/\[/g) ?? []).length).toBe((out.match(/\]\(/g) ?? []).length);
+  });
+
+  it("escapes markdown in titles and names", () => {
+    expect(referenceLine({ ...ctx.sources[0]!, heading: "*Fights First*" })).toContain("\\*Fights First\\*");
+    expect(noteLine({ ...ctx.notes[0]!, authorName: "__Al__", outdated: true })).toBe("Verified correction by \\_\\_Al\\_\\_, rules updated since");
   });
 
   it("lists references without codes", () => {

@@ -9,9 +9,10 @@ const EMBED_TOTAL_LIMIT = 6000;
 const COLOR = { high: 0x2e8b57, medium: 0xd4a017, low: 0xb22222 } as const;
 const CONFIDENCE_LABEL = { high: "High confidence", medium: "Medium confidence", low: "Low confidence: check the rules yourself" };
 
-/** Brackets and parentheses would break the Markdown link a title sits in. */
+/** Brackets and parentheses would break the Markdown link a title sits in; other Markdown is escaped. */
 function linkText(s: string, max: number): string {
-  return truncate(s.replace(/[[\]()]/g, " ").replace(/\s+/g, " ").trim(), max);
+  const plain = truncate(s.replace(/[[\]()]/g, " ").replace(/\s+/g, " ").trim(), max);
+  return plain.replace(/[\\`*_~|]/g, "\\$&");
 }
 
 /** "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one. */
@@ -24,35 +25,83 @@ export function referenceLine(s: Source): string {
   return `[${citationLabel(s, 120, 120)}](${s.url})`;
 }
 
-export function noteLine(n: Note): string {
-  const tag = n.verified ? "Verified correction" : "Member correction";
-  const old = n.outdated ? ", rules updated since" : "";
-  return `${tag} by ${escapeMarkdown(truncate(n.authorName, 40))}${old}`;
+function noteTag(n: Note): string {
+  return `${n.verified ? "verified correction" : "correction"} by ${linkText(n.authorName, 40)}`;
 }
 
-/** One run of citations, e.g. "[S1]", "[S1, S3]" or "[S1][N2]". */
-const CITATION_RUN = /(?:\[\s*[SN]\d+(?:\s*[,;]\s*[SN]\d+)*\s*\])+/g;
+export function noteLine(n: Note): string {
+  const old = n.outdated ? ", rules updated since" : "";
+  const tag = noteTag(n);
+  return `${tag[0]!.toUpperCase()}${tag.slice(1)}${old}`;
+}
+
+const KEY = String.raw`[SN]\d+`;
+const KEY_LIST = String.raw`${KEY}(?:\s*(?:[,;&]|and|[-–—]|to)\s*${KEY})*`;
+/**
+ * One run of citations with any spaces before it: "[S1]", "[S1, S3]", "[S1–S3]", "[S1 and N2]" or "[S1][N2]".
+ * Only bracketed codes count: a bare "S4" can be a Strength value.
+ */
+const CITATION_RUN = new RegExp(String.raw`( *)((?:\[\s*${KEY_LIST}\s*\])+)`, "g");
+
+/** The keys in a run, with ranges like S1–S3 expanded. */
+function keysIn(run: string): string[] {
+  const keys: string[] = [];
+  const re = new RegExp(String.raw`(${KEY})(?:\s*(?:[-–—]|to)\s*(${KEY}))?`, "g");
+  for (const m of run.matchAll(re)) {
+    const [from, to] = [m[1]!, m[2]];
+    if (to && from[0] === to[0] && Number(to.slice(1)) >= Number(from.slice(1)) && Number(to.slice(1)) - Number(from.slice(1)) < 20) {
+      for (let i = Number(from.slice(1)); i <= Number(to.slice(1)); i++) keys.push(`${from[0]}${i}`);
+    } else {
+      keys.push(from, ...(to ? [to] : []));
+    }
+  }
+  return [...new Set(keys)];
+}
 
 /**
- * Claude cites sources as [S1] and notes as [N1]. Members shouldn't have to decode those, so each run of citations
- * becomes a readable reference: "(Core Rules, p. 12, 3.2 Lone Operative)", linked to the PDF at that page, or "(member correction)".
- * Keys that don't match anything given to Claude are dropped.
+ * Splits an answer into plain text and readable citations. Claude cites sources as [S1] and notes as [N1]; members
+ * shouldn't have to decode those, so each run becomes "(Core Rules, p. 12, 3.2 Lone Operative)", linked to the PDF
+ * at that page, or "(correction by Al)". Keys that don't match anything given to Claude are dropped.
  */
-export function readableCitations(text: string, ctx: Context): string {
+function citationPieces(text: string, ctx: Context): { text: string; atomic: boolean }[] {
   const sources = new Map(ctx.sources.map((s) => [s.key, s]));
   const notes = new Map(ctx.notes.map((n) => [n.key, n]));
-  return text
-    .replace(CITATION_RUN, (run) => {
-      const labels = [...new Set(run.match(/[SN]\d+/g) ?? [])].flatMap((key) => {
-        const s = sources.get(key);
-        if (s) return [`[${citationLabel(s)}](${s.url})`];
-        const n = notes.get(key);
-        if (n) return [n.verified ? "verified member correction" : "member correction"];
-        return [];
-      });
-      return labels.length ? `(${[...new Set(labels)].join("; ")})` : "";
-    })
-    .replace(/ +([.,;:!?])/g, "$1");
+  const pieces: { text: string; atomic: boolean }[] = [];
+  let last = 0;
+  for (const m of text.matchAll(CITATION_RUN)) {
+    pieces.push({ text: text.slice(last, m.index), atomic: false });
+    last = m.index + m[0].length;
+    const labels = keysIn(m[2]!).flatMap((key) => {
+      const s = sources.get(key);
+      if (s) return [`[${citationLabel(s)}](${s.url})`];
+      const n = notes.get(key);
+      return n ? [noteTag(n)] : [];
+    });
+    // Nothing readable: drop the run with the spaces before it, so no stray space is left before punctuation.
+    if (labels.length) pieces.push({ text: `${m[1] ? " " : ""}(${[...new Set(labels)].join("; ")})`, atomic: true });
+  }
+  pieces.push({ text: text.slice(last), atomic: false });
+  return pieces;
+}
+
+export function readableCitations(text: string, ctx: Context): string {
+  return citationPieces(text, ctx).map((p) => p.text).join("");
+}
+
+/**
+ * readableCitations, cut to fit max characters without breaking a citation link in half:
+ * a citation that doesn't fit is left out whole.
+ */
+export function readableCitationsWithin(text: string, ctx: Context, max: number): string {
+  const full = readableCitations(text, ctx);
+  if (full.length <= max) return full;
+  let out = "";
+  for (const p of citationPieces(text, ctx)) {
+    if (out.length + p.text.length <= max - 1) { out += p.text; continue; }
+    if (!p.atomic) out += p.text.slice(0, max - 1 - out.length);
+    break;
+  }
+  return out.trimEnd() + "…";
 }
 
 /** Discord limit: 1024 chars per field value. Splits lines across fields if needed. */
@@ -117,7 +166,7 @@ export function renderAnswer(answerId: string, answer: Answer, ctx: Context): Di
   // Keep at least 1500 for the answer itself, dropping trailing reference fields if needed.
   const size = () => title.length + footer.length + embedFields.reduce((n, f) => n + f.name.length + f.value.length, 0);
   while (embedFields.length > 1 && size() > EMBED_TOTAL_LIMIT - 1500) embedFields.pop();
-  const description = truncate(readableCitations(answer.answer, ctx), Math.min(4000, EMBED_TOTAL_LIMIT - size() - 1));
+  const description = readableCitationsWithin(answer.answer, ctx, Math.min(4000, EMBED_TOTAL_LIMIT - size() - 1));
   return {
     embeds: [
       {
