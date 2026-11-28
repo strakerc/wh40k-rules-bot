@@ -67,7 +67,8 @@ describe("reading shorthand", () => {
   it("knows tactics slang members actually used", () => {
     expect(Glossary.builtin.expand("can you uppy downy turn 1 if you started on the board?").text)
       .toContain("uppy downy (removing a unit from the battlefield into Strategic Reserves");
-    expect(meanings("Can I use Transhuman on a Dread?")[0]).toEqual(["Transhuman", ["Transhuman Physiology (Stratagem)"]]);
+    expect(Glossary.builtin.expand("Does Transhuman stop my lascannon?").text)
+      .toContain("Transhuman (an ability where, if the attack's Strength is greater than the target's Toughness, subtract 1 from the Wound roll");
   });
 
   it("treats a plural as the same term, but not an acronym's own S", async () => {

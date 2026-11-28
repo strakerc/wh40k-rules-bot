@@ -315,7 +315,8 @@ export const GROUPS: Group[] = [
     rows: [
       ["uppy downy", "removing a unit from the battlefield into Strategic Reserves and setting it up again later"],
       ["uppy-downy", "removing a unit from the battlefield into Strategic Reserves and setting it up again later"],
-      ["Transhuman", "Transhuman Physiology (Stratagem)"],
+      // How this group uses it: the common ability, named differently in each army, not only the old Stratagem.
+      ["Transhuman", "an ability where, if the attack's Strength is greater than the target's Toughness, subtract 1 from the Wound roll (named differently by each army; after the old Transhuman Physiology)"],
       ["alpha strike", "a big first-turn attack"], ["screening", "placing cheap units to keep enemy reserves from arriving nearby"],
       ["screen", "cheap units placed to keep enemy reserves from arriving nearby"],
       ["DS denial", "screening to keep enemy Deep Strike units from arriving nearby"], ["deep strike denial", "screening to keep enemy reserves from arriving nearby"],
