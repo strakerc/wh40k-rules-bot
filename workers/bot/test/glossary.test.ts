@@ -32,7 +32,8 @@ describe("reading shorthand", () => {
     expect(Glossary.builtin.expand("Can my PBs shoot CSM out of LoS?").text)
       .toBe("Can my PBs (Plaguebearers) shoot CSM (Chaos Space Marines) out of LoS (line of sight)?");
     expect(meanings("Smurfs vs Custards")).toEqual([["Smurfs", ["Ultramarines"]], ["Custards", ["Adeptus Custodes"]]]);
-    expect(meanings("csm's oc")).toEqual([["csm", ["Chaos Space Marines"]], ["oc", ["Objective Control"]]]);
+    expect(meanings("csm's oc")).toEqual([["csm's", ["Chaos Space Marines"]], ["oc", ["Objective Control"]]]);
+    expect(Glossary.builtin.expand("Do PB's get FNP?").text).toBe("Do PB's (Plaguebearers) get FNP (Feel No Pain)?");
   });
 
   it("leaves everyday words alone unless they are written as an acronym", () => {
@@ -264,9 +265,13 @@ describe("/glossary", () => {
     await handle(cmd("add", { term: "XY", meaning: "Foo", army: "Necrons" }), f.deps);
     expect(await f.deps.glossary.rejectTerm("PB", "mod", "now")).toBe(1);
     expect(await f.deps.glossary.reviewTerm(2, "rejected", "mod", "now")).toBe(true);
+    // Rejecting one card rejects the same meaning waiting for another army.
+    expect((await f.deps.glossary.getTerm(3))!.status).toBe("rejected");
     expect(await f.deps.glossary.reviewTerm(3, "verified", "mod", "now")).toBe(false);
-    // A rejected meaning can't come back under its plural either.
-    expect(await f.deps.glossary.addTerm({ term: "PB", meaning: "Pink Bunnies", faction: null, authorId: "u3", authorName: "C", createdAt: "x", since: "", perDay: 20 })).toBeNull();
+    // A rejected meaning can't come back under its plural, in any case, either.
+    const re = (term: string) => f.deps.glossary.addTerm({ term, meaning: "Pink Bunnies", faction: null, authorId: "u3", authorName: "C", createdAt: "x", since: "", perDay: 20 });
+    expect(await re("PB")).toBeNull();
+    expect(await re("PBS")).toBeNull();
   });
 
   it("lets only one moderator review a term", async () => {
@@ -287,6 +292,10 @@ describe("/glossary", () => {
 
   it("refuses links and army names", async () => {
     expect(checkMemberTerm("Zog", "see https://x.y")).toContain("meaning can only use");
+    expect(checkMemberTerm("Zog", "discord.gg/abc")).toContain("link");
+    expect(checkMemberTerm("Zog", "evil.example")).toContain("link");
+    expect(checkMemberTerm("Zog", "Warboss, the big one.")).toBeNull();
+    expect(checkMemberTerm("CHARGE", "Charge roll")).toContain("everyday or rules words");
     expect(checkMemberTerm("Orks", "Tyranids")).toContain("name of an army");
   });
 });

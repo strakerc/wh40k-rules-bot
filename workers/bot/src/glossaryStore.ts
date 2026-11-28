@@ -1,6 +1,6 @@
 // Members' shorthand (bot_glossary_terms).
 
-import { meaningKey, termForms, termKey, type GlossaryEntry } from "./glossary";
+import { meaningKey, rejectionForms, termKey, type GlossaryEntry } from "./glossary";
 
 export interface MemberTermRow {
   id: number;
@@ -36,7 +36,7 @@ export interface GlossaryStore {
   /** A moderator withdraws every member meaning of a term, verified ones too. How many were rejected. */
   rejectTerm(term: string, reviewerId: string, at: string): Promise<number>;
   getTerm(id: number): Promise<MemberTermRow | null>;
-  /** false if it was already reviewed. */
+  /** false if it was already reviewed, or (verifying) its meaning was rejected before, which rejects it too. */
   reviewTerm(id: number, status: "verified" | "rejected", reviewerId: string, at: string): Promise<boolean>;
 }
 
@@ -74,7 +74,7 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
         )
         .bind(
           t.term, termKey(t.term), t.meaning, meaningKey(t.meaning), t.faction ?? "", t.authorId, t.authorName, t.createdAt, t.since, t.perDay,
-          JSON.stringify(termForms(t.term)), // "PB" and "PBs" read the same words, so a rejection covers both
+          JSON.stringify(rejectionForms(t.term)), // "PB", "PBs" and "PBS" read the same words, so a rejection covers them all
         )
         .first<{ id: number }>();
       return row?.id ?? null;
@@ -100,7 +100,7 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
           `UPDATE bot_glossary_terms SET status = 'rejected', reviewed_by = ?2, reviewed_at = ?3
            WHERE term_key IN (SELECT value FROM json_each(?1)) AND status != 'rejected'`,
         )
-        .bind(JSON.stringify(termForms(term)), reviewerId, at)
+        .bind(JSON.stringify(rejectionForms(term)), reviewerId, at)
         .run();
       return res.meta.changes ?? 0;
     },
@@ -110,20 +110,46 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
     },
 
     async reviewTerm(id, status, reviewerId, at) {
-      const row = await db.prepare("SELECT term FROM bot_glossary_terms WHERE id = ?1").bind(id).first<{ term: string }>();
+      const row = await db.prepare("SELECT term, meaning_key FROM bot_glossary_terms WHERE id = ?1").bind(id).first<{ term: string; meaning_key: string }>();
       if (!row) return false;
+      const forms = JSON.stringify(rejectionForms(row.term));
+      if (status === "rejected") {
+        // Only once: a second moderator pressing the other button at the same moment changes nothing. A rejected
+        // meaning is rejected for every army and spelling, so the same meaning still waiting on other cards goes too.
+        const [own] = await db.batch([
+          db.prepare(
+            "UPDATE bot_glossary_terms SET status = 'rejected', reviewed_by = ?2, reviewed_at = ?3 WHERE id = ?1 AND status = 'active'",
+          ).bind(id, reviewerId, at),
+          db.prepare(
+            `UPDATE bot_glossary_terms SET status = 'rejected', reviewed_by = ?2, reviewed_at = ?3
+             WHERE status = 'active' AND meaning_key = ?4 AND term_key IN (SELECT value FROM json_each(?1))
+               AND EXISTS (SELECT 1 FROM bot_glossary_terms WHERE id = ?5 AND status = 'rejected')`,
+          ).bind(forms, reviewerId, at, row.meaning_key, id),
+        ]);
+        return (own!.meta.changes ?? 0) > 0;
+      }
       const res = await db
-        // Only once: a second moderator pressing the other button at the same moment changes nothing.
-        // And never verifies a meaning a moderator already rejected for another army.
+        // Never verifies a meaning a moderator already rejected (for any army or spelling).
         .prepare(
-          `UPDATE bot_glossary_terms SET status = ?2, reviewed_by = ?3, reviewed_at = ?4
-           WHERE id = ?1 AND status = 'active' AND (?2 = 'rejected' OR NOT EXISTS (
+          `UPDATE bot_glossary_terms SET status = 'verified', reviewed_by = ?2, reviewed_at = ?3
+           WHERE id = ?1 AND status = 'active' AND NOT EXISTS (
              SELECT 1 FROM bot_glossary_terms r
-             WHERE r.status = 'rejected' AND r.term_key IN (SELECT value FROM json_each(?5)) AND r.meaning_key = bot_glossary_terms.meaning_key))`,
+             WHERE r.status = 'rejected' AND r.term_key IN (SELECT value FROM json_each(?4)) AND r.meaning_key = ?5)`,
         )
-        .bind(id, status, reviewerId, at, JSON.stringify(termForms(row.term)))
+        .bind(id, reviewerId, at, forms, row.meaning_key)
         .run();
-      return (res.meta.changes ?? 0) > 0;
+      if ((res.meta.changes ?? 0) > 0) return true;
+      // Refused because that meaning was rejected before: it stays out, so close it as rejected too.
+      await db
+        .prepare(
+          `UPDATE bot_glossary_terms SET status = 'rejected', reviewed_by = ?2, reviewed_at = ?3
+           WHERE id = ?1 AND status = 'active' AND EXISTS (
+             SELECT 1 FROM bot_glossary_terms r
+             WHERE r.status = 'rejected' AND r.term_key IN (SELECT value FROM json_each(?4)) AND r.meaning_key = ?5)`,
+        )
+        .bind(id, reviewerId, at, forms, row.meaning_key)
+        .run();
+      return false;
     },
   };
 }

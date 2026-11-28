@@ -52,6 +52,16 @@ export function termForms(term: string): string[] {
   return [...new Set([k, single, `${single}s`])];
 }
 
+/**
+ * Every key a rejection of this term must cover. Questions read a term with or without an s in any case, so
+ * rejecting "PB" must also stop "PBS", and rejecting "PBS" must stop "PB".
+ */
+export function rejectionForms(term: string): string[] {
+  const k = termKey(term);
+  const bare = k.length > 2 ? k.replace(/s$/, "") : k;
+  return [...new Set([...termForms(term), bare, `${bare}s`])];
+}
+
 const FACTION_BY_KEY = new Map(FACTIONS.map((f) => [f.key, f]));
 
 export function factionName(key: string): string | null {
@@ -112,7 +122,8 @@ function termPattern(term: string): RegExp {
   // A quote before it is fine ('CSM'), an apostrophe inside a word isn't (T'au). An everyday-word term never
   // follows a number, so "10 AM" stays a time.
   const before = exactCase(term) ? "(?<![\\p{L}\\p{N}_])(?<![\\p{L}\\p{N}]')(?<!\\p{N}\\s?)" : "(?<![\\p{L}\\p{N}_])(?<![\\p{L}\\p{N}]')";
-  return new RegExp(`${before}${body}${plural}(?![\\p{L}\\p{N}_])`, exactCase(term) ? "gu" : "giu");
+  // A possessive is taken whole ("PB's"), so the spelled-out meaning goes after it.
+  return new RegExp(`${before}${body}${plural}(?:'s)?(?![\\p{L}\\p{N}_])`, exactCase(term) ? "gu" : "giu");
 }
 
 interface Compiled {
@@ -376,6 +387,7 @@ export function resolveFaction(input: string): Faction | null {
 const TERM_CHARS = /^[\p{L}\p{N}][\p{L}\p{N} '’&./-]*$/u;
 
 /** A meaning is a plain name or phrase: no links, mentions, markup or tags. */
+const LOOKS_LIKE_LINK = /[\p{L}\p{N}]\.\p{L}{2,}/u;
 const MEANING_CHARS = /^[\p{L}\p{N}][\p{L}\p{N} '\u2019,.()&/!-]*$/u;
 
 /** Why a member's term can't be added, or null if it can. */
@@ -385,12 +397,14 @@ export function checkMemberTerm(term: string, meaning: string): string | null {
   if (t.length < 2 || t.length > TERM_LIMITS.term) return `The shorthand must be 2 to ${TERM_LIMITS.term} characters.`;
   if (!TERM_CHARS.test(t)) return "The shorthand can only use letters, numbers, spaces and ' & . / -";
   if (/^\p{N}+$/u.test(t)) return "The shorthand can't be just a number.";
-  if (isCommonPhrase(t) && (t !== t.toUpperCase() || t.includes(" "))) {
+  // Only a short acronym can be made of everyday letters ("DW"); "CHARGE" is still the word charge.
+  if (isCommonPhrase(t) && (t !== t.toUpperCase() || t.includes(" ") || t.length > 4)) {
     return `"${t}" is made of everyday or rules words, so it would change ordinary questions. Write a one-word acronym in capitals.`;
   }
   if (termForms(t).some((f) => resolveFactionByName(f))) return `"${t}" is already the name of an army.`;
   if (m.length < 2 || m.length > TERM_LIMITS.meaning) return `The meaning must be 2 to ${TERM_LIMITS.meaning} characters.`;
   if (!MEANING_CHARS.test(m)) return "The meaning can only use letters, numbers, spaces and ' , . ( ) & / - !";
+  if (LOOKS_LIKE_LINK.test(m)) return "The meaning can't be a link or web address.";
   if (termKey(t) === termKey(m)) return "The meaning is the same as the shorthand.";
   return null;
 }

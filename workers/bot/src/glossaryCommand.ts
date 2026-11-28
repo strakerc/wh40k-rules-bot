@@ -142,8 +142,10 @@ async function review(i: Interaction, deps: GlossaryDeps): Promise<Response> {
   if (!(await deps.glossary.reviewTerm(id, status, invoker(i).id, deps.now()))) {
     // Someone else got there first: show what actually stands.
     const now = await deps.glossary.getTerm(id);
-    label = now?.status === "verified" ? "✅ Already verified" : now?.status === "rejected" ? "❌ Already rejected"
-      : now?.status === "active" ? "❌ Rejected before (for another army)" : "Already reviewed";
+    // A Verify refused because that meaning was rejected before closes the term as rejected by this moderator.
+    const blocked = kind === "gok" && now?.status === "rejected" && now.reviewed_by === invoker(i).id;
+    label = now?.status === "verified" ? "✅ Already verified" : blocked ? "❌ Rejected before (other army or spelling)"
+      : now?.status === "rejected" ? "❌ Already rejected" : "Already reviewed";
   }
   // Replace the buttons with the outcome so it can't be reviewed twice by accident.
   return json({
