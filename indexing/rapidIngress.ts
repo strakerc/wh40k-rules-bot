@@ -153,6 +153,8 @@ export function politeFetcher(get: typeof fetch = fetch, sleep: (ms: number) => 
     last = Date.now();
     const res = await get(url, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(20_000) });
     if (!res.ok) throw new Error(`${url} returned HTTP ${res.status}`);
+    // Only ever quote rapidingress.com, even if a page redirects elsewhere.
+    if (res.url && !res.url.startsWith(`${BASE}/`)) throw new Error(`${url} redirected off Rapid Ingress`);
     return res.text();
   };
 }
