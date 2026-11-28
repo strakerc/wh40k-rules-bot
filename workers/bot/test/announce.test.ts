@@ -53,6 +53,13 @@ describe("POST /admin/announce", () => {
     }
   });
 
+  it("matches names case-insensitively and refuses ambiguous names", async () => {
+    const ok = await handleAnnounce(req({ channel: "Rulez-Chat", content: "hi" }), cfg, fakeDiscord().fetcher);
+    expect(ok.status).toBe(200);
+    const dup = fakeDiscord([...CHANNELS, { id: "c-rules2", name: "rulez-chat", type: 0 }]);
+    expect((await handleAnnounce(req({ channel: "rulez-chat", content: "hi" }), cfg, dup.fetcher)).status).toBe(409);
+  });
+
   it("only posts to text channels of the locked server", async () => {
     const d = fakeDiscord();
     const other = await handleAnnounce(req({ channel: "other-server-channel-id", content: "hi" }), cfg, d.fetcher);
@@ -67,6 +74,7 @@ describe("POST /admin/announce", () => {
     expect((await handleAnnounce(req({ channel: "rulez-chat", content: "  " }), cfg, d.fetcher)).status).toBe(400);
     expect((await handleAnnounce(req({ channel: "rulez-chat", content: "x".repeat(2001) }), cfg, d.fetcher)).status).toBe(400);
     expect((await handleAnnounce(req({ content: "hi" }), cfg, d.fetcher)).status).toBe(400);
+    expect((await handleAnnounce(req(null), cfg, d.fetcher)).status).toBe(400);
     const bad = new Request("https://bot/admin/announce", { method: "POST", headers: { authorization: `Bearer ${ADMIN}` }, body: "{" });
     expect((await handleAnnounce(bad, cfg, d.fetcher)).status).toBe(400);
   });

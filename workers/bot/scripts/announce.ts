@@ -13,7 +13,8 @@ if (!channel || !file) {
 let token = process.env.ADMIN_TOKEN?.trim();
 if (!token) {
   try {
-    token = readFileSync("workers/bot/.admin-token", "utf8") // npm runs scripts from the repo root.trim();
+    // npm runs scripts from the repo root.
+    token = readFileSync("workers/bot/.admin-token", "utf8").trim();
   } catch {
     // handled below
   }
@@ -23,7 +24,7 @@ if (!token) {
   process.exit(1);
 }
 
-const base = process.env.BOT_URL ?? "https://wh40k-rules-bot.strakercarryer.workers.dev";
+const base = (process.env.BOT_URL ?? "https://wh40k-rules-bot.strakercarryer.workers.dev").replace(/\/+$/, "");
 const res = await fetch(`${base}/admin/announce`, {
   method: "POST",
   headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },

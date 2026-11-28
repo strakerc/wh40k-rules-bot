@@ -43,16 +43,18 @@ export async function handleAnnounce(req: Request, cfg: AnnounceConfig, fetcher:
   if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return json({ error: "Payload too large" }, 413);
   const bytes = await req.arrayBuffer();
   if (bytes.byteLength > MAX_BODY_BYTES) return json({ error: "Payload too large" }, 413);
+  const badBody = json({ error: "Body must be JSON: {\"channel\": \"name or id\", \"content\": \"text\"}" }, 400);
   let input: { channel?: unknown; content?: unknown };
   try {
     input = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
-    return json({ error: "Body must be JSON: {\"channel\": \"name or id\", \"content\": \"text\"}" }, 400);
+    return badBody;
   }
-  const channel = typeof input.channel === "string" ? input.channel.trim().replace(/^#/, "") : "";
+  if (typeof input !== "object" || input === null) return badBody;
+  const channel = typeof input.channel === "string" ? input.channel.trim().replace(/^#/, "").toLowerCase() : "";
   const content = typeof input.content === "string" ? input.content.trim() : "";
   if (!channel) return json({ error: "channel is required" }, 400);
-  if (!content || content.length > MAX_CONTENT) return json({ error: `content must be 1 to ${MAX_CONTENT} characters` }, 400);
+  if (!content || [...content].length > MAX_CONTENT) return json({ error: `content must be 1 to ${MAX_CONTENT} characters` }, 400);
 
   const headers = { authorization: `Bot ${botToken}`, "content-type": "application/json" };
 
@@ -60,7 +62,9 @@ export async function handleAnnounce(req: Request, cfg: AnnounceConfig, fetcher:
   const list = await fetcher(`${API}/guilds/${guildId}/channels`, { headers });
   if (!list.ok) return json({ error: `Discord refused to list channels: HTTP ${list.status}` }, 502);
   const channels = (await list.json()) as { id: string; name: string; type: number }[];
-  const target = channels.find((c) => POSTABLE_CHANNEL_TYPES.has(c.type) && (c.id === channel || c.name === channel));
+  const matches = channels.filter((c) => POSTABLE_CHANNEL_TYPES.has(c.type) && (c.id === channel || c.name.toLowerCase() === channel));
+  if (matches.length > 1) return json({ error: `Several channels are named "${channel}"; use the channel id` }, 409);
+  const target = matches[0];
   if (!target) return json({ error: `No text channel "${channel}" in the server` }, 404);
 
   const sent = await fetcher(`${API}/channels/${target.id}/messages`, {
