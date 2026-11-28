@@ -202,5 +202,18 @@ describe("two-way sheet sync", () => {
     await f.members.setRealName(ALEX, "Racing Alex", "admin", "t2");
     for (const sql of TWO_WAY_SQL) f.raw.prepare(sql).run(JSON.stringify(result.plan), "t3");
     expect((await f.members.get(ALEX.id))?.realName).toBe("Racing Alex");
+    // The next run copies it to the sheet instead of reverting it.
+    ({ sheet } = await sync(f, applyToSheet(sheet, result), "t4"));
+    expect((await f.members.get(ALEX.id))?.realName).toBe("Racing Alex");
+    expect(rowOf(sheet, ALEX.id)[3]).toBe("Racing Alex");
+  });
+
+  it("none for a member with no name keeps a name in brackets from filling it later", async () => {
+    const f = setup();
+    const plain: Who = { id: "100000000000000005", username: "plain", nick: "Plain" };
+    await f.members.syncServer([plain], "t0");
+    await sync(f, [HEADER, [plain.id, "", "", "none"]], "t1");
+    await f.members.syncServer([{ ...plain, nick: "Plain (Pat)" }], "t2");
+    expect((await f.members.get(plain.id))?.realName).toBeNull();
   });
 });

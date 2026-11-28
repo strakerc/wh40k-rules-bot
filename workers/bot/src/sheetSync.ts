@@ -5,7 +5,8 @@
 //   2. Run SNAPSHOT_SQL in D1 and save its one `snapshot` cell as snapshot.json.
 //   3. node workers/bot/scripts/sheet-two-way.ts grid.json snapshot.json  (writes plan files, prints what changes)
 //   4. If it asks for columns, insert them first (insertDimension, inheritFromBefore). Then write `writes` at Roster!A1
-//      with update_values: null cells are left as they are, so edits made meanwhile in other cells survive.
+//      with update_values: null cells are left as they are, so edits made meanwhile in other cells survive. The values
+//      must go in as typed (USER_ENTERED, which the connector uses), so the leading ' marks text and isn't stored.
 //   5. Only once the sheet write worked: TWO_WAY_SQL in order with [plan, now], then SHEET_TIDBIT_SQL with [rows, now].
 // A sheet write that fails leaves D1 alone, and a D1 step that fails is put right by the next run.
 //
@@ -90,15 +91,15 @@ export const TWO_WAY_SQL = [
      AND bot_members.forgotten = 0 AND bot_members.armies_source IS NOT 'self'
      AND bot_members.armies IS json_extract(c.value, '$.armies.from')`,
   // What both sides now agree on. Only where the bot really holds it, so a change that raced the sync is seen next time.
-  // Each field on its own, so a field that raced the sync keeps its old base and is looked at again next time.
-  `UPDATE bot_members SET sheet_real_name = json_quote(real_name), sheet_synced_at = ?2
+  // The base is what the sheet now holds. If the bot's value changed while the sync ran, the next run sees a change
+  // on the bot's side only, and copies it to the sheet.
+  `UPDATE bot_members SET sheet_real_name = json_quote(json_extract(b.value, '$.name')), sheet_synced_at = ?2
+   FROM json_each(?1, '$.base') b
+   WHERE bot_members.user_id = json_extract(b.value, '$.id') AND bot_members.forgotten = 0`,
+  `UPDATE bot_members SET sheet_armies = json_quote(json_extract(b.value, '$.armies')), sheet_synced_at = ?2
    FROM json_each(?1, '$.base') b
    WHERE bot_members.user_id = json_extract(b.value, '$.id') AND bot_members.forgotten = 0
-     AND bot_members.real_name IS json_extract(b.value, '$.name')`,
-  `UPDATE bot_members SET sheet_armies = json_quote(armies), sheet_synced_at = ?2
-   FROM json_each(?1, '$.base') b
-   WHERE bot_members.user_id = json_extract(b.value, '$.id') AND bot_members.forgotten = 0
-     AND json_type(b.value, '$.armies') IS NOT NULL AND bot_members.armies IS json_extract(b.value, '$.armies')`,
+     AND json_type(b.value, '$.armies') IS NOT NULL`,
   // Discord tidbits the admin deleted from the sheet. No removal fingerprint: the admin may type one back in later.
   `DELETE FROM bot_member_tidbits
    WHERE sheet_synced_at IS NOT NULL AND source_ref IS NOT 'sheet' AND ?2 IS NOT NULL
@@ -204,6 +205,7 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
     if (displayCol >= 0 && m.display) cells[displayCol] = m.display;
 
     // Real name and armies.
+    if (cells[nameCol]!.length > LIMITS.realName) summary.push(`${m.id}: real name cut to ${LIMITS.realName} characters.`);
     const typedName = cells[nameCol]!.slice(0, LIMITS.realName);
     const sheetName = !typedName ? undefined : /^none$/i.test(typedName) ? null : typedName;
     let name = m.name;
@@ -211,12 +213,17 @@ export async function mergeSheet(grid: string[][], snap: Snapshot): Promise<Merg
       name = sheetName;
       plan.fields.push({ id: m.id, name: { from: m.name, to: sheetName } });
       counts.toBot++;
+    } else if (sheetName === null && m.name === null && !["self", "sheet"].includes(m.nameSource ?? "")) {
+      // "none" for a member with no name yet: record it, so a name in brackets doesn't fill it in later.
+      plan.fields.push({ id: m.id, name: { from: null, to: null } });
     } else if ((sheetName ?? null) !== m.name) counts.toSheet++;
     cells[nameCol] = name ?? "";
     let armies = m.armies;
     if (armiesCol >= 0) {
       const typed = cells[armiesCol]!;
       const sheetArmies = /^\s*none\s*$/i.test(typed) ? null : (normalizeArmies(typed) ?? undefined);
+      const given = new Set(typed.split(/[,;\n\r]+/).map((a) => a.trim().toLowerCase()).filter(Boolean)).size;
+      if (sheetArmies && sheetArmies.split(", ").length < given) summary.push(`${m.id}: armies past ${LIMITS.armies} characters were left off.`);
       if (sheetArmies !== undefined && decide(sheetArmies, m.armies, m.armiesSource, baseOf(m.baseArmies), newRow) === "sheet") {
         armies = sheetArmies;
         const f = plan.fields.find((x) => x.id === m.id);
