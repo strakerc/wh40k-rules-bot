@@ -3,6 +3,8 @@
 import { NO_MENTIONS, type DiscordMessageBody } from "./discord";
 
 const API = "https://discord.com/api/v10";
+/** A call that hangs mustn't hold up the scheduled run. */
+const TIMEOUT_MS = 15 * 1000;
 
 /** Text and announcement channels. */
 export const POSTABLE_CHANNEL_TYPES = new Set([0, 5]);
@@ -27,6 +29,7 @@ export interface DiscordMessage {
 /** Discord said to slow down. The run stops and the next one carries on. */
 export class RateLimitedError extends Error {}
 
+/** status 0: no answer (timeout or network error), so a post may or may not have gone out. */
 export class DiscordHttpError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -53,7 +56,12 @@ export function compareSnowflakes(a: string, b: string): number {
 export function botApi(botToken: string, guildId: string, fetcher: typeof fetch = fetch): BotApi {
   const headers = { authorization: `Bot ${botToken}`, "content-type": "application/json" };
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
-    const res = await fetcher(`${API}${path}`, { ...init, headers });
+    let res: Response;
+    try {
+      res = await fetcher(`${API}${path}`, { ...init, headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch (err) {
+      throw new DiscordHttpError(0, `Discord ${path.split("?")[0]} didn't answer: ${String(err)}`);
+    }
     if (res.status === 429) throw new RateLimitedError(`Discord rate limit on ${path.split("?")[0]}`);
     return res;
   }

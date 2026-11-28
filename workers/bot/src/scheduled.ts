@@ -16,8 +16,8 @@ import { d1Store } from "./store";
 
 const LOCK = "scheduled";
 /**
- * Longer than a run can take: at most 2 announcement calls (RELEASE_TIMEOUT_MS each) and 3 reply sorts
- * (CLAUDE_TIMEOUT_MS each), no retries, plus Discord and D1. A crashed run's lock frees itself after this.
+ * Longer than a run can take: the feedback job starts nothing new after FEEDBACK_DEADLINE_MS, and every
+ * Claude and Discord call has a timeout. A crashed run's lock frees itself after this.
  */
 const LOCK_TTL_MS = 14 * 60 * 1000;
 /**
@@ -30,6 +30,11 @@ const QUERY_BUDGET = 42;
 const CLAUDE_TIMEOUT_MS = 60 * 1000;
 /** Writing an announcement runs at high effort, so it gets longer. */
 const RELEASE_TIMEOUT_MS = 3 * 60 * 1000;
+/**
+ * No new feedback step starts after this long into the run. The longest step after it (a reply sort: Claude,
+ * then two Discord calls of at most DISCORD_TIMEOUT_MS) still ends well before the lock expires.
+ */
+const FEEDBACK_DEADLINE_MS = 10 * 60 * 1000;
 
 /**
  * Names and tidbits for the members a release note mentions, from the member roster. The roster has every
@@ -48,15 +53,26 @@ export function rosterCast(members: Pick<MemberStore, "getMembers">, budget: Bud
   };
 }
 
-/** The release store, taking what each call costs from the run's query budget (a batch costs one per change). */
+/** The release store, taking what each call costs from the run's query budget (one query each). */
 export function countedReleaseStore(store: ReleaseStore, budget: Budget): ReleaseStore {
   return {
     releaseStatus: (prs) => { if (prs.length) budget.queries--; return store.releaseStatus(prs); },
     recentReleasePosts: (n) => { budget.queries--; return store.recentReleasePosts(n); },
-    markPosting: (prs, at) => { budget.queries -= prs.length; return store.markPosting(prs, at); },
-    recordReleases: (prs, r) => { budget.queries -= prs.length; return store.recordReleases(prs, r); },
-    recordReleaseFailure: (prs, at, max) => { budget.queries -= prs.length; return store.recordReleaseFailure(prs, at, max); },
+    markPosting: (prs, at) => { budget.queries--; return store.markPosting(prs, at); },
+    recordReleases: (prs, r) => { budget.queries--; return store.recordReleases(prs, r); },
+    recordReleaseFailure: (prs, at, max) => { budget.queries--; return store.recordReleaseFailure(prs, at, max); },
   };
+}
+
+/**
+ * A version is announced only once it has been live this long. The deploy checks the new version's health
+ * for up to two minutes and rolls it back if it fails, and a rolled-back change must never be announced.
+ */
+export const ANNOUNCE_AFTER_MS = 10 * 60 * 1000;
+
+export function liveLongEnough(versionTimestamp: string | undefined, nowMs: number): boolean {
+  const since = versionTimestamp ? Date.parse(versionTimestamp) : NaN;
+  return Number.isNaN(since) || nowMs - since >= ANNOUNCE_AFTER_MS; // no timestamp (local runs): don't wait
 }
 
 /** Posts in the channel, telling apart a post Discord certainly refused from one that may have gone out. */
@@ -72,8 +88,10 @@ async function postIn(api: BotApi, channelName: string, content: string): Promis
   try {
     return await api.postMessage(found.channel.id, { content });
   } catch (err) {
-    // A 4xx (or a rate limit) is a refusal; a 5xx or a dropped connection may have come after Discord took it.
-    if (err instanceof RateLimitedError || (err instanceof DiscordHttpError && err.status < 500)) throw new NotSentError(String(err));
+    // A 4xx (or a rate limit) is a refusal; a 5xx or no answer (status 0) may have come after Discord took it.
+    if (err instanceof RateLimitedError || (err instanceof DiscordHttpError && err.status >= 400 && err.status < 500)) {
+      throw new NotSentError(String(err));
+    }
     throw err;
   }
 }
@@ -101,23 +119,28 @@ export async function runScheduled(env: Env): Promise<void> {
     const now = () => new Date().toISOString();
 
     const channelName = env.RELEASE_CHANNEL?.trim();
+    const started = Date.now();
     try {
-      await announceReleases({
-        items: (notes as ReleaseNotesFile).items,
-        store: countedReleaseStore(feedback, budget),
-        write: (system, user) => {
-          budget.requests--;
-          return writeWithClaude(releaseClient, model, system, user);
-        },
-        lookupCast: rosterCast(d1MemberStore(env.DB), budget),
-        post: async (content) => {
-          if (!channelName) return null; // posting is off: the post is only logged
-          budget.requests -= 2;
-          return postIn(api, channelName, content);
-        },
-        builderName: env.BUILDER_NAME?.trim() || "Builder",
-        now,
-      });
+      if (!liveLongEnough(env.CF_VERSION_METADATA?.timestamp, started)) {
+        console.log(JSON.stringify({ event: "release_waiting", reason: "this version has only just gone live" }));
+      } else {
+        await announceReleases({
+          items: (notes as ReleaseNotesFile).items,
+          store: countedReleaseStore(feedback, budget),
+          write: (system, user) => {
+            budget.requests--;
+            return writeWithClaude(releaseClient, model, system, user);
+          },
+          lookupCast: rosterCast(d1MemberStore(env.DB), budget),
+          post: async (content) => {
+            if (!channelName) return null; // posting is off: the post is only logged
+            budget.requests -= 2;
+            return postIn(api, channelName, content);
+          },
+          builderName: env.BUILDER_NAME?.trim() || "Builder",
+          now,
+        });
+      }
     } catch (err) {
       // Never let an announcement problem stop feedback collection.
       console.error(JSON.stringify({ event: "release_job_failed", error: String(err) }));
@@ -133,6 +156,7 @@ export async function runScheduled(env: Env): Promise<void> {
       nowMs: () => Date.now(),
       guildId,
       budget,
+      deadlineMs: started + FEEDBACK_DEADLINE_MS,
     });
   } finally {
     await feedback.releaseLock(LOCK, lock);

@@ -5,7 +5,7 @@ import {
   type CastMember, type ReleaseDeps,
 } from "../src/release";
 import { extractNote, isSilent, type ReleaseItem } from "../src/releaseNotes";
-import { rosterCast } from "../src/scheduled";
+import { liveLongEnough, rosterCast } from "../src/scheduled";
 
 const GOOD = [
   "**🏆 New achievement!**",
@@ -69,6 +69,22 @@ describe("post checks", () => {
     expect(bad.join(" ")).toMatch(/repo/);
     expect(bad.join(" ")).toMatch(/@-mention/);
     expect(checkPost(GOOD.replace("grot.", "grot." + "a".repeat(1800)), []).join(" ")).toMatch(/limit is 1800/);
+  });
+
+  it("needs a bold title and an italic body between the header and the Reward line", () => {
+    expect(checkPost("**🏆 New achievement!**\n**Reward: You've received a grot.**", [])).toContain(
+      "The second line must be the bold title, followed by the italic body.",
+    );
+    expect(checkPost("**🏆 New achievement!**\n**Title**\nPlain words.\n**Reward: You've received a grot.**", [])).toContain(
+      "The body between the title and the Reward line must be in italics.",
+    );
+  });
+
+  it("waits until a version has been live for a while before announcing it", () => {
+    const now = Date.parse("2026-11-28T01:00:00Z");
+    expect(liveLongEnough("2026-11-28T00:55:00Z", now)).toBe(false);
+    expect(liveLongEnough("2026-11-28T00:50:00Z", now)).toBe(true);
+    expect(liveLongEnough(undefined, now)).toBe(true);
   });
 
   it("reads the title and opening sentence back from a post", () => {

@@ -156,9 +156,15 @@ export function parsePost(text: string): { title: string; opening: string } {
 /** What's wrong with a generated post, in words the model can act on. Empty means it can be posted. */
 export function checkPost(text: string, recentTitles: string[]): string[] {
   const problems: string[] = [];
-  const lines = text.trim().split("\n").filter((l) => l.trim());
-  if (!/^\*\*.*New achievement!.*\*\*$/i.test(lines[0]?.trim() ?? "")) problems.push('The first line must be the bold "🏆 New achievement!" header.');
-  if (!/^\*\*Reward:/i.test(lines.at(-1)?.trim() ?? "")) problems.push('The last line must be the bold "Reward:" line.');
+  const lines = text.trim().split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!/^\*\*.*New achievement!.*\*\*$/i.test(lines[0] ?? "")) problems.push('The first line must be the bold "🏆 New achievement!" header.');
+  if (!/^\*\*Reward:/i.test(lines.at(-1) ?? "")) problems.push('The last line must be the bold "Reward:" line.');
+  const second = lines[1] ?? "";
+  if (lines.length < 4 || !/^\*\*[^*].*\*\*$/.test(second) || /^\*\*Reward:/i.test(second)) {
+    problems.push("The second line must be the bold title, followed by the italic body.");
+  } else if (!lines.slice(2, -1).some((l) => /^[*_][^*_]/.test(l) && /[^*_][*_]$/.test(l))) {
+    problems.push("The body between the title and the Reward line must be in italics.");
+  }
   if ([...text].length > MAX_POST_CHARS) problems.push(`It is ${[...text].length} characters; the limit is ${MAX_POST_CHARS}.`);
   const banned = bannedWordsIn(text);
   if (banned.length) problems.push(`It uses words that are never allowed: ${banned.join(", ")}.`);

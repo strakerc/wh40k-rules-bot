@@ -24,16 +24,32 @@ function isAncestor(commit: string, head: string): boolean {
   }
 }
 
+interface Pull {
+  number: number;
+  updated_at: string;
+  merged_at: string | null;
+  merge_commit_sha: string | null;
+  body: string | null;
+}
+
+const MAX_PAGES = 5;
+
 async function collect(): Promise<ReleaseItem[]> {
   const repo = process.env.GITHUB_REPOSITORY;
   const token = process.env.GITHUB_TOKEN;
   if (!repo || !token) throw new Error("GITHUB_REPOSITORY and GITHUB_TOKEN are needed");
-  const res = await fetch(`https://api.github.com/repos/${repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=50`, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "wh40k-rules-bot-deploy" },
-  });
-  if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
-  const pulls = (await res.json()) as { number: number; merged_at: string | null; merge_commit_sha: string | null; body: string | null }[];
   const cutoff = Date.now() - MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+  // Closed PRs, most recently updated first, until they are older than the cutoff (a PR merged since was updated since).
+  const pulls: Pull[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const res = await fetch(`https://api.github.com/repos/${repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=${page}`, {
+      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "wh40k-rules-bot-deploy" },
+    });
+    if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
+    const batch = (await res.json()) as Pull[];
+    pulls.push(...batch);
+    if (batch.length < 100 || Date.parse(batch.at(-1)!.updated_at) < cutoff) break;
+  }
   const head = process.env.GITHUB_SHA || "HEAD";
   const all = pulls
     .filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head))

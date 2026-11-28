@@ -44,7 +44,10 @@ export type ReplyKind = "correction" | "correction_unshown" | "agree" | "disagre
 export interface FeedbackStore {
   /** Answered, public answers with a Discord message, newest first. */
   trackedAnswers(sinceIso: string, guildId: string | undefined, limit: number): Promise<TrackedAnswer[]>;
-  /** Of those, outside channels the bot can't read for now, the ones whose reactions were read longest ago (never read first). */
+  /**
+   * Of those, outside channels the bot can't read for now and except deleted ones (checked at NEVER_AGAIN),
+   * the ones whose reactions were read longest ago (never read first).
+   */
   answersForReactionCheck(sinceIso: string, guildId: string | undefined, nowIso: string, limit: number): Promise<TrackedAnswer[]>;
   /** How far each channel has been read, and until when it is skipped (the bot couldn't read it). */
   channelStates(): Promise<Map<string, { cursor: string; pausedUntil: string | null }>>;
@@ -79,6 +82,9 @@ export interface ReleaseStore {
   recordReleaseFailure(prNumbers: number[], at: string, maxAttempts: number): Promise<void>;
 }
 
+/** A "last checked" time that takes an answer out of the reaction checks for good (its message is gone). */
+export const NEVER_AGAIN = "9999-12-31T23:59:59.999Z";
+
 function placeholders(n: number, from = 1): string {
   return Array.from({ length: n }, (_, i) => `?${i + from}`).join(", ");
 }
@@ -99,9 +105,10 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       const { results } = await db
         .prepare(
           `${TRACKED} AND channel_id NOT IN (SELECT channel_id FROM bot_channel_cursors WHERE paused_until > ?4)
+             AND (feedback_checked_at IS NULL OR feedback_checked_at < ?5)
            ORDER BY feedback_checked_at ASC, created_at DESC LIMIT ?3`,
         )
-        .bind(sinceIso, guildId ?? null, limit, nowIso)
+        .bind(sinceIso, guildId ?? null, limit, nowIso, NEVER_AGAIN)
         .all<TrackedAnswer>();
       return results;
     },
@@ -227,45 +234,40 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       return results.map((r) => ({ title: r.title, opening: r.opening ?? "" }));
     },
 
+    // One statement per call whatever the number of changes (the list goes in as JSON), so each costs one query.
     async markPosting(prNumbers, at) {
-      await db.batch(
-        prNumbers.map((n) =>
-          db
-            .prepare(
-              `INSERT INTO bot_releases (pr_number, status, attempts, updated_at) VALUES (?1, 'posting', 0, ?2)
-               ON CONFLICT (pr_number) DO UPDATE SET status = 'posting', updated_at = excluded.updated_at`,
-            )
-            .bind(n, at),
-        ),
-      );
+      await db
+        .prepare(
+          `INSERT INTO bot_releases (pr_number, status, attempts, updated_at)
+           SELECT value, 'posting', 0, ?2 FROM json_each(?1) WHERE true
+           ON CONFLICT (pr_number) DO UPDATE SET status = 'posting', updated_at = excluded.updated_at`,
+        )
+        .bind(JSON.stringify(prNumbers), at)
+        .run();
     },
 
     async recordReleases(prNumbers, r) {
-      await db.batch(
-        prNumbers.map((n) =>
-          db
-            .prepare(
-              `INSERT INTO bot_releases (pr_number, status, attempts, title, opening, message_id, updated_at) VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6)
-               ON CONFLICT (pr_number) DO UPDATE SET status = excluded.status,
-                 title = excluded.title, opening = excluded.opening, message_id = excluded.message_id, updated_at = excluded.updated_at`,
-            )
-            .bind(n, r.status, r.title, r.opening, r.messageId, r.at),
-        ),
-      );
+      await db
+        .prepare(
+          `INSERT INTO bot_releases (pr_number, status, attempts, title, opening, message_id, updated_at)
+           SELECT value, ?2, 0, ?3, ?4, ?5, ?6 FROM json_each(?1) WHERE true
+           ON CONFLICT (pr_number) DO UPDATE SET status = excluded.status,
+             title = excluded.title, opening = excluded.opening, message_id = excluded.message_id, updated_at = excluded.updated_at`,
+        )
+        .bind(JSON.stringify(prNumbers), r.status, r.title, r.opening, r.messageId, r.at)
+        .run();
     },
 
     async recordReleaseFailure(prNumbers, at, maxAttempts) {
-      await db.batch(
-        prNumbers.map((n) =>
-          db
-            .prepare(
-              `INSERT INTO bot_releases (pr_number, status, attempts, updated_at) VALUES (?1, CASE WHEN ?3 <= 1 THEN 'given_up' ELSE 'failed' END, 1, ?2)
-               ON CONFLICT (pr_number) DO UPDATE SET attempts = bot_releases.attempts + 1, updated_at = excluded.updated_at,
-                 status = CASE WHEN bot_releases.attempts + 1 >= ?3 THEN 'given_up' ELSE 'failed' END`,
-            )
-            .bind(n, at, maxAttempts),
-        ),
-      );
+      await db
+        .prepare(
+          `INSERT INTO bot_releases (pr_number, status, attempts, updated_at)
+           SELECT value, CASE WHEN ?3 <= 1 THEN 'given_up' ELSE 'failed' END, 1, ?2 FROM json_each(?1) WHERE true
+           ON CONFLICT (pr_number) DO UPDATE SET attempts = bot_releases.attempts + 1, updated_at = excluded.updated_at,
+             status = CASE WHEN bot_releases.attempts + 1 >= ?3 THEN 'given_up' ELSE 'failed' END`,
+        )
+        .bind(JSON.stringify(prNumbers), at, maxAttempts)
+        .run();
     },
   };
 }

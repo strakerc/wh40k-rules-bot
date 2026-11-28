@@ -28,7 +28,7 @@ export interface Env {
   /** Who built the bot; the announcements tease them by default. */
   BUILDER_NAME?: string;
   DISCORD_APPLICATION_ID?: string;
-  CF_VERSION_METADATA?: { id: string };
+  CF_VERSION_METADATA?: { id: string; timestamp?: string };
 }
 
 const MAX_BODY_BYTES = 64 * 1024;

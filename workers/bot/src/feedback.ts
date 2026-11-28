@@ -8,7 +8,7 @@
 import { compareSnowflakes, DiscordHttpError, RateLimitedError, type BotApi, type DiscordMessage } from "./botApi";
 import { RefusedError } from "./answer";
 import type { ReplyVerdict } from "./classify";
-import type { FeedbackStore, NewReply, ReplyToSort, TrackedAnswer } from "./feedbackStore";
+import { NEVER_AGAIN, type FeedbackStore, type NewReply, type ReplyToSort, type TrackedAnswer } from "./feedbackStore";
 import { renderCorrectionPosted } from "./render";
 import { noteEmbeddingText, type Search } from "./retrieve";
 import type { SourceRef, Store } from "./store";
@@ -28,8 +28,6 @@ const MAX_REPLY_CHARS = 2000;
 const MIN_CORRECTION_CHARS = 10;
 /** How often the cron runs. */
 const RUN_INTERVAL_MS = 15 * 60 * 1000;
-/** A "last checked" time that puts an answer behind all others for good (its message is gone). */
-const NEVER_AGAIN = "9999-12-31T23:59:59.999Z";
 /** Discord message type REPLY. */
 const REPLY_TYPE = 19;
 
@@ -47,6 +45,8 @@ export interface FeedbackDeps {
    * 50 D1 queries per invocation, so the job stops early and carries on next run instead of failing.
    */
   budget: Budget;
+  /** No new step starts after this time (ms), so a slow run ends before the next one can start. */
+  deadlineMs?: number;
 }
 
 export interface Budget {
@@ -70,7 +70,7 @@ function has(d: FeedbackDeps, requests: number, queries: number): boolean {
 
 /** Takes from the budget, or stops the run (it carries on next time). */
 function spend(d: FeedbackDeps, requests: number, queries: number): void {
-  if (!has(d, requests, queries)) throw new OutOfBudget();
+  if (!has(d, requests, queries) || (d.deadlineMs !== undefined && d.nowMs() > d.deadlineMs)) throw new OutOfBudget();
   d.budget.requests -= requests;
   d.budget.queries -= queries;
 }
@@ -85,8 +85,8 @@ const SORT_RESERVE: Budget = { requests: REPLIES_SORTED_PER_RUN * 3, queries: 1 
 const REACTIONS_RESERVE: Budget = { requests: 1, queries: 2 + MAX_EMOJI + 2 };
 
 /**
- * Runs one stage with `reserve` held back for the stages after it. A stage that runs out stops there
- * (it carries on next run) and the later stages still run.
+ * Runs one stage with `reserve` held back for the stages after it. A stage that runs out of budget or time,
+ * or that Discord rate limits, stops there (it carries on next run) and the later stages still run.
  */
 async function stage(d: FeedbackDeps, reserve: Budget, summary: FeedbackSummary, run: () => Promise<void>): Promise<void> {
   d.budget.requests -= reserve.requests;
@@ -94,8 +94,9 @@ async function stage(d: FeedbackDeps, reserve: Budget, summary: FeedbackSummary,
   try {
     await run();
   } catch (err) {
-    if (!(err instanceof OutOfBudget)) throw err;
-    summary.stoppedEarly = "budget";
+    if (err instanceof OutOfBudget) summary.stoppedEarly ??= "budget";
+    else if (err instanceof RateLimitedError) summary.stoppedEarly = "rate_limited";
+    else throw err;
   } finally {
     d.budget.requests += reserve.requests;
     d.budget.queries += reserve.queries;
@@ -106,14 +107,9 @@ export async function collectFeedback(d: FeedbackDeps): Promise<FeedbackSummary>
   const summary: FeedbackSummary = { replies: 0, reactionsChecked: 0, sorted: 0, corrections: 0 };
   const since = new Date(d.nowMs() - WATCH_DAYS * 24 * 60 * 60 * 1000).toISOString();
   const both: Budget = { requests: SORT_RESERVE.requests + REACTIONS_RESERVE.requests, queries: SORT_RESERVE.queries + REACTIONS_RESERVE.queries };
-  try {
-    await stage(d, both, summary, () => readReplies(d, since, summary));
-    await stage(d, REACTIONS_RESERVE, summary, () => sortReplies(d, summary));
-    await stage(d, { requests: 0, queries: 0 }, summary, () => readReactions(d, since, summary));
-  } catch (err) {
-    if (err instanceof RateLimitedError) summary.stoppedEarly = "rate_limited";
-    else throw err;
-  }
+  await stage(d, both, summary, () => readReplies(d, since, summary));
+  await stage(d, REACTIONS_RESERVE, summary, () => sortReplies(d, summary));
+  await stage(d, { requests: 0, queries: 0 }, summary, () => readReactions(d, since, summary));
   log("feedback_run", { ...summary });
   return summary;
 }
@@ -286,8 +282,10 @@ async function showCard(
     });
   } catch (err) {
     log("correction_post_failed", { id, error: String(err) });
-    if (c.retry) await d.feedback.replySortFailed(r.message_id);
-    else await d.feedback.markReply(r.message_id, "correction_unshown", d.now(), id);
+    if (c.retry) {
+      // Never shown, so never used in answers. Logged so the weekly review can see it.
+      if ((await d.feedback.replySortFailed(r.message_id)) >= MAX_SORT_ATTEMPTS) log("correction_card_given_up", { id, reply: r.message_id });
+    } else await d.feedback.markReply(r.message_id, "correction_unshown", d.now(), id);
     if (err instanceof RateLimitedError) throw err;
     return;
   }

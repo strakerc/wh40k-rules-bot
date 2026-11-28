@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { botApi, compareSnowflakes, DiscordHttpError, matchChannel, RateLimitedError, type BotApi, type DiscordMessage } from "../src/botApi";
 import type { ReplyVerdict } from "../src/classify";
 import { collectFeedback, type FeedbackDeps } from "../src/feedback";
-import type { FeedbackStore, NewReply, ReplyKind, ReplyToSort, TrackedAnswer } from "../src/feedbackStore";
+import { NEVER_AGAIN, type FeedbackStore, type NewReply, type ReplyKind, type ReplyToSort, type TrackedAnswer } from "../src/feedbackStore";
 import { FakeSearch, MemoryStore } from "./fakes";
 
 const ANSWER: TrackedAnswer = {
@@ -20,7 +20,9 @@ class MemoryFeedbackStore implements FeedbackStore {
   paused = new Map<string, string>();
   async trackedAnswers() { return this.answers; }
   async answersForReactionCheck(_s: string, _g: string | undefined, now: string, limit: number) {
-    return this.answers.filter((a) => !((this.paused.get(a.channel_id) ?? "") > now)).slice(0, limit);
+    return this.answers
+      .filter((a) => !((this.paused.get(a.channel_id) ?? "") > now) && this.checkedAt.get(a.id) !== NEVER_AGAIN)
+      .slice(0, limit);
   }
   async channelStates() {
     const ids = new Set([...this.cursors.keys(), ...this.paused.keys()]);
@@ -282,10 +284,29 @@ describe("collectFeedback", () => {
     expect(f.api.posted[0]!.body.embeds[0].footer.text).toContain("Grimdark Dave");
   });
 
-  it("stops early on a Discord rate limit", async () => {
-    const f = feedbackDeps();
+  it("stops reading replies on a Discord rate limit but still sorts and checks reactions", async () => {
+    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" });
     f.api.messagesAfter = async () => { throw new RateLimitedError("slow down"); };
-    expect((await collectFeedback(f.d)).stoppedEarly).toBe("rate_limited");
+    f.feedback.replies.set("90", { messageId: "90", answerId: "int1", channelId: "c1", authorId: "u2", authorName: "Bob", content: "thanks", createdAt: "x" });
+    const s = await collectFeedback(f.d);
+    expect(s).toMatchObject({ stoppedEarly: "rate_limited", sorted: 1, reactionsChecked: 1 });
+  });
+
+  it("starts no new step after its deadline", async () => {
+    const f = feedbackDeps();
+    f.api.channel = [msg("101", { content: "thanks", message_reference: { message_id: "100" } })];
+    const s = await collectFeedback({ ...f.d, deadlineMs: f.d.nowMs() - 1 });
+    expect(s).toMatchObject({ stoppedEarly: "budget", replies: 0, sorted: 0, reactionsChecked: 0 });
+  });
+
+  it("doesn't fetch a deleted answer again", async () => {
+    const f = feedbackDeps();
+    f.api.answerMsg = null;
+    let fetched = 0;
+    f.api.getMessage = async () => { fetched++; return null; };
+    await collectFeedback(f.d);
+    await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(fetched).toBe(1);
   });
 });
 
@@ -305,6 +326,8 @@ describe("botApi", () => {
     expect(JSON.parse(calls[1]!.init!.body as string).allowed_mentions).toEqual({ parse: [] });
     status = 429;
     await expect(api.getMessage("c1", "1")).rejects.toBeInstanceOf(RateLimitedError);
+    const silent = botApi("tok", "g1", (async () => { throw new DOMException("timed out", "TimeoutError"); }) as unknown as typeof fetch);
+    await expect(silent.getMessage("c1", "1")).rejects.toMatchObject({ status: 0 });
   });
 
   it("matches channels by id or name, refusing voice channels and ambiguous names", () => {
