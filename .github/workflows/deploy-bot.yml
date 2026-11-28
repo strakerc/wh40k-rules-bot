@@ -16,7 +16,7 @@ on:
       - ".github/workflows/deploy-bot.yml"
   workflow_dispatch:
 concurrency:
-  group: deploy-bot
+  group: deploy # shared with deploy-ingest.yml, so migrations never run twice at once
   cancel-in-progress: false
 permissions:
   contents: read

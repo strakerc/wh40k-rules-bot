@@ -14,6 +14,7 @@ export interface Env {
   MAX_DOWNLOADS_PER_RUN?: string;
   ADMIN_TOKEN?: string;
   DISCORD_WEBHOOK_URL?: string;
+  CF_VERSION_METADATA?: { id: string };
 }
 
 function feedOptions(env: Env) {
@@ -184,7 +185,7 @@ export default {
 
   async fetch(req, env) {
     const { pathname } = new URL(req.url);
-    if (pathname === "/health") return Response.json({ ok: true });
+    if (pathname === "/health") return Response.json({ ok: true, version: env.CF_VERSION_METADATA?.id ?? null });
     if (!["/check", "/sync", "/index-status"].includes(pathname)) return new Response("Not found", { status: 404 });
     if (!(await authorised(req.headers.get("authorization"), env.ADMIN_TOKEN))) {
       return new Response("Unauthorised", { status: 401 });
