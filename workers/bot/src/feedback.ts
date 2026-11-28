@@ -5,6 +5,7 @@
 // Workers can't hold a Gateway connection, so this polls Discord's REST API every 15 minutes.
 
 import { compareSnowflakes, DiscordHttpError, RateLimitedError, type BotApi, type DiscordMessage } from "./botApi";
+import { RefusedError } from "./answer";
 import type { ReplyVerdict } from "./classify";
 import type { FeedbackStore, TrackedAnswer } from "./feedbackStore";
 import { renderCorrectionPosted } from "./render";
@@ -15,7 +16,10 @@ import type { SourceRef, Store } from "./store";
 export const WATCH_DAYS = 7;
 const MAX_WATCHED = 200;
 const REACTION_CHECKS_PER_RUN = 15;
-const REPLIES_SORTED_PER_RUN = 5;
+const REPLIES_SORTED_PER_RUN = 3;
+const MAX_SORT_ATTEMPTS = 3;
+/** How long a channel the bot can't read is skipped. */
+const CHANNEL_PAUSE_MS = 6 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 2000;
 /** A correction shorter than this is not a ruling (same minimum as the Correct this form). */
 const MIN_CORRECTION_CHARS = 10;
@@ -82,7 +86,9 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
   const byChannel = new Map<string, TrackedAnswer[]>();
   for (const a of answers) byChannel.set(a.channel_id, [...(byChannel.get(a.channel_id) ?? []), a]);
 
+  const paused = await d.feedback.pausedChannels(d.now());
   for (const [channelId, list] of byChannel) {
+    if (paused.has(channelId)) continue;
     const byMessage = new Map(list.map((a) => [a.message_id, a]));
     // Replies always come after the answer, so never read further back than the oldest watched answer.
     const oldest = list.map((a) => a.message_id).sort(compareSnowflakes)[0]!;
@@ -105,9 +111,13 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
       }
       await d.feedback.setCursor(channelId, cursor, d.now());
     } catch (err) {
-      // A channel the bot can't read (permissions changed, channel deleted) shouldn't stop the others.
-      if (err instanceof DiscordHttpError) log("feedback_channel_failed", { channel: channelId, status: err.status });
-      else throw err;
+      // A channel the bot can't read (permissions changed, channel deleted) shouldn't stop the others,
+      // or cost a request every run: it is skipped for a while.
+      if (!(err instanceof DiscordHttpError)) throw err;
+      log("feedback_channel_failed", { channel: channelId, status: err.status });
+      if (err.status === 403 || err.status === 404) {
+        await d.feedback.pauseChannel(channelId, cursor, new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString(), d.now());
+      }
     }
   }
 }
@@ -118,15 +128,19 @@ function emojiKey(e: { id: string | null; name: string | null }): string | null 
 }
 
 async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<void> {
+  const paused = await d.feedback.pausedChannels(d.now());
   for (const a of await d.feedback.answersForReactionCheck(since, d.guildId, REACTION_CHECKS_PER_RUN)) {
+    if (paused.has(a.channel_id)) continue;
     let msg: DiscordMessage | null;
     try {
       spend(d);
-      msg = await d.api.getMessage(a.channel_id, a.message_id);
+      msg = await d.api.getMessage(a.channel_id, a.message_id); // null: the message was deleted
     } catch (err) {
       if (!(err instanceof DiscordHttpError)) throw err;
       log("feedback_reactions_failed", { answer: a.id, status: err.status });
-      msg = null; // still mark it checked so one unreadable message can't hog every run
+      // Keep the counts saved before (this may be a passing error), and move it to the back of the queue.
+      await d.feedback.markReactionsChecked(a.id, d.now());
+      continue;
     }
     const counts = (msg?.reactions ?? []).flatMap((r) => {
       const emoji = emojiKey(r.emoji);
@@ -152,7 +166,9 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       verdict = await d.classify(r.question, r.answer, r.content);
     } catch (err) {
       log("reply_sort_failed", { reply: r.message_id, error: String(err) });
-      await d.feedback.markReply(r.message_id, "other", d.now());
+      // Claude may just be busy: try again on later runs, but don't retry a refusal or loop forever.
+      const attempts = err instanceof RefusedError ? MAX_SORT_ATTEMPTS : await d.feedback.replySortFailed(r.message_id);
+      if (attempts >= MAX_SORT_ATTEMPTS) await d.feedback.markReply(r.message_id, "other", d.now());
       continue;
     }
     summary.sorted++;

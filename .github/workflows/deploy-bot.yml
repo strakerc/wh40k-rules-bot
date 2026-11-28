@@ -40,6 +40,8 @@ jobs:
           fi
       - uses: actions/checkout@v4
         if: steps.token.outputs.ok == 'true'
+        with:
+          fetch-depth: 0 # release-notes.ts checks which merged changes this commit contains
       - uses: actions/setup-node@v4
         if: steps.token.outputs.ok == 'true'
         with:

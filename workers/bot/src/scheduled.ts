@@ -14,11 +14,14 @@ import { cloudflareSearch } from "./retrieve";
 import { d1Store } from "./store";
 
 const LOCK = "scheduled";
-/** Longer than a run can take (Claude calls time out well before this), shorter than a missed cron or two. */
-const LOCK_TTL_MS = 12 * 60 * 1000;
+/**
+ * Longer than a run can take: at most 2 announcement calls and 3 reply sorts, each cut off at
+ * CLAUDE_TIMEOUT_MS (1 minute, no retries), plus Discord and D1. A crashed run's lock frees itself after this.
+ */
+const LOCK_TTL_MS = 14 * 60 * 1000;
 /** The Workers Free plan allows 50 outbound requests per invocation; keep a margin for D1/AI bindings and retries. */
 const REQUEST_BUDGET = 40;
-const CLAUDE_TIMEOUT_MS = 3 * 60 * 1000;
+const CLAUDE_TIMEOUT_MS = 60 * 1000;
 
 /** Names for the members a release note mentions, from the server. Tidbits come from the member roster once it exists. */
 export function discordCast(api: BotApi, budget: { left: number }): (ids: string[]) => Promise<CastMember[]> {
@@ -42,7 +45,8 @@ export async function runScheduled(env: Env): Promise<void> {
     return;
   }
   const feedback = d1FeedbackStore(env.DB);
-  if (!(await feedback.acquireLock(LOCK, Date.now(), LOCK_TTL_MS))) {
+  const lock = await feedback.acquireLock(LOCK, Date.now(), LOCK_TTL_MS);
+  if (lock === null) {
     console.log(JSON.stringify({ event: "scheduled_skipped", reason: "previous run still going" }));
     return;
   }
@@ -70,7 +74,7 @@ export async function runScheduled(env: Env): Promise<void> {
           if ("error" in found) throw new Error(found.error);
           return api.postMessage(found.channel.id, { content });
         },
-        builderName: env.BUILDER_NAME?.trim() || "the builder",
+        builderName: env.BUILDER_NAME?.trim() || "Builder",
         now,
       });
     } catch (err) {
@@ -90,6 +94,6 @@ export async function runScheduled(env: Env): Promise<void> {
       budget,
     });
   } finally {
-    await feedback.releaseLock(LOCK);
+    await feedback.releaseLock(LOCK, lock);
   }
 }

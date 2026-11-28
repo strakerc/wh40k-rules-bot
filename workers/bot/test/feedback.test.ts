@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botApi, compareSnowflakes, matchChannel, RateLimitedError, type BotApi, type DiscordMessage } from "../src/botApi";
+import { botApi, compareSnowflakes, DiscordHttpError, matchChannel, RateLimitedError, type BotApi, type DiscordMessage } from "../src/botApi";
 import type { ReplyVerdict } from "../src/classify";
 import { collectFeedback, type FeedbackDeps } from "../src/feedback";
 import type { FeedbackStore, NewReply, ReplyKind, ReplyToSort, TrackedAnswer } from "../src/feedbackStore";
@@ -13,15 +13,20 @@ const ANSWER: TrackedAnswer = {
 class MemoryFeedbackStore implements FeedbackStore {
   answers: TrackedAnswer[] = [ANSWER];
   cursors = new Map<string, string>();
-  replies = new Map<string, NewReply & { kind?: ReplyKind; correctionId?: number }>();
+  replies = new Map<string, NewReply & { kind?: ReplyKind; correctionId?: number; attempts?: number }>();
   reactions = new Map<string, { emoji: string; count: number }[]>();
-  locks = new Map<string, number>();
+  checked = new Set<string>();
+  paused = new Map<string, string>();
   async trackedAnswers() { return this.answers; }
   async answersForReactionCheck(_s: string, _g: string | undefined, limit: number) { return this.answers.slice(0, limit); }
   async getCursor(c: string) { return this.cursors.get(c) ?? null; }
   async setCursor(c: string, id: string) { this.cursors.set(c, id); }
   async addReply(r: NewReply) { if (!this.replies.has(r.messageId)) this.replies.set(r.messageId, { ...r }); }
-  async setReactions(id: string, counts: { emoji: string; count: number }[]) { this.reactions.set(id, counts); }
+  async setReactions(id: string, counts: { emoji: string; count: number }[]) { this.reactions.set(id, counts); this.checked.add(id); }
+  async markReactionsChecked(id: string) { this.checked.add(id); }
+  async pausedChannels(now: string) { return new Set([...this.paused].filter(([, until]) => until > now).map(([c]) => c)); }
+  async pauseChannel(c: string, _from: string, until: string) { this.paused.set(c, until); }
+  async replySortFailed(id: string) { const r = this.replies.get(id)!; r.attempts = (r.attempts ?? 0) + 1; return r.attempts; }
   async unsortedReplies(limit: number): Promise<ReplyToSort[]> {
     return [...this.replies.values()].filter((r) => !r.kind).slice(0, limit).map((r) => {
       const a = this.answers.find((x) => x.id === r.answerId)!;
@@ -32,7 +37,7 @@ class MemoryFeedbackStore implements FeedbackStore {
     });
   }
   async markReply(id: string, kind: ReplyKind, _at: string, correctionId?: number) { Object.assign(this.replies.get(id)!, { kind, correctionId }); }
-  async acquireLock() { return true; }
+  async acquireLock() { return 1; }
   async releaseLock() {}
 }
 
@@ -154,6 +159,36 @@ describe("collectFeedback", () => {
     expect(s.stoppedEarly).toBe("budget");
     expect(s.replies).toBe(1);
     expect(f.sorted).toEqual([]);
+  });
+
+  it("keeps saved reaction counts when Discord fails for a moment", async () => {
+    const f = feedbackDeps();
+    f.feedback.reactions.set("int1", [{ emoji: "👎", count: 5 }]);
+    f.api.getMessage = async () => { throw new DiscordHttpError(503, "busy"); };
+    await collectFeedback(f.d);
+    expect(f.feedback.reactions.get("int1")).toEqual([{ emoji: "👎", count: 5 }]);
+    expect(f.feedback.checked.has("int1")).toBe(true);
+  });
+
+  it("skips a channel it can't read for a while instead of spending a request on it every run", async () => {
+    const f = feedbackDeps();
+    f.api.messagesAfter = async () => { throw new DiscordHttpError(403, "Missing Access"); };
+    await collectFeedback(f.d);
+    expect(f.feedback.paused.get("c1")).toBe("2026-11-28T07:00:00.000Z");
+    const left = f.d.budget.left;
+    await collectFeedback(f.d);
+    expect(f.d.budget.left).toBe(left); // no reply page, no reaction check for that channel
+  });
+
+  it("tries a reply again on later runs when Claude fails, and gives up after three tries", async () => {
+    const f = feedbackDeps(undefined, { classify: async () => { throw new Error("overloaded"); } });
+    f.api.channel = [msg("101", { content: "it's 12 inches", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    expect(f.feedback.replies.get("101")!.kind).toBeUndefined();
+    expect(f.feedback.replies.get("101")!.attempts).toBe(1);
+    await collectFeedback(f.d);
+    await collectFeedback(f.d);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "other", attempts: 3 });
   });
 
   it("stops early on a Discord rate limit", async () => {

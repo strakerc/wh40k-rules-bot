@@ -2,14 +2,27 @@
 // notes of recently merged pull requests into src/release-notes.json, which is bundled into the Worker.
 // After the new version is live, the Worker's scheduled job announces the ones it hasn't announced yet.
 // The committed file is empty, so a deploy from a PC announces nothing.
+// Only changes whose merge commit is part of the commit being deployed (GITHUB_SHA) are bundled, so nothing is
+// announced before its code is live. Needs a full-history checkout.
 // Needs GITHUB_TOKEN and GITHUB_REPOSITORY (both set in GitHub Actions). Never fails the deploy:
 // if GitHub can't be read it writes an empty list, and the changes are announced on a later deploy.
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { extractNote, type ReleaseItem } from "../src/releaseNotes.ts";
 
 const OUT = "workers/bot/src/release-notes.json";
 const MAX_ITEMS = 20;
 const MAX_AGE_DAYS = 30;
+
+function isAncestor(commit: string, head: string): boolean {
+  if (!/^[0-9a-f]{7,40}$/i.test(commit)) return false;
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", commit, head], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false; // not an ancestor, or not in this checkout
+  }
+}
 
 async function collect(): Promise<ReleaseItem[]> {
   const repo = process.env.GITHUB_REPOSITORY;
@@ -19,10 +32,11 @@ async function collect(): Promise<ReleaseItem[]> {
     headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "wh40k-rules-bot-deploy" },
   });
   if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
-  const pulls = (await res.json()) as { number: number; merged_at: string | null; body: string | null }[];
+  const pulls = (await res.json()) as { number: number; merged_at: string | null; merge_commit_sha: string | null; body: string | null }[];
   const cutoff = Date.now() - MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+  const head = process.env.GITHUB_SHA || "HEAD";
   return pulls
-    .filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff)
+    .filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head))
     .flatMap((p) => {
       const note = extractNote(p.body);
       return note ? [{ number: p.number, mergedAt: p.merged_at!, note }] : [];

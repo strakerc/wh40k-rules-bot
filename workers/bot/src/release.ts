@@ -30,7 +30,7 @@ export interface ReleaseDeps {
   store: ReleaseStore;
   /** Generates the post. */
   write(system: string, user: string): Promise<string>;
-  /** Names (and tidbits) for the Discord user ids the notes mention. Unknown ids are left out. */
+  /** Names to call them by (and tidbits) for the Discord user ids the notes mention. Unknown ids are left out. */
   lookupCast(ids: string[]): Promise<CastMember[]>;
   /** Posts in #rulez-chat; returns null when posting is off (dry run: the text is only logged). */
   post(content: string): Promise<{ id: string } | null>;
@@ -45,8 +45,9 @@ export type ReleaseResult =
 
 /**
  * Words a member reading Discord on their phone can't follow, or that name the machinery behind the bot.
- * Handed to the model and checked after generation. Matched by stem, case-insensitive, except the
- * all-caps acronyms. Not here on purpose: deploy and deployment, which are 40k words.
+ * Handed to the model and checked after generation. Matched as whole words with their plain inflections,
+ * case-insensitive, except the all-caps acronyms, so "report" or "promptly" are fine.
+ * Not here on purpose: deploy and deployment, which are 40k words.
  */
 export const NEVER_WORDS = [
   "pull request", "PR", "CI", "merge", "commit", "GitHub", "repo", "repository", "pipeline", "code review",
@@ -58,10 +59,18 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** The word and its plain inflections (merges, merged, merging, repos), as whole words. */
+function inflected(w: string): string {
+  const base = escapeRegex(w).replace(/ /g, "[\\s-]");
+  const forms = [`${base}(?:s|es|ed|d|ing)?`];
+  if (w.endsWith("e")) forms.push(`${base.slice(0, -1)}ing`);
+  if (/[^aeiou][aeiou][mt]$/.test(w)) forms.push(`${base}${w.at(-1)}(?:ed|ing)`); // committed, committing
+  return `\\b(?:${forms.join("|")})\\b`;
+}
+
 const NEVER_REGEXES = NEVER_WORDS.map((w): [string, RegExp] => {
   const acronym = /^[A-Z0-9]{2,3}$/.test(w);
-  const pattern = escapeRegex(w).replace(/ /g, "[\\s-]");
-  return [w, acronym ? new RegExp(`\\b${pattern}s?\\b`) : new RegExp(`\\b${pattern}`, "i")];
+  return [w, acronym ? new RegExp(`\\b${escapeRegex(w)}s?\\b`) : new RegExp(inflected(w), "i")];
 });
 
 export function bannedWordsIn(text: string): string[] {
@@ -74,13 +83,9 @@ export function mentionedIds(notes: string[]): string[] {
   return [...new Set(notes.flatMap((n) => [...n.matchAll(MENTION)].map((m) => m[1]!)))];
 }
 
-export function firstName(name: string): string {
-  return name.trim().split(/\s+/)[0] ?? name;
-}
-
 /** Puts names in place of mentions and keeps a note from closing its fence. */
 export function noteForPrompt(note: string, cast: CastMember[]): string {
-  const names = new Map(cast.map((c) => [c.id, firstName(c.name)]));
+  const names = new Map(cast.map((c) => [c.id, c.name]));
   return note.replace(MENTION, (_, id: string) => names.get(id) ?? "a member").replace(/```/g, "'''");
 }
 
@@ -95,7 +100,7 @@ The title reads like a game unlock (for the shape only, never reuse these: Measu
 
 AUDIENCE. The reader is a member on their phone. They know Warhammer 40,000, the server, its members and the rules bot that answers /rules. They have never seen how the bot is built and never will. Never refer to yourself, to this channel, to earlier announcements, or to how the bot is made. Never write these words, in any form: ${NEVER_WORDS.join(", ")}. Say what changed in member terms: what the rules bot now gets right, notices or does.
 
-TARGETS. The cast list in the message is every person you may name, by first name; nobody else exists, so never invent a person. The primary target is whoever a note names as the cause: the member whose correction or complaint taught the bot. The builder of the bot is the second target by default, and the whole post is theirs when the cast is them alone. Members' bits are offered in the cast list: use at most one bit in the whole post, only where it fits without being explained, and only as given. Never add personal details a bit does not state.
+TARGETS. The cast list in the message is every person you may name, by the name it gives; nobody else exists, so never invent a person. The primary target is whoever a note names as the cause: the member whose correction or complaint taught the bot. The builder of the bot is the second target by default, and the whole post is theirs when the cast is them alone. Members' bits are offered in the cast list: use at most one bit in the whole post, only where it fits without being explained, and only as given. Never add personal details a bit does not state.
 
 FACTS. Each note is the whole of what happened. Everything a note states happened; nothing else did. Never add a game, a result, a quote or a complaint a note does not state, and never guess who caused a change a note leaves unattributed: that one belongs to the builder. Being vague beats being specific and wrong.
 
@@ -113,10 +118,10 @@ LIMITS. 80 to 250 words and never more than ${MAX_POST_CHARS} characters includi
 
 export function buildReleasePrompt(items: ReleaseItem[], cast: CastMember[], builderName: string, recent: { title: string; opening: string }[]): string {
   const castLines = [
-    `- ${firstName(builderName)} (built the rules bot and wrote every change)`,
+    `- ${builderName} (built the rules bot and wrote every change)`,
     ...cast.map((c) => {
       const bits = c.tidbits.slice(0, MAX_TIDBITS).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
-      return `- ${firstName(c.name)}${bits.length ? ` (bits: ${bits.join("; ")})` : ""}`;
+      return `- ${c.name}${bits.length ? ` (bits: ${bits.join("; ")})` : ""}`;
     }),
   ];
   const changes = items.map((it, i) => `${i + 1}.\n\`\`\`\n${noteForPrompt(it.note, cast)}\n\`\`\``);
@@ -147,7 +152,7 @@ export function checkPost(text: string, recentTitles: string[]): string[] {
   if ([...text].length > MAX_POST_CHARS) problems.push(`It is ${[...text].length} characters; the limit is ${MAX_POST_CHARS}.`);
   const banned = bannedWordsIn(text);
   if (banned.length) problems.push(`It uses words that are never allowed: ${banned.join(", ")}.`);
-  if (/@(everyone|here)\b|<@[!&]?\d+>/.test(text)) problems.push("It contains an @-mention; name people by first name only.");
+  if (/@(everyone|here)\b|<@[!&]?\d+>/.test(text)) problems.push("It contains an @-mention; name people only by name.");
   const { title } = parsePost(text);
   if (title && recentTitles.some((t) => t.toLowerCase() === title.toLowerCase())) problems.push(`The title "${title}" was used recently.`);
   return problems;

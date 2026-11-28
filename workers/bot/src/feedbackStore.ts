@@ -41,14 +41,22 @@ export interface FeedbackStore {
   answersForReactionCheck(sinceIso: string, guildId: string | undefined, limit: number): Promise<TrackedAnswer[]>;
   getCursor(channelId: string): Promise<string | null>;
   setCursor(channelId: string, messageId: string, at: string): Promise<void>;
+  /** Channels the bot couldn't read recently; they are skipped until the pause ends. */
+  pausedChannels(nowIso: string): Promise<Set<string>>;
+  pauseChannel(channelId: string, fromMessageId: string, untilIso: string, at: string): Promise<void>;
   /** Ignores a reply already saved. */
   addReply(r: NewReply): Promise<void>;
   setReactions(answerId: string, counts: { emoji: string; count: number }[], at: string): Promise<void>;
+  /** Records a check that couldn't read the message, keeping the counts saved before. */
+  markReactionsChecked(answerId: string, at: string): Promise<void>;
   unsortedReplies(limit: number): Promise<ReplyToSort[]>;
   markReply(messageId: string, kind: ReplyKind, at: string, correctionId?: number): Promise<void>;
-  /** True if this run now holds the lock. A crashed holder's lock expires after ttlMs. */
-  acquireLock(name: string, nowMs: number, ttlMs: number): Promise<boolean>;
-  releaseLock(name: string): Promise<void>;
+  /** Counts a failed attempt to sort a reply; returns the attempts so far. */
+  replySortFailed(messageId: string): Promise<number>;
+  /** A token if this run now holds the lock, else null. A crashed holder's lock expires after ttlMs. */
+  acquireLock(name: string, nowMs: number, ttlMs: number): Promise<number | null>;
+  /** Releases the lock only if it is still the one this run took. */
+  releaseLock(name: string, token: number): Promise<void>;
 }
 
 export type ReleaseStatus = "announced" | "dry_run" | "failed" | "given_up";
@@ -95,9 +103,27 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       await db
         .prepare(
           `INSERT INTO bot_channel_cursors (channel_id, last_message_id, updated_at) VALUES (?1, ?2, ?3)
-           ON CONFLICT (channel_id) DO UPDATE SET last_message_id = excluded.last_message_id, updated_at = excluded.updated_at`,
+           ON CONFLICT (channel_id) DO UPDATE SET last_message_id = excluded.last_message_id, paused_until = NULL, updated_at = excluded.updated_at`,
         )
         .bind(channelId, messageId, at)
+        .run();
+    },
+
+    async pausedChannels(nowIso) {
+      const { results } = await db
+        .prepare("SELECT channel_id FROM bot_channel_cursors WHERE paused_until IS NOT NULL AND paused_until > ?1")
+        .bind(nowIso)
+        .all<{ channel_id: string }>();
+      return new Set(results.map((r) => r.channel_id));
+    },
+
+    async pauseChannel(channelId, fromMessageId, untilIso, at) {
+      await db
+        .prepare(
+          `INSERT INTO bot_channel_cursors (channel_id, last_message_id, paused_until, updated_at) VALUES (?1, ?2, ?3, ?4)
+           ON CONFLICT (channel_id) DO UPDATE SET paused_until = excluded.paused_until, updated_at = excluded.updated_at`,
+        )
+        .bind(channelId, fromMessageId, untilIso, at)
         .run();
     },
 
@@ -121,6 +147,10 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       ]);
     },
 
+    async markReactionsChecked(answerId, at) {
+      await db.prepare("UPDATE bot_answers SET feedback_checked_at = ?2 WHERE id = ?1").bind(answerId, at).run();
+    },
+
     async unsortedReplies(limit) {
       const { results } = await db
         .prepare(
@@ -140,19 +170,28 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
         .run();
     },
 
+    async replySortFailed(messageId) {
+      const row = await db
+        .prepare("UPDATE bot_replies SET sort_attempts = sort_attempts + 1 WHERE message_id = ?1 RETURNING sort_attempts")
+        .bind(messageId)
+        .first<{ sort_attempts: number }>();
+      return row?.sort_attempts ?? 0;
+    },
+
     async acquireLock(name, nowMs, ttlMs) {
+      const token = nowMs + ttlMs;
       const res = await db
         .prepare(
           `INSERT INTO bot_locks (name, expires_at) VALUES (?1, ?2)
            ON CONFLICT (name) DO UPDATE SET expires_at = excluded.expires_at WHERE bot_locks.expires_at < ?3`,
         )
-        .bind(name, nowMs + ttlMs, nowMs)
+        .bind(name, token, nowMs)
         .run();
-      return (res.meta.changes ?? 0) > 0;
+      return (res.meta.changes ?? 0) > 0 ? token : null;
     },
 
-    async releaseLock(name) {
-      await db.prepare("DELETE FROM bot_locks WHERE name = ?1").bind(name).run();
+    async releaseLock(name, token) {
+      await db.prepare("DELETE FROM bot_locks WHERE name = ?1 AND expires_at = ?2").bind(name, token).run();
     },
 
     async releaseStatus(prNumbers) {

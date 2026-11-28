@@ -19,6 +19,7 @@ CREATE TABLE bot_replies (
   content       TEXT NOT NULL,            -- empty when the Message Content intent is off
   kind          TEXT,                     -- correction | agree | disagree | question | other | unreadable; null until sorted
   correction_id INTEGER REFERENCES bot_corrections (id), -- the note made from it, if it was a correction
+  sort_attempts INTEGER NOT NULL DEFAULT 0, -- failed attempts to sort it; given up (kind 'other') after 3
   created_at    TEXT NOT NULL,
   classified_at TEXT
 );
@@ -29,6 +30,7 @@ CREATE INDEX bot_replies_unclassified ON bot_replies (classified_at);
 CREATE TABLE bot_channel_cursors (
   channel_id    TEXT PRIMARY KEY,
   last_message_id TEXT NOT NULL,
+  paused_until  TEXT,                     -- set when the bot can't read the channel, so it isn't retried every run
   updated_at    TEXT NOT NULL
 );
 
