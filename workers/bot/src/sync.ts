@@ -20,10 +20,10 @@ async function sha256(s: string): Promise<string> {
   return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Registers commands.ts in the server, only when it changed since the last registration. Returns true if it registered. */
-export async function syncCommands(d: SyncDeps): Promise<boolean> {
+/** Registers commands.ts in the server when it changed since the last registration, or daily. */
+export async function syncCommands(d: SyncDeps): Promise<boolean | "skipped"> {
   const { botToken, applicationId, guildId } = d;
-  if (!botToken || !applicationId || !guildId) return false;
+  if (!botToken || !applicationId || !guildId) return "skipped";
   const body = JSON.stringify(commands);
   const hash = await sha256(body);
   const last = await d.db
@@ -61,7 +61,9 @@ export async function scheduledSync(d: SyncDeps): Promise<void> {
   const [cmds, members] = results;
   console.log(JSON.stringify({
     event: "scheduled_sync",
-    commands: cmds.status === "fulfilled" ? (cmds.value ? "registered" : "unchanged") : String(cmds.reason),
+    commands: cmds.status === "fulfilled"
+      ? (cmds.value === "skipped" ? "skipped: DISCORD_APPLICATION_ID or ALLOWED_GUILD_ID missing" : cmds.value ? "registered" : "unchanged")
+      : String(cmds.reason),
     members: members.status === "fulfilled" ? members.value : String(members.reason),
   }));
 }

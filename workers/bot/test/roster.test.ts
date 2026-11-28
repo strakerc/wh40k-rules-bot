@@ -54,6 +54,8 @@ describe("realNameFrom", () => {
     ["Standish (they/them) (Alex)", "Alex"],
     ["Dave (Orks)", null],
     ["Dave (Blood Angels)", null],
+    ["Dave (Emperor's Children)", null],
+    ["Sam (Necron)", null],
   ])("%s -> %s", (display, name) => expect(realNameFrom(display)).toBe(name));
 });
 
@@ -110,7 +112,7 @@ describe("command registration from the cron", () => {
 
   it("does nothing without a bot token", async () => {
     const f = rosterDeps();
-    expect(await syncCommands({ db: f.d1, members: f.members, applicationId: "app1", guildId: "g1", now: () => NOW })).toBe(false);
+    expect(await syncCommands({ db: f.d1, members: f.members, applicationId: "app1", guildId: "g1", now: () => NOW })).toBe("skipped");
   });
 });
 

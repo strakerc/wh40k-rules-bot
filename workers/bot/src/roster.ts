@@ -122,6 +122,7 @@ function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "
   switch (res.reason) {
     case "forgotten": return ephemeral("They asked the bot to forget them, so nothing can be added unless they add it themselves with `/me`.");
     case "self-set": return ephemeral("They set their real name themselves, so only they can change it.");
+    case "opted-out": return ephemeral("They wiped their real name with /forget-me, so only they can set it again.");
     case "full": return ephemeral(viewer === "self"
       ? `You've already added ${LIMITS.tidbitsPerMember} tidbits. Remove one first with \`/me remove\`.`
       : `That's already ${LIMITS.tidbitsPerMember} tidbits added this way for them. Remove one first.`);
@@ -156,7 +157,7 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
     case "name": {
       const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
       if (!realName) return ephemeral("Give a name.");
-      return writeReply(await deps.members.setRealName(who, realName, "admin", now), `Saved: ${realName}.`);
+      return writeReply(await deps.members.setRealName(who, realName, "admin", now), `Saved: ${escapeMd(realName)}.`);
     }
     case "add": {
       const text = truncate(option(i, "tidbit")?.trim() ?? "", LIMITS.tidbit);
@@ -198,7 +199,7 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
     case "name": {
       const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
       if (!realName) return ephemeral("Give a name.");
-      return writeReply(await deps.members.setRealName(who, realName, "self", now), `Got it, ${realName}.`, "self");
+      return writeReply(await deps.members.setRealName(who, realName, "self", now), `Got it, ${escapeMd(realName)}.`, "self");
     }
     case "add": {
       const text = truncate(option(i, "tidbit")?.trim() ?? "", LIMITS.tidbit);

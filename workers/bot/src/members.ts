@@ -41,7 +41,7 @@ export interface Who {
   nick?: string | null;
 }
 
-export type WriteResult = { ok: true; id: number } | { ok: false; reason: "forgotten" | "full" | "duplicate" | "self-set" };
+export type WriteResult = { ok: true; id: number } | { ok: false; reason: "forgotten" | "full" | "duplicate" | "self-set" | "opted-out" };
 
 /** tidbitsPerMember applies per source, so the admin's sheet can't fill up the room a member has for their own. */
 export const LIMITS = { realName: 80, tidbit: 300, tidbitsPerMember: 30 } as const;
@@ -83,13 +83,17 @@ export function displayOf(who: Who): string {
 }
 
 /** Bracketed text that is a tag, not a name: "(he/him)", "(AFK)", "(she)". */
+/** Lowercase, without apostrophes or dots: entries are matched the way looksLikeName normalises each word. */
 const NOT_A_NAME = new Set([
   "he", "him", "his", "she", "her", "hers", "they", "them", "their", "any", "afk", "away", "brb", "new", "mod", "admin", "bot", "lfg",
-  // 40k armies people put in brackets
-  "orks", "ork", "necrons", "tau", "eldar", "aeldari", "drukhari", "tyranids", "nids", "custodes", "sisters", "guard", "marines",
-  "ultramarines", "blood", "dark", "space", "chaos", "death", "imperial", "astra", "militarum", "knights", "votann", "admech",
-  "mechanicus", "grey", "world", "thousand", "emperor's", "genestealer", "cults", "harlequins", "ynnari", "deathwatch", "angels",
-  "wolves", "templars", "salamanders", "iron", "raven", "guard", "daemons", "khorne", "nurgle", "tzeentch", "slaanesh",
+  // 40k armies and their shorthand, which people also put in brackets
+  "ork", "orks", "necron", "necrons", "tau", "tyranid", "tyranids", "nids", "eldar", "aeldari", "craftworlds", "drukhari",
+  "harlequins", "ynnari", "custodes", "sisters", "sororitas", "adepta", "guard", "astra", "militarum", "imperial", "knights",
+  "votann", "squats", "admech", "mechanicus", "adeptus", "marines", "marine", "space", "chaos", "csm", "dg", "gsc", "sm",
+  "ultramarines", "blood", "angels", "dark", "death", "grey", "world", "eaters", "thousand", "sons", "emperors", "children",
+  "night", "lords", "word", "bearers", "alpha", "legion", "iron", "warriors", "white", "scars", "raven", "salamanders",
+  "wolves", "templars", "deathwatch", "genestealer", "cult", "cults", "daemons", "khorne", "nurgle", "tzeentch", "slaanesh",
+  "leagues", "agents", "inquisition", "titans",
 ]);
 
 /**
@@ -243,8 +247,10 @@ export function d1MemberStore(db: D1Database): MemberStore {
     async setRealName(who, name, by, now) {
       const m = await ensure(who, now);
       if (m.forgotten && by !== "self") return { ok: false, reason: "forgotten" };
-      if (by !== "self" && (await db.prepare("SELECT real_name_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ s: string | null }>())?.s === "self") {
-        return { ok: false, reason: "self-set" };
+      if (by !== "self") {
+        const cur = await db.prepare("SELECT real_name AS n, real_name_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ n: string | null; s: string | null }>();
+        // 'self' with no name means they wiped it with /forget-me.
+        if (cur?.s === "self") return { ok: false, reason: cur.n ? "self-set" : "opted-out" };
       }
       await unforget(m, who, now);
       // The forgotten check is repeated in the write, in case /forget-me lands in between.

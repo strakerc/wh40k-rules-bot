@@ -122,7 +122,9 @@ export const SHEET_SYNC_SQL = [
    FROM json_each(?1) j
    JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id') AND m.forgotten = 0
    JOIN json_each(j.value, '$.tidbits') t
-   WHERE NOT EXISTS (SELECT 1 FROM bot_member_tidbits x WHERE x.member_id = m.id AND lower(x.text) = lower(t.value))
+   -- Rows must come through withKeys, or removed tidbits couldn't be recognised.
+   WHERE json_array_length(j.value, '$.keys') = json_array_length(j.value, '$.tidbits')
+     AND NOT EXISTS (SELECT 1 FROM bot_member_tidbits x WHERE x.member_id = m.id AND lower(x.text) = lower(t.value))
      AND NOT EXISTS (
        SELECT 1 FROM bot_member_tidbit_removals r
        WHERE r.member_id = m.id AND r.text_key = json_extract(j.value, '$.keys[' || t.key || ']'))
