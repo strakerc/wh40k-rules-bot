@@ -322,8 +322,15 @@ export function d1MemberStore(db: D1Database): MemberStore {
         )
         .bind(userId, now)
         .run();
-      // Their replies to the bot's answers too (feedback.ts doesn't save new ones from a forgotten member).
-      await db.prepare("DELETE FROM bot_replies WHERE author_id = ?1").bind(userId).run();
+      // Their replies to the bot's answers too (feedback.ts doesn't save new ones from a forgotten member),
+      // and the notes the bot made from those replies: rejected notes are never used in answers.
+      await db.batch([
+        db.prepare("DELETE FROM bot_replies WHERE author_id = ?1").bind(userId),
+        db.prepare(
+          `UPDATE bot_corrections SET status = 'rejected', reviewed_by = 'forgotten', reviewed_at = ?2
+           WHERE author_id = ?1 AND source = 'reply' AND status != 'rejected'`,
+        ).bind(userId, now),
+      ]);
       const { results: wiped } = await db
         .prepare("SELECT t.id, t.member_id, t.text FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id WHERE m.user_id = ?1")
         .bind(userId)

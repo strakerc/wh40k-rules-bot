@@ -37,6 +37,8 @@ export interface ReplyToSort {
   correction: string | null;
   reference: string | null;
   correction_author: string | null;
+  /** active | verified | rejected, for a correction_unshown reply. */
+  correction_status: string | null;
 }
 
 export type ReplyKind = "correction" | "correction_unshown" | "agree" | "disagree" | "question" | "other" | "unreadable";
@@ -170,10 +172,11 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       const { results } = await db
         .prepare(
           `SELECT r.message_id, r.answer_id, r.channel_id, r.author_id, r.author_name, r.content, r.kind, r.correction_id,
-                  a.question, a.answer, a.sources, c.correction, c.reference, c.author_name AS correction_author
+                  a.question, a.answer, a.sources, c.correction, c.reference, c.author_name AS correction_author,
+                  c.status AS correction_status
            FROM bot_replies r JOIN bot_answers a ON a.id = r.answer_id LEFT JOIN bot_corrections c ON c.id = r.correction_id
            WHERE r.classified_at IS NULL
-              OR (r.kind = 'correction_unshown' AND r.sort_attempts < ?2 AND c.status = 'active')
+              OR (r.kind = 'correction_unshown' AND r.sort_attempts < ?2 AND c.status IN ('active', 'verified'))
            ORDER BY r.created_at ASC LIMIT ?1`,
         )
         .bind(limit, maxAttempts)

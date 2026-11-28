@@ -26,11 +26,16 @@ describe("d1FeedbackStore", () => {
     expect((await store.channelStates()).get("c1")).toEqual({ cursor: "102", pausedUntil: null });
   });
 
-  it("deletes a member's saved replies when they ask to be forgotten", async () => {
+  it("deletes a member's saved replies and rejects notes made from them when they ask to be forgotten", async () => {
     const { store, members, raw } = setup();
     await store.saveReplies("c1", [reply("101", "u2")], "101", "t");
+    raw.exec(`INSERT INTO bot_corrections (id, answer_id, question, correction, author_id, author_name, created_at, source) VALUES
+      (1, 'a1', 'q1', 'from a reply', 'u2', 'Dave', 't', 'reply'), (2, 'a1', 'q1', 'from the button', 'u2', 'Dave', 't', 'button')`);
     await members.forget("u2", "2026-11-28T00:00:00.000Z");
     expect(raw.prepare("SELECT count(*) AS n FROM bot_replies").get()!.n).toBe(0);
+    expect(raw.prepare("SELECT id, status FROM bot_corrections ORDER BY id").all().map((r) => ({ ...r }))).toEqual([
+      { id: 1, status: "rejected" }, { id: 2, status: "active" },
+    ]);
   });
 
   it("returns unsorted replies, and corrections still waiting for their card with the note's text", async () => {
@@ -44,6 +49,8 @@ describe("d1FeedbackStore", () => {
     expect(rows.map((r) => [r.message_id, r.kind])).toEqual([["101", null], ["102", "correction_unshown"]]);
     expect(rows[1]).toMatchObject({ correction_id: 7, correction: "Only beyond 12 inches.", reference: "Core p. 23", correction_author: "Grimdark Dave" });
 
+    raw.exec("UPDATE bot_corrections SET status = 'verified' WHERE id = 7");
+    expect((await store.unsortedReplies(10, 3))[1]).toMatchObject({ message_id: "102", correction_status: "verified" });
     for (let i = 0; i < 3; i++) await store.replySortFailed("102");
     expect((await store.unsortedReplies(10, 3)).map((r) => r.message_id)).toEqual(["101"]);
   });

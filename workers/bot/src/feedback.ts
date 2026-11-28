@@ -27,6 +27,8 @@ const CHANNEL_PAUSE_MS = 6 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 2000;
 /** A correction shorter than this is not a ruling (same minimum as the Correct this form). */
 const MIN_CORRECTION_CHARS = 10;
+/** Pages of messages after a reply searched for a card that may have been posted already. */
+const CARD_SEARCH_PAGES = 3;
 /** How often the cron runs. */
 const RUN_INTERVAL_MS = 15 * 60 * 1000;
 /** Discord message type REPLY. */
@@ -325,31 +327,52 @@ async function showCard(
   await cardShown(d, r, id, c.correction);
 }
 
-/** Indexed first, so a card that says "Used in future answers" is never left with an unused note. */
+/**
+ * Indexed first, so a card that says "Used in future answers" is never left with an unused note. If the reply
+ * is gone, its author asked to be forgotten meanwhile, and the note is rejected (rejected notes are never used).
+ */
 async function cardShown(d: FeedbackDeps, r: ReplyToSort, id: number, correction: string): Promise<void> {
   await indexNote(d, id, r.question, correction);
-  await d.feedback.markReply(r.message_id, "correction", d.now(), id);
+  if (!(await d.feedback.markReply(r.message_id, "correction", d.now(), id))) {
+    await d.store.reviewCorrection(id, "rejected", "forgotten", d.now());
+  }
 }
 
 async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
   if (r.correction_id === null || r.correction === null) return;
   const id = r.correction_id;
-  spend(d, 2, 1); // looking for the card, posting it; the reply's new state, or the failed attempt
-  // An earlier post that got no answer may have gone through: look under the reply before posting again.
-  let page: DiscordMessage[] | null = null;
-  try {
-    page = await d.api.messagesAfter(r.channel_id, r.message_id);
-  } catch (err) {
-    if (!(err instanceof DiscordHttpError)) throw err;
-    // Can't tell whether the card is there: look again next run rather than risk posting it twice.
-    log("correction_card_check_failed", { id, status: err.status });
-    await cardFailed(d, r.message_id, id);
-    return;
-  }
-  const card = Ids.verify(id);
-  if (page?.some((m) => m.author.bot && m.components?.some((row) => row.components?.some((b) => b.custom_id === card)))) {
+  if (r.correction_status === "verified") {
+    // A moderator verified it, so its card is there (only a card has the button): use it.
+    spend(d, 0, 1);
     await cardShown(d, r, id, r.correction);
     return;
+  }
+  spend(d, 2, 1); // looking for the card, posting it; the reply's new state, or the failed attempt
+  // An earlier post that got no answer may have gone through: look under the reply before posting again.
+  // The card may be well after the reply in a busy channel, so up to CARD_SEARCH_PAGES pages are read.
+  const card = Ids.verify(id);
+  let after = r.message_id;
+  for (let pageNo = 0; pageNo < CARD_SEARCH_PAGES; pageNo++) {
+    if (pageNo > 0) {
+      if (!has(d, 2, 1)) return; // no room to look further: try again next run
+      take(d, 1, 0);
+    }
+    let page: DiscordMessage[];
+    try {
+      page = await d.api.messagesAfter(r.channel_id, after);
+    } catch (err) {
+      if (!(err instanceof DiscordHttpError)) throw err;
+      // Can't tell whether the card is there: look again next run rather than risk posting it twice.
+      log("correction_card_check_failed", { id, status: err.status });
+      await cardFailed(d, r.message_id, id);
+      return;
+    }
+    if (page.some((m) => m.author.bot && m.components?.some((row) => row.components?.some((b) => b.custom_id === card)))) {
+      await cardShown(d, r, id, r.correction);
+      return;
+    }
+    if (page.length < 100) break;
+    after = page.at(-1)!.id;
   }
   await showCard(d, {
     reply: r, id, name: r.correction_author || r.author_name, correction: r.correction, reference: r.reference, retry: true,

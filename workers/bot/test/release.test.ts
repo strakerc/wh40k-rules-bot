@@ -41,6 +41,12 @@ describe("extractNote", () => {
     expect(extractNote(`## What will members notice?\nFaster answers.${footer}`)).toBe("Faster answers.");
   });
 
+  it("keeps a link line that is part of the note", () => {
+    expect(extractNote("## What will members notice?\nIt cites the new dataslate:\nhttps://example.com/slate.pdf\n<@123456789012345678> asked.")).toBe(
+      "It cites the new dataslate:\nhttps://example.com/slate.pdf\n<@123456789012345678> asked.",
+    );
+  });
+
   it("doesn't leave half a mention when it cuts a long note", () => {
     const body = `## What will members notice?\n${"x".repeat(790)} thanks <@123456789012345678>`;
     expect(extractNote(body)).toBe(`${"x".repeat(790)} thanks`);

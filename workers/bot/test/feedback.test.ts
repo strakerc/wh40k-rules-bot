@@ -50,6 +50,7 @@ class MemoryFeedbackStore implements FeedbackStore {
           message_id: r.messageId, answer_id: r.answerId, channel_id: r.channelId, author_id: r.authorId, author_name: r.authorName,
           content: r.content, kind: r.kind ?? null, correction_id: r.correctionId ?? null, question: a.question, answer: a.answer,
           sources: a.sources, correction: n?.correction ?? null, reference: n?.reference ?? null, correction_author: n?.author_name ?? null,
+          correction_status: n ? "active" : null,
         };
       });
   }
@@ -328,6 +329,19 @@ describe("collectFeedback", () => {
     f.feedback.unsortedReplies = async () => { throw new Error("D1 hiccup"); };
     const s = await collectFeedback(f.d);
     expect(s).toMatchObject({ stoppedEarly: "error", reactionsChecked: 1 });
+  });
+
+  it("uses a note a moderator verified even though its card's post got no answer", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
+    f.api.postMessage = async () => { throw new DiscordHttpError(0, "timed out"); };
+    f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    f.feedback.notes.set(1, { correction: "Lone Operative only works beyond 12 inches.", reference: null, author_name: "Bob" });
+    const rows = f.feedback.unsortedReplies.bind(f.feedback);
+    f.feedback.unsortedReplies = async (l, m) => (await rows(l, m)).map((r) => ({ ...r, correction_status: "verified" }));
+    await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(f.search.upserted).toEqual([1]);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
   });
 
   it("stops trying a review card after three failures", async () => {

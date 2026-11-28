@@ -3,7 +3,8 @@
 // After the new version is live, the Worker's scheduled job announces the ones it hasn't announced yet.
 // The committed file is empty, so a deploy from a PC announces nothing.
 // Only changes whose merge commit is part of the commit being deployed (GITHUB_SHA) are bundled, so nothing is
-// announced before its code is live. Needs a full-history checkout.
+// announced before its code is live. Changes that touch nothing this workflow deploys (the ingest Worker is
+// deployed by hand), or that were reverted since, are left out. Needs a full-history checkout.
 // Needs GITHUB_TOKEN and GITHUB_REPOSITORY (both set in GitHub Actions). Never fails the deploy:
 // if GitHub can't be read it writes an empty list, and the changes are announced on a later deploy.
 import { execFileSync } from "node:child_process";
@@ -15,7 +16,7 @@ const MAX_ITEMS = 20;
 const MAX_AGE_DAYS = 30;
 
 function isAncestor(commit: string, head: string): boolean {
-  if (!/^[0-9a-f]{7,40}$/i.test(commit)) return false;
+  if (!/^[0-9a-f]{7,40}$/i.test(commit) || !/^([0-9a-f]{7,40}|HEAD)$/i.test(head)) return false;
   try {
     execFileSync("git", ["merge-base", "--is-ancestor", commit, head], { stdio: "ignore" });
     return true;
@@ -33,6 +34,33 @@ interface Pull {
 }
 
 const MAX_PAGES = 5;
+/** What this workflow deploys (its trigger paths). */
+const DEPLOYED = [/^workers\/bot\//, /^migrations\//, /^package(-lock)?\.json$/];
+
+function git(args: string[]): string {
+  return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+}
+
+/** Whether the merge commit changed anything this workflow deploys. Unknown (not in the checkout): yes. */
+function touchesBot(commit: string): boolean {
+  if (!/^[0-9a-f]{7,40}$/i.test(commit)) return false;
+  try {
+    const files = git(["diff", "--name-only", `${commit}^1`, commit]).split("\n").filter(Boolean);
+    return files.some((f) => DEPLOYED.some((re) => re.test(f)));
+  } catch {
+    return true;
+  }
+}
+
+/** Merge commits reverted by a later commit up to head ("This reverts commit <sha>", as GitHub's Revert writes). */
+function revertedCommits(head: string, sinceIso: string): string[] {
+  try {
+    const log = git(["log", `--since=${sinceIso}`, "--format=%B", head]);
+    return [...log.matchAll(/This reverts commit ([0-9a-f]{7,40})/gi)].map((m) => m[1]!.toLowerCase());
+  } catch {
+    return [];
+  }
+}
 
 async function collect(): Promise<ReleaseNotesFile> {
   const repo = process.env.GITHUB_REPOSITORY;
@@ -51,11 +79,19 @@ async function collect(): Promise<ReleaseNotesFile> {
     if (batch.length < 100 || Date.parse(batch.at(-1)!.updated_at) < cutoff) break;
   }
   const head = process.env.GITHUB_SHA || "HEAD";
+  const reverted = revertedCommits(head, new Date(cutoff).toISOString());
+  // Revert PRs made with GitHub's button say "Reverts owner/repo#N" in their body.
+  const revertedPrs = new Set(
+    pulls.filter((p) => p.merged_at).flatMap((p) => [...(p.body ?? "").matchAll(/^Reverts [\w.-]+\/[\w.-]+#(\d+)/gim)].map((m) => Number(m[1]))),
+  );
+  const isReverted = (p: Pull) => revertedPrs.has(p.number) || reverted.some((r) => p.merge_commit_sha!.toLowerCase().startsWith(r));
   const merged = pulls.filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head));
   const silent: number[] = [];
   const all = merged
+    .filter((p) => touchesBot(p.merge_commit_sha!))
     .flatMap((p) => {
-      const note = extractNote(p.body);
+      // A reverted change counts as having nothing to announce, so it never is.
+      const note = isReverted(p) ? null : extractNote(p.body);
       if (!note) silent.push(p.number);
       return note ? [{ number: p.number, mergedAt: p.merged_at!, note }] : [];
     })
