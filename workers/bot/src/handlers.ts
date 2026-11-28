@@ -233,7 +233,7 @@ async function component(i: Interaction, deps: Deps): Promise<Response> {
       const id = Number(arg);
       const c = Number.isInteger(id) ? await deps.store.getCorrection(id) : null;
       if (!c) return ephemeral("That correction is no longer on record.");
-      // Its author asked the bot to forget them: it stays rejected (checked again in the write itself).
+      // Its author was wiped with /roster forget: it stays rejected (checked again in the write itself).
       const withdrawn = () => json({
         type: ResponseType.UPDATE_MESSAGE,
         data: { components: [{ type: 1, components: [{ type: 2, style: 2, label: "Withdrawn by its author", custom_id: "done", disabled: true }] }], allowed_mentions: NO_MENTIONS },

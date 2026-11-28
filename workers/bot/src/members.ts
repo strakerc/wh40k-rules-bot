@@ -5,8 +5,8 @@
 //   from chat. Every tidbit records which.
 // - Members change or remove their own name, armies and tidbits one at a time with /me. What a member sets or
 //   clears themselves, admins and the sheet can't change.
-// - forget() (no longer a command; for an admin to run by hand) wipes the entry and blocks admins, the sheet, server
-//   syncs and learning from adding anything again, until the member adds something themselves.
+// - An admin's /roster forget wipes the entry (forget()) and blocks admins, the sheet, server syncs and learning from
+//   adding anything again, until the member adds something themselves.
 
 export type TidbitSource = "admin" | "self" | "learned";
 
@@ -82,7 +82,10 @@ export interface MemberStore {
    * fills an empty real name but never replaces one. Forgotten members are left alone.
    */
   syncServer(members: Who[], now: string): Promise<{ total: number }>;
-  /** `by` is "self" when the member sets it. Writes by anyone else are refused for forgotten members. */
+  /**
+   * `by` is "self" when the member sets it. Writes by anyone else are refused for forgotten members. Null clears the
+   * name; cleared by the member ("self"), it then can't be set by admins, the sheet or server syncs.
+   */
   setRealName(who: Who, name: string | null, by: "admin" | "self", now: string): Promise<WriteResult>;
   /**
    * Sets the armies a member plays (already through normalizeArmies), or clears them with null. Same rules as

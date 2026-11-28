@@ -316,7 +316,7 @@ describe("collectFeedback", () => {
     const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
     f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
     f.d.classify = async () => {
-      f.feedback.replies.delete("101"); // /forget-me lands mid-sort
+      f.feedback.replies.delete("101"); // /roster forget lands mid-sort
       return { kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" };
     };
     await collectFeedback(f.d);

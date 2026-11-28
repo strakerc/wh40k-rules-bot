@@ -1,6 +1,6 @@
 // /roster (admins) and /me. Every reply is ephemeral: only the person who asked sees it.
 
-import { ME_COMMAND, parseId, ROSTER_COMMAND } from "./commands";
+import { Ids, ME_COMMAND, parseId, ROSTER_COMMAND } from "./commands";
 import {
   canManageServer,
   ephemeral,
@@ -42,8 +42,9 @@ export const GROUND_RULES =
 export function isRosterInteraction(i: Interaction): boolean {
   const name = i.data?.name;
   if (name === ROSTER_COMMAND || name === ME_COMMAND) return true;
-  // The confirm button of the old /forget-me, still on someone's screen.
-  return i.type === 3 && parseId(i.data?.custom_id ?? "").kind === "forget";
+  // /roster forget's confirm button, and the old /forget-me's, which may still be on someone's screen.
+  const kind = parseId(i.data?.custom_id ?? "").kind;
+  return i.type === 3 && (kind === "rforget" || kind === "forget");
 }
 
 function invokerWho(i: Interaction): Who {
@@ -148,14 +149,22 @@ export async function rosterInteraction(i: Interaction, deps: RosterDeps): Promi
   const name = i.data?.name;
   if (name === ROSTER_COMMAND) return roster(i, deps);
   if (name === ME_COMMAND) return me(i, deps);
+  if (parseId(i.data?.custom_id ?? "").kind === "rforget") return forgetConfirm(i, deps);
   return retiredForgetButton();
 }
 
-async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
+/** Why this person can't use /roster here, or null when they can. */
+function rosterRefusal(i: Interaction, deps: RosterDeps): string | null {
   // Discord hides the command from non-admins, but a server can override that, so check again.
-  if (!canManageServer(i)) return ephemeral("Only server admins (Manage Server) can edit the roster.");
+  if (!canManageServer(i)) return "Only server admins (Manage Server) can edit the roster.";
   // Otherwise an admin of any other server the bot is in could read this server's roster.
-  if (!deps.allowedGuildId || i.guild_id !== deps.allowedGuildId) return ephemeral("The roster needs ALLOWED_GUILD_ID set to this server.");
+  if (!deps.allowedGuildId || i.guild_id !== deps.allowedGuildId) return "The roster needs ALLOWED_GUILD_ID set to this server.";
+  return null;
+}
+
+async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
+  const refusal = rosterRefusal(i, deps);
+  if (refusal) return ephemeral(refusal);
   const sub = subcommand(i);
   const now = deps.now();
   if (sub === "list") return ephemeral(renderList(await deps.members.list(), Number(option(i, "page") ?? 1)));
@@ -170,6 +179,8 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
     case "name": {
       const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
       if (!realName) return ephemeral("Give a name.");
+      // In /me, "none" clears a name; here it would only save the word.
+      if (/^none$/i.test(realName)) return ephemeral("Names can't be cleared from `/roster`. Set the right name instead.");
       return writeReply(await deps.members.setRealName(who, realName, "admin", now), `Saved: ${escapeMd(realName)}.`);
     }
     case "armies": {
@@ -186,6 +197,16 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
       const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")), now);
       return ephemeral(removed ? "Removed." : "No tidbit with that # for them. `/roster show` lists them.");
     }
+    case "forget":
+      return json({
+        type: ResponseType.CHANNEL_MESSAGE,
+        data: {
+          content: "This wipes their real name, armies and every tidbit, and stops admins, the sheet and the bot from adding more until they add something themselves with `/me`. It also drops their replies to the bot's answers and the notes made from them. Go ahead?",
+          flags: MessageFlags.EPHEMERAL,
+          allowed_mentions: NO_MENTIONS,
+          components: [{ type: 1, components: [{ type: 2, style: 4, label: "Yes, wipe them", custom_id: Ids.rosterForget(who.id) }] }],
+        },
+      });
     default:
       return ephemeral("Unknown roster command.");
   }
@@ -244,6 +265,19 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
     default:
       return ephemeral(renderProfile(await deps.members.get(who.id), "self", Number(option(i, "page") ?? 1)));
   }
+}
+
+async function forgetConfirm(i: Interaction, deps: RosterDeps): Promise<Response> {
+  // The button can be pressed later, or by someone else who sees it, so check again.
+  const refusal = rosterRefusal(i, deps);
+  if (refusal) return ephemeral(refusal);
+  const { arg } = parseId(i.data?.custom_id ?? "");
+  if (!/^\d{17,20}$/.test(arg)) return ephemeral("That button is broken. Run `/roster forget` again.");
+  await deps.members.forget(arg, deps.now());
+  return json({
+    type: ResponseType.UPDATE_MESSAGE,
+    data: { content: "Done. The bot has forgotten everything about them.", components: [], allowed_mentions: NO_MENTIONS },
+  });
 }
 
 /** /forget-me was removed: members change or remove things one at a time with /me instead. */

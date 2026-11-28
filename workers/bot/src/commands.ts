@@ -50,6 +50,7 @@ export const commands = [
       { name: "show", description: "Show what the bot knows about a member", type: SUB, options: [member, page] },
       { name: "list", description: "List everyone on the roster", type: SUB, options: [page] },
       { name: "sync", description: "Add everyone in the server to the roster and refresh their names", type: SUB },
+      { name: "forget", description: "Wipe everything the bot knows about a member (asks first)", type: SUB, options: [member] },
     ],
   },
   {
@@ -80,6 +81,7 @@ export const Ids = {
   correctModal: (answerId: string) => `fixm:${answerId}`,
   verify: (correctionId: number) => `ok:${correctionId}`,
   reject: (correctionId: number) => `no:${correctionId}`,
+  rosterForget: (userId: string) => `rforget:${userId}`,
 };
 
 export function parseId(customId: string): { kind: string; arg: string } {
