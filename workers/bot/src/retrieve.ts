@@ -60,6 +60,13 @@ export const RULES_TOP_K = 10;
 export const RULES_QUERY_K = 30;
 /** Rules updates and FAQs added on top of RULES_TOP_K, from lower vector hits and from searching for rule names. */
 export const MAX_EXTRA_AMENDMENTS = 6;
+/**
+ * A chunk this short is usually a whole rule under its own heading ("Unless otherwise stated, they can only do so from
+ * the second battle round onwards."). Its embedding carries little, so it ranks below the longer rules around it even
+ * when it is the line that decides the question. Short chunks next to a found chunk are added beside it.
+ */
+export const SHORT_CHUNK_CHARS = 400;
+export const MAX_SHORT_NEIGHBOURS = 4;
 /** Notes used per answer. We fetch more hits than this so stale vectors can't crowd out good notes. */
 export const NOTES_TOP_K = 5;
 const NOTES_QUERY_K = 15;
@@ -150,13 +157,15 @@ const isAmendment = (c: ChunkRow) => AMENDMENT_KINDS.has(classifyChunk(c));
 export async function rulesWithAmendments(hits: { id: string; score: number }[], store: Store): Promise<ChunkRow[]> {
   const order = new Map(hits.map((h, i) => [h.id, i]));
   const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-  const base = all.slice(0, RULES_TOP_K);
+  const top = all.slice(0, RULES_TOP_K);
+  const base = await withShortNeighbours(top, store);
   const seen = new Set(base.map((c) => c.id));
-  const extra = all.slice(RULES_TOP_K).filter(isAmendment).slice(0, MAX_EXTRA_AMENDMENTS);
+  const extra = all.slice(RULES_TOP_K).filter((c) => !seen.has(c.id) && isAmendment(c)).slice(0, MAX_EXTRA_AMENDMENTS);
   extra.forEach((c) => seen.add(c.id));
 
   const room = MAX_EXTRA_AMENDMENTS - extra.length;
-  const official = base.filter((c) => classifyChunk(c) !== "unofficial-summary");
+  // Amendments are searched for the rules the question found, not for the short rules added beside them.
+  const official = top.filter((c) => classifyChunk(c) !== "unofficial-summary");
   const terms = ruleTerms(official.map((c) => c.heading));
   if (room > 0 && terms.length) {
     const baseDocs = new Set(official.map((c) => c.doc_id));
@@ -180,6 +189,70 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
     extra.push(...found);
   }
   return [...base, ...extra];
+}
+
+interface Neighbour {
+  id: string;
+  /** Shown before the found chunk (the one before it on its page) or after it. */
+  before: boolean;
+  /** Only a neighbour when this chunk doesn't exist: the next page's first chunk, when the found one ends its page. */
+  unless?: string;
+}
+
+/** The chunks next to one: the one after it on its page (or the next page's first), and the one before it on its page. */
+export function neighbourIds(id: string): Neighbour[] {
+  const m = /^(.+):(\d+):(\d+)$/.exec(id);
+  if (!m) return [];
+  const [, prefix, p, n] = m;
+  const page = Number(p);
+  const i = Number(n);
+  const next = `${prefix}:${page}:${i + 1}`;
+  return [
+    { id: next, before: false },
+    { id: `${prefix}:${page + 1}:0`, before: false, unless: next },
+    ...(i > 0 ? [{ id: `${prefix}:${page}:${i - 1}`, before: true }] : []),
+  ];
+}
+
+/**
+ * Neighbours are only added beside the Core Rules, whose sections run on across chunks and pages. In faction packs,
+ * FAQs and rules updates nearly every entry is short and about its own stratagem, datasheet or rule.
+ */
+const NEIGHBOUR_KINDS = new Set(["core-rules"]);
+
+/**
+ * The found chunks with the short chunks next to them in page order (up to MAX_SHORT_NEIGHBOURS in all, nearest the
+ * best hit first). A short rule at the very end of the page before a found chunk is not looked for. Extra context
+ * only: a failed lookup adds none.
+ */
+async function withShortNeighbours(found: ChunkRow[], store: Store): Promise<ChunkRow[]> {
+  const have = new Set(found.map((c) => c.id));
+  const wanted = new Map<string, Neighbour & { owner: string }>();
+  for (const c of found) {
+    if (!NEIGHBOUR_KINDS.has(classifyChunk(c))) continue;
+    for (const n of neighbourIds(c.id)) {
+      if (!have.has(n.id) && !wanted.has(n.id) && !(n.unless && have.has(n.unless))) wanted.set(n.id, { ...n, owner: c.id });
+    }
+  }
+  if (!wanted.size) return found;
+  let rows: ChunkRow[] = [];
+  try {
+    rows = await store.getChunks([...wanted.keys()]);
+  } catch (err) {
+    console.error("neighbour lookup failed", err);
+    return found;
+  }
+  const present = new Set(rows.map((c) => c.id));
+  const order = [...wanted.keys()];
+  const kept = rows
+    .filter((c) => {
+      const n = wanted.get(c.id)!;
+      return c.text.length <= SHORT_CHUNK_CHARS && NEIGHBOUR_KINDS.has(classifyChunk(c)) && !(n.unless && present.has(n.unless));
+    })
+    .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+    .slice(0, MAX_SHORT_NEIGHBOURS);
+  const of = (owner: string, before: boolean) => kept.filter((k) => wanted.get(k.id)!.owner === owner && wanted.get(k.id)!.before === before);
+  return found.flatMap((c) => [...of(c.id, true), c, ...of(c.id, false)]);
 }
 
 /** Bindings-backed search: Workers AI for embeddings, Vectorize for both indexes. */
