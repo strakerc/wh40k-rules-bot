@@ -138,7 +138,7 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
         ...replies.map((r) =>
           db
             .prepare(
-              // Never from a member who asked the bot to forget them.
+              // Never from a member wiped with /roster forget.
               `INSERT OR IGNORE INTO bot_replies (message_id, answer_id, channel_id, author_id, author_name, content, created_at)
                SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
                WHERE NOT EXISTS (SELECT 1 FROM bot_members WHERE user_id = ?4 AND forgotten = 1)`,

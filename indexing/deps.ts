@@ -6,6 +6,7 @@ import type { Chunk } from "../workers/ingest/src/chunk";
 import { openPdf, type PdfHandle } from "../workers/ingest/src/extract";
 import { EMBEDDING_MODEL, MAX_ATTEMPTS, type IndexDeps, type IndexDoc, type PlanAction, type PlanRow } from "../workers/ingest/src/indexer";
 import type { Cloudflare } from "./cloudflare";
+import { CATEGORY as FP_CATEGORY, keptWhole } from "./factionPacks";
 import { CATEGORY as RI_CATEGORY, objectIdFor as riObjectId, versionFor as riVersion, type CardStore } from "./rapidIngress";
 
 const now = () => new Date().toISOString();
@@ -154,7 +155,7 @@ export function restDeps(cf: Cloudflare, open: (doc: IndexDoc) => Promise<PdfHan
 
 /** Job bookkeeping the run does around indexRange. */
 export interface JobStore {
-  /** Forgets past progress: "all", or one object id. */
+  /** Forgets past progress: "all", one object id, or "faction-packs" (see purgeFactionPacks). */
   forget(force: string): Promise<void>;
   planRows(): Promise<PlanRow[]>;
   giveUp(action: Extract<PlanAction, { kind: "give-up" }>): Promise<void>;
@@ -169,7 +170,8 @@ export interface JobStore {
 export function restJobStore(cf: Cloudflare): JobStore {
   return {
     async forget(force) {
-      if (force === "all") await cf.query("DELETE FROM index_jobs");
+      if (force === "faction-packs") await purgeFactionPacks(cf);
+      else if (force === "all") await cf.query("DELETE FROM index_jobs");
       else await cf.query("DELETE FROM index_jobs WHERE object_id = ?1", [force]);
     },
 
@@ -179,9 +181,10 @@ export function restJobStore(cf: Cloudflare): JobStore {
                 COALESCE(j.next_page, 1) AS next_page, j.updated_at
          FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id
          WHERE d.removed_at IS NULL
-         -- Core Rules and the key downloads first: almost every question needs them. Unofficial
-         -- mission summaries last. planIndexing keeps this order.
-         ORDER BY CASE d.category WHEN 'core-rules-and-key-downloads' THEN 0 WHEN 'rapid-ingress' THEN 2 ELSE 1 END, d.object_id`,
+         -- What members ask about most goes first: Core Rules and the key downloads, then faction
+         -- packs, then missions, then legends, event companions and the rest. planIndexing keeps this order.
+         ORDER BY CASE d.category WHEN 'core-rules-and-key-downloads' THEN 0 WHEN 'faction-packs' THEN 1
+                  WHEN 'rapid-ingress' THEN 2 ELSE 3 END, d.object_id`,
       );
       return rows.map((r) => ({ objectId: r.object_id, file: r.file, jobFile: r.job_file, status: r.status, attempts: r.attempts, nextPage: r.next_page, updatedAt: r.updated_at }));
     },
@@ -225,6 +228,27 @@ export function restJobStore(cf: Cloudflare): JobStore {
       return new Map(rows.map((r) => [r.object_id, r.title]));
     },
   };
+}
+
+/**
+ * Removes everything indexed for the faction packs that are now indexed for their Rules Updates and
+ * FAQs only (all but the packs kept whole), and forgets their progress so they are indexed
+ * again from the start. Vectors go before their D1 rows, since the rows are how they're found.
+ */
+export async function purgeFactionPacks(cf: Pick<Cloudflare, "query" | "deleteVectors">): Promise<number> {
+  const docs = await cf.query<{ object_id: string; title: string }>("SELECT object_id, title FROM documents WHERE category = ?1", [FP_CATEGORY]);
+  let removed = 0;
+  for (const d of docs.filter((d) => !keptWhole(d.title))) {
+    const ids = (await cf.query<{ id: string }>("SELECT id FROM chunks WHERE doc_id = ?1", [d.object_id])).map((r) => r.id);
+    for (let i = 0; i < ids.length; i += IDS_PER_DELETE) {
+      const batch = ids.slice(i, i + IDS_PER_DELETE);
+      await cf.deleteVectors(batch);
+      await cf.query(`DELETE FROM chunks WHERE id IN (${batch.map((_, j) => `?${j + 1}`).join(", ")})`, batch);
+    }
+    await cf.query("DELETE FROM index_jobs WHERE object_id = ?1", [d.object_id]);
+    removed += ids.length;
+  }
+  return removed;
 }
 
 /** Document rows for Rapid Ingress mission cards (see rapidIngress.ts). */

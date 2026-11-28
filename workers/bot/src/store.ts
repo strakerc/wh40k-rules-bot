@@ -27,7 +27,7 @@ export interface CorrectionRow {
   author_id: string;
   author_name: string;
   status: "active" | "verified" | "rejected";
-  /** Discord id of the moderator, or "forgotten" when the author asked the bot to forget them. */
+  /** Discord id of the moderator, or "forgotten" when the author was wiped with /roster forget. */
   reviewed_by?: string | null;
   doc_versions: string; // JSON {doc_id: file}
   created_at: string;

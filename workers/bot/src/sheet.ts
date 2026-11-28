@@ -110,7 +110,7 @@ export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id F
 /**
  * Run in order, each with ?1 = JSON.stringify(rows) and ?2 = an ISO timestamp. Safe to re-run.
  * Sheet tidbits keep their # across syncs: only ones that left the sheet are deleted and only new ones are added.
- * Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone,
+ * Members wiped with /roster forget are never touched. An empty real-name cell leaves the stored name alone,
  * and so does a name set with /me or /roster name (only names from the sheet or from Discord brackets are replaced). A sheet tidbit someone removed in Discord stays removed.
  * Armies follow the same rule (only armies the sheet set are replaced), except that an empty Armies cell clears
  * armies the sheet set, and so does deleting the member's row. A sheet with no Armies column leaves everyone's armies alone.

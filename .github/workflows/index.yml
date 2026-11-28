@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Rebuild: "all", or one document id. Leave empty for a normal run.'
+        description: 'Rebuild: "all", "faction-packs" (drop and re-index the faction packs), or one document id. Leave empty for a normal run.'
         required: false
         default: ""
       chunk_budget:
