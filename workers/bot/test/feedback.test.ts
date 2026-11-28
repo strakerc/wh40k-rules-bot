@@ -301,6 +301,16 @@ describe("collectFeedback", () => {
     expect(f.search.upserted).toEqual([1]);
   });
 
+  it("rejects the note and shows no card when the author is forgotten while the note is being made", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
+    f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
+    f.api.memberName = async () => { f.feedback.replies.delete("101"); return "Dave"; };
+    await collectFeedback(f.d);
+    expect(f.store.corrections.get(1)?.status).toBe("rejected");
+    expect(f.api.posted).toEqual([]);
+    expect(f.search.upserted).toEqual([]);
+  });
+
   it("makes no note from a reply whose author asked to be forgotten while it was being sorted", async () => {
     const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
     f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];

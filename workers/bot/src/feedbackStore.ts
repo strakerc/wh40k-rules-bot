@@ -1,5 +1,5 @@
 // D1 access for the scheduled jobs: feedback read from Discord (reactions, replies) and release announcements.
-// Tables are in migrations/0101_bot_feedback_loop.sql.
+// Tables are in migrations/0103_bot_feedback_loop.sql.
 
 export interface TrackedAnswer {
   id: string;
@@ -89,10 +89,6 @@ export interface ReleaseStore {
 
 /** A "last checked" time that takes an answer out of the reaction checks for good (its message is gone). */
 export const NEVER_AGAIN = "9999-12-31T23:59:59.999Z";
-
-function placeholders(n: number, from = 1): string {
-  return Array.from({ length: n }, (_, i) => `?${i + from}`).join(", ");
-}
 
 const TRACKED = `SELECT id, question, answer, sources, channel_id, message_id FROM bot_answers
   WHERE is_private = 0 AND answer IS NOT NULL AND message_id IS NOT NULL AND channel_id IS NOT NULL
@@ -231,9 +227,10 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
 
     async releaseStatus(prNumbers) {
       if (!prNumbers.length) return new Map();
+      // As JSON: D1 allows only 100 bound values, and a month can bring more changes than that.
       const { results } = await db
-        .prepare(`SELECT pr_number, status, attempts FROM bot_releases WHERE pr_number IN (${placeholders(prNumbers.length)})`)
-        .bind(...prNumbers)
+        .prepare("SELECT pr_number, status, attempts FROM bot_releases WHERE pr_number IN (SELECT value FROM json_each(?1))")
+        .bind(JSON.stringify(prNumbers))
         .all<{ pr_number: number; status: ReleaseStatus; attempts: number }>();
       return new Map(results.map((r) => [r.pr_number, { status: r.status, attempts: r.attempts }]));
     },

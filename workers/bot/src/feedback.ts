@@ -251,9 +251,9 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       await d.feedback.markReply(r.message_id, "unreadable", d.now());
       continue;
     }
-    // Room for the whole path of a correction (Claude, name lookup, card; three writes),
+    // Room for the whole path of a correction (Claude, name lookup, card; four writes),
     // so a note is never left half made.
-    if (!has(d, 3, 3)) throw new OutOfBudget();
+    if (!has(d, 3, 4)) throw new OutOfBudget();
     spend(d, 1, 1);
     let verdict: ReplyVerdict;
     try {
@@ -276,7 +276,7 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
     // Marked as sorted before the note is made, so a crash can lose a note but never make one twice.
     // Gone if the member asked to be forgotten meanwhile: then nothing is made from it.
     if (!(await d.feedback.markReply(r.message_id, "correction", d.now()))) continue;
-    take(d, 2, 2); // set aside by the check before Claude
+    take(d, 2, 1); // set aside by the check before Claude
     // Credit the member by their server nickname, like corrections made with the button.
     const name = (await d.api.memberName(r.author_id).catch(() => null)) || r.author_name;
     const correction = verdict.correction.slice(0, 1500);
@@ -286,6 +286,13 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       answerId: r.answer_id, question: r.question, correction, reference, authorId: r.author_id, authorName: name,
       docVersions: Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version])), createdAt: d.now(), source: "reply",
     });
+    // Waiting for its card from here, so a run that stops now still shows it later. Checked once more: if the
+    // member asked to be forgotten while the note was made, it is rejected and never shown or used.
+    take(d, 0, 2); // this write, then the rejection or the card's own write
+    if (!(await d.feedback.markReply(r.message_id, "correction_unshown", d.now(), id))) {
+      await d.store.reviewCorrection(id, "rejected", "forgotten", d.now());
+      continue;
+    }
     summary.corrections++;
     await showCard(d, { reply: r, id, name, correction, reference, retry: false });
   }
@@ -310,10 +317,8 @@ async function showCard(
   } catch (err) {
     // With no answer or a 5xx the card may be there anyway: the retry looks for it before posting again.
     log("correction_post_failed", { id, error: String(err) });
-    if (c.retry) {
-      // Never shown, so never used in answers. Logged so the weekly review can see it.
-      if ((await d.feedback.replySortFailed(r.message_id)) >= MAX_SORT_ATTEMPTS) log("correction_card_given_up", { id, reply: r.message_id });
-    } else await d.feedback.markReply(r.message_id, "correction_unshown", d.now(), id);
+    // Already correction_unshown; a retry counts the failure. Never shown, so never used in answers.
+    if (c.retry) await cardFailed(d, r.message_id, id);
     if (err instanceof RateLimitedError) throw err;
     return;
   }
@@ -336,6 +341,10 @@ async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
     page = await d.api.messagesAfter(r.channel_id, r.message_id);
   } catch (err) {
     if (!(err instanceof DiscordHttpError)) throw err;
+    // Can't tell whether the card is there: look again next run rather than risk posting it twice.
+    log("correction_card_check_failed", { id, status: err.status });
+    await cardFailed(d, r.message_id, id);
+    return;
   }
   const card = Ids.verify(id);
   if (page?.some((m) => m.author.bot && m.components?.some((row) => row.components?.some((b) => b.custom_id === card)))) {
@@ -345,6 +354,11 @@ async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
   await showCard(d, {
     reply: r, id, name: r.correction_author || r.author_name, correction: r.correction, reference: r.reference, retry: true,
   });
+}
+
+async function cardFailed(d: FeedbackDeps, replyId: string, id: number): Promise<void> {
+  // Logged when it gives up, so the weekly review can see it.
+  if ((await d.feedback.replySortFailed(replyId)) >= MAX_SORT_ATTEMPTS) log("correction_card_given_up", { id, reply: replyId });
 }
 
 async function indexNote(d: FeedbackDeps, id: number, question: string, correction: string): Promise<void> {
