@@ -214,8 +214,11 @@ export function neighbourIds(id: string): Neighbour[] {
   ];
 }
 
-/** Neighbours are only added beside rules text: in FAQs and rules updates every entry is short and about its own rule. */
-const NEIGHBOUR_KINDS = new Set(["core-rules", "faction-rules"]);
+/**
+ * Neighbours are only added beside the Core Rules, whose sections run on across chunks and pages. In faction packs,
+ * FAQs and rules updates nearly every entry is short and about its own stratagem, datasheet or rule.
+ */
+const NEIGHBOUR_KINDS = new Set(["core-rules"]);
 
 /**
  * The found chunks with the short chunks next to them in page order (up to MAX_SHORT_NEIGHBOURS in all, nearest the

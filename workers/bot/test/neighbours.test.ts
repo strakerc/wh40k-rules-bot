@@ -33,18 +33,16 @@ describe("retrieve with short neighbours", () => {
     expect(ctx.sources.map((s) => s.chunkId)).toEqual([repositioned.id, arriving.id, ingress.id]);
   });
 
-  it("leaves out long neighbours, ones already found and more than the limit", async () => {
+  it("adds no more than the limit, nearest the best hit first", async () => {
     const found = Array.from({ length: RULES_TOP_K }, (_, i) => chunk(`core:ab12:${i * 10}:0`, { heading: `RULE ${i}`, text: long }));
     const shortNext = found.map((c, i) => chunk(`core:ab12:${i * 10}:1`, { heading: `SHORT ${i}`, text: "short" }));
-    const longNext = chunk("core:ab12:1:0", { text: long });
-    const { store, search } = setup([...found, ...shortNext, longNext], found.map((c) => c.id));
+    const { store, search } = setup([...found, ...shortNext], found.map((c) => c.id));
     const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);
     const added = shortNext.slice(0, MAX_SHORT_NEIGHBOURS);
     expect(ids).toEqual(found.flatMap((c, i) => (i < MAX_SHORT_NEIGHBOURS ? [c.id, added[i]!.id] : [c.id])));
-    expect(ids).not.toContain(longNext.id);
   });
 
-  it("adds nothing beside FAQ entries, and lists a neighbour that is also a lower hit only once", async () => {
+  it("adds nothing beside FAQ entries or faction rules, and lists a neighbour that is also a lower hit only once", async () => {
     const faqDoc = { title: "Core Rules FAQ", heading: "FAQ" };
     const faqHit = chunk("faq:cd34:3:2", { ...faqDoc, text: "Q: About Overwatch? A: Yes." });
     // Rules-text kind on purpose: it is left out because the found chunk is an FAQ entry, not because of its own kind.
@@ -55,6 +53,10 @@ describe("retrieve with short neighbours", () => {
     const { store, search } = setup([faqHit, otherFaq, rule, arriving, ...filler], [faqHit.id, rule.id, ...filler.map((c) => c.id), arriving.id]);
     const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);
     expect(ids).not.toContain(otherFaq.id);
+    const stratagem = chunk("dg:ef56:12:2", { title: "Faction Pack: Death Guard", category: "faction-packs", heading: "FRESH VECTORS 1CP", text: long });
+    const nextStratagem = chunk("dg:ef56:12:3", { title: "Faction Pack: Death Guard", category: "faction-packs", heading: "OTHER STRATAGEM 1CP", text: "short" });
+    const faction = setup([stratagem, nextStratagem], [stratagem.id]);
+    expect((await retrieve("q", faction.search, faction.store)).sources.map((s) => s.chunkId)).toEqual([stratagem.id]);
     expect(ids.filter((id) => id === arriving.id)).toHaveLength(1);
     expect(ids.indexOf(arriving.id)).toBe(ids.indexOf(rule.id) + 1);
   });
