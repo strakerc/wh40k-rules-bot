@@ -116,14 +116,14 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
     case "show":
       return ephemeral(renderProfile(await deps.members.get(who.id), "admin"));
     case "name": {
-      const realName = option(i, "name")?.trim();
+      const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
       if (!realName) return ephemeral("Give a name.");
-      return writeReply(await deps.members.setRealName(who, truncate(realName, LIMITS.realName), "admin", now), `Saved: ${realName}.`);
+      return writeReply(await deps.members.setRealName(who, realName, "admin", now), `Saved: ${realName}.`);
     }
     case "add": {
-      const text = option(i, "tidbit")?.trim();
+      const text = truncate(option(i, "tidbit")?.trim() ?? "", LIMITS.tidbit);
       if (!text) return ephemeral("The tidbit was empty.");
-      return writeReply(await deps.members.addTidbit(who, truncate(text, LIMITS.tidbit), "admin", invoker(i).id, now), "Tidbit saved.");
+      return writeReply(await deps.members.addTidbit(who, text, "admin", invoker(i).id, now), "Tidbit saved.");
     }
     case "remove": {
       const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")));
@@ -158,14 +158,14 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
   const now = deps.now();
   switch (subcommand(i)) {
     case "name": {
-      const realName = option(i, "name")?.trim();
+      const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
       if (!realName) return ephemeral("Give a name.");
-      return writeReply(await deps.members.setRealName(who, truncate(realName, LIMITS.realName), "self", now), `Got it, ${realName}.`);
+      return writeReply(await deps.members.setRealName(who, realName, "self", now), `Got it, ${realName}.`);
     }
     case "add": {
-      const text = option(i, "tidbit")?.trim();
+      const text = truncate(option(i, "tidbit")?.trim() ?? "", LIMITS.tidbit);
       if (!text) return ephemeral("The tidbit was empty.");
-      return writeReply(await deps.members.addTidbit(who, truncate(text, LIMITS.tidbit), "self", who.id, now), "Saved. The bot may joke about it.");
+      return writeReply(await deps.members.addTidbit(who, text, "self", who.id, now), "Saved. The bot may joke about it.");
     }
     case "remove": {
       const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")));

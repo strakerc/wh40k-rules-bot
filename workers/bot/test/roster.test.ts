@@ -3,7 +3,7 @@ import { Ids } from "../src/commands";
 import { ADMINISTRATOR, listGuildMembers, MANAGE_GUILD, ResponseType, type Interaction } from "../src/discord";
 import { handle } from "../src/handlers";
 import { realNameFrom, type Who } from "../src/members";
-import { parseCsv, SHEET_SYNC_SQL, sheetRows } from "../src/sheet";
+import { parseCsv, SHEET_SYNC_SQL, SHEET_UNMATCHED_SQL, sheetRows } from "../src/sheet";
 import { syncCommands, syncMembers } from "../src/sync";
 import { body, fakeDeps, interaction } from "./fakes";
 
@@ -42,6 +42,12 @@ describe("realNameFrom", () => {
     ["NoBrackets", null],
     ["Weird (42)", null],
     ["Empty ()", null],
+    ["Bob (he/him)", null],
+    ["Dave (AFK)", null],
+    ["Sam (they)", null],
+    ["Kat (🐱)", null],
+    ["Mary (Mary Jo O'Neil)", "Mary Jo O'Neil"],
+    ["X (one two three four)", null],
   ])("%s -> %s", (display, name) => expect(realNameFrom(display)).toBe(name));
 });
 
@@ -103,6 +109,12 @@ describe("command registration from the cron", () => {
 });
 
 describe("/roster", () => {
+  it("caps tidbits per member", async () => {
+    const f = fakeDeps();
+    for (let n = 0; n < 30; n++) expect((await f.members.addTidbit(ALEX, `t${n}`, "admin", "a", NOW)).ok).toBe(true);
+    expect(await f.members.addTidbit(ALEX, "one more", "admin", "a", NOW)).toEqual({ ok: false, reason: "full" });
+  });
+
   it("is refused without Manage Server, even if Discord shows it", async () => {
     const f = fakeDeps();
     const i = asAdmin(rosterOn("add", [{ name: "tidbit", type: 3, value: "x" }]), "0");
@@ -273,9 +285,9 @@ describe("the admin's Google Sheet", () => {
     expect(errors).toEqual(['Row 4: "1.00E+17" isn\'t a Discord user id.']);
   });
 
-  function applySheet(f: ReturnType<typeof fakeDeps>, csv: string) {
+  function applySheet(f: ReturnType<typeof fakeDeps>, csv: string, at: string) {
     const json = JSON.stringify(sheetRows(csv).rows);
-    for (const sql of SHEET_SYNC_SQL) f.raw.prepare(sql).run(json, NOW);
+    for (const sql of SHEET_SYNC_SQL) f.raw.prepare(sql).run(json, at);
   }
 
   it("syncs names and replaces sheet tidbits, leaving other tidbits and forgotten members alone", async () => {
@@ -286,7 +298,12 @@ describe("the admin's Google Sheet", () => {
     await f.members.addTidbit(ALEX, "my own words", "self", ALEX.id, NOW);
     await f.members.forget(GONE.id, NOW);
 
-    applySheet(f, CSV + `\r\n${GONE.id},gone,Gone,Ghost,boo`);
+    const sheet = CSV + `\r\n${GONE.id},gone,Gone,Ghost,boo\r\n100000000000000099,nobody,Nobody,Nemo,hi`;
+    const unmatched = f.raw.prepare(SHEET_UNMATCHED_SQL).all(JSON.stringify(sheetRows(sheet).rows));
+    expect(unmatched).toEqual([{ id: "100000000000000099" }]);
+
+    applySheet(f, sheet, "2026-11-28T01:00:00.000Z");
+    expect(await f.members.get("100000000000000099")).toBeNull();
     let alex = await f.members.get(ALEX.id);
     expect(alex?.tidbits.map((t) => [t.text, t.source])).toEqual([
       ["my own words", "self"], ["has two skulls, allegedly", "admin"], ['says "trust me" a lot', "admin"],
@@ -296,7 +313,7 @@ describe("the admin's Google Sheet", () => {
     expect(await f.members.get(GONE.id)).toMatchObject({ forgotten: true, realName: null, tidbits: [] });
 
     // Editing the sheet and syncing again replaces, rather than adds to, the sheet's tidbits.
-    applySheet(f, `Discord ID,Real name,Tidbit 1\r\n${ALEX.id},Alexander,only this one`);
+    applySheet(f, `Discord ID,Real name,Tidbit 1,Tidbit 2\r\n${ALEX.id},Alexander,only this one,MY OWN WORDS`, "2026-11-28T02:00:00.000Z");
     alex = await f.members.get(ALEX.id);
     expect(alex?.realName).toBe("Alexander");
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["my own words", "only this one"]);

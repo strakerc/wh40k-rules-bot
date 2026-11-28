@@ -72,14 +72,21 @@ export function displayOf(who: Who): string {
   return who.nick || who.globalName || who.username;
 }
 
+/** Bracketed text that is a tag, not a name: "(he/him)", "(AFK)", "(she)". */
+const NOT_A_NAME = new Set(["he", "him", "his", "she", "her", "hers", "they", "them", "their", "any", "afk", "away", "brb", "new", "mod", "admin", "bot", "lfg"]);
+
 /**
  * Seattle GrimDark puts real names in brackets: "Standish (Alex): Fascist 2" -> "Alex".
- * Returns null when there are no brackets, or they hold something that isn't a name.
+ * Returns null when there are no brackets, or they hold something that doesn't look like a name
+ * (pronouns, tags, numbers, emoji, or more than three words).
  */
 export function realNameFrom(displayName: string): string | null {
   const m = /\(([^()]+)\)/.exec(displayName);
-  const name = m?.[1]?.trim();
-  if (!name || name.length > LIMITS.realName || !/\p{L}/u.test(name)) return null;
+  const name = m?.[1]?.trim().replace(/\s+/g, " ");
+  if (!name || name.length > LIMITS.realName) return null;
+  if (!/^\p{L}[\p{L}\p{M}'’. -]*$/u.test(name)) return null;
+  const words = name.split(" ");
+  if (words.length > 3 || words.some((w) => NOT_A_NAME.has(w.toLowerCase().replace(/[.'’]/g, "")))) return null;
   return name;
 }
 
@@ -217,18 +224,25 @@ export function d1MemberStore(db: D1Database): MemberStore {
     async addTidbit(who, text, source, addedBy, now, sourceRef = null) {
       const m = await ensure(who, now);
       if (m.forgotten && source !== "self") return { ok: false, reason: "forgotten" };
-      const counts = await db
-        .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(lower(text) = lower(?2)), 0) AS dup FROM bot_member_tidbits WHERE member_id = ?1")
-        .bind(m.id, text)
-        .first<{ n: number; dup: number }>();
-      if (counts?.dup) return { ok: false, reason: "duplicate" };
-      if ((counts?.n ?? 0) >= LIMITS.tidbitsPerMember) return { ok: false, reason: "full" };
-      await unforget(m, who, now);
+      // Check and insert in one statement, so two adds at once can't both slip past the limits.
       const row = await db
-        .prepare("INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id")
-        .bind(m.id, text, source, addedBy, sourceRef, now)
+        .prepare(
+          `INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6
+           WHERE NOT EXISTS (SELECT 1 FROM bot_member_tidbits WHERE member_id = ?1 AND lower(text) = lower(?2))
+             AND (SELECT COUNT(*) FROM bot_member_tidbits WHERE member_id = ?1) < ?7
+           RETURNING id`,
+        )
+        .bind(m.id, text, source, addedBy, sourceRef, now, LIMITS.tidbitsPerMember)
         .first<{ id: number }>();
-      if (!row) throw new Error("insert into bot_member_tidbits returned no id");
+      if (!row) {
+        const dup = await db
+          .prepare("SELECT 1 AS dup FROM bot_member_tidbits WHERE member_id = ?1 AND lower(text) = lower(?2)")
+          .bind(m.id, text)
+          .first<{ dup: number }>();
+        return { ok: false, reason: dup ? "duplicate" : "full" };
+      }
+      await unforget(m, who, now);
       return { ok: true, id: row.id };
     },
 
