@@ -89,16 +89,22 @@ async function collect(): Promise<ReleaseNotesFile> {
   const merged = pulls.filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head));
   // Who reverts what, among changes in this deploy: GitHub's Revert writes "This reverts commit <sha>" in the
   // commit and "Reverts owner/repo#N" in the PR. Commits are named by their PR where there is one.
+  const commits = commitsSince(head, new Date(cutoff).toISOString());
+  const prefixes = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
   const node = (sha: string) => {
-    const p = merged.find((m) => m.merge_commit_sha!.toLowerCase().startsWith(sha) || sha.startsWith(m.merge_commit_sha!.toLowerCase()));
-    return p ? `pr:${p.number}` : `c:${sha}`;
+    const p = merged.find((m) => prefixes(m.merge_commit_sha!.toLowerCase(), sha));
+    // A short sha is named by the full one, so both spellings meet.
+    return p ? `pr:${p.number}` : `c:${commits.find((c) => prefixes(c.sha, sha))?.sha ?? sha}`;
   };
   const reverts = new Map<string, string[]>();
   const add = (by: string, targets: string[]) => reverts.set(by, [...(reverts.get(by) ?? []), ...targets]);
-  for (const c of commitsSince(head, new Date(cutoff).toISOString())) {
+  for (const c of commits) {
     add(node(c.sha), [...c.body.matchAll(/This reverts commit ([0-9a-f]{7,40})/gi)].map((m) => node(m[1]!.toLowerCase())));
   }
-  for (const p of merged) add(`pr:${p.number}`, [...(p.body ?? "").matchAll(/^Reverts [\w.-]+\/[\w.-]+#(\d+)/gim)].map((m) => `pr:${m[1]}`));
+  for (const p of merged) {
+    const targets = [...(p.body ?? "").matchAll(/^Reverts ([\w.-]+\/[\w.-]+)#(\d+)/gim)];
+    add(`pr:${p.number}`, targets.filter((m) => m[1]!.toLowerCase() === repo.toLowerCase()).map((m) => `pr:${m[2]}`));
+  }
   const gone = undone(reverts);
   const isReverted = (p: Pull) => gone.has(`pr:${p.number}`);
   const silent: number[] = [];

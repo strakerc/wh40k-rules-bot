@@ -67,7 +67,8 @@ export interface Store {
   getAnswer(id: string): Promise<AnswerRow | null>;
   getAnswerByMessage(messageId: string): Promise<AnswerRow | null>;
   addCorrection(c: NewCorrection): Promise<number>;
-  reviewCorrection(id: number, status: "verified" | "rejected", reviewerId: string, at: string): Promise<void>;
+  /** false if nothing changed: the note was withdrawn (its author asked to be forgotten) and stays rejected. */
+  reviewCorrection(id: number, status: "verified" | "rejected", reviewerId: string, at: string): Promise<boolean>;
   vote(answerId: string, userId: string, vote: 1 | -1, at: string): Promise<void>;
 }
 
@@ -158,7 +159,7 @@ export function d1Store(db: D1Database): Store {
     },
 
     async reviewCorrection(id, status, reviewerId, at) {
-      await db
+      const res = await db
         // A note its author withdrew (they asked to be forgotten) stays rejected.
         .prepare(
           `UPDATE bot_corrections SET status = ?2, reviewed_by = ?3, reviewed_at = ?4
@@ -166,6 +167,7 @@ export function d1Store(db: D1Database): Store {
         )
         .bind(id, status, reviewerId, at)
         .run();
+      return (res.meta.changes ?? 0) > 0;
     },
 
     async vote(answerId, userId, vote, at) {

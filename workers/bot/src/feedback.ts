@@ -335,7 +335,7 @@ async function showCard(
  */
 async function cardShown(d: FeedbackDeps, r: ReplyToSort, id: number, correction: string): Promise<void> {
   if (!(await indexNote(d, id, r.question, correction))) {
-    await cardFailed(d, r.message_id, id);
+    await cardFailed(d, r.message_id, id, "index");
     return;
   }
   if (!(await d.feedback.markReply(r.message_id, "correction", d.now(), id))) {
@@ -385,9 +385,13 @@ async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
   });
 }
 
-async function cardFailed(d: FeedbackDeps, replyId: string, id: number): Promise<void> {
+async function cardFailed(d: FeedbackDeps, replyId: string, id: number, why: "card" | "index" = "card"): Promise<void> {
   // Logged when it gives up, so the weekly review can see it.
-  if ((await d.feedback.replySortFailed(replyId)) >= MAX_SORT_ATTEMPTS) log("correction_card_given_up", { id, reply: replyId });
+  if ((await d.feedback.replySortFailed(replyId)) >= MAX_SORT_ATTEMPTS) {
+    log(why === "card" ? "correction_card_given_up" : "correction_index_given_up", {
+      id, reply: replyId, ...(why === "index" ? { note: "the card is visible but answers can't use the note" } : {}),
+    });
+  }
 }
 
 async function indexNote(d: FeedbackDeps, id: number, question: string, correction: string): Promise<boolean> {

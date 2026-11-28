@@ -267,6 +267,13 @@ describe("corrections", () => {
     expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
     expect(res.data.components[0].components[0]).toMatchObject({ label: "Withdrawn by its author", disabled: true });
     expect(f.store.corrections.get(id)!.status).toBe("rejected");
+
+    // Withdrawn between reading the note and writing the verdict: the write refuses, and the card says so.
+    Object.assign(f.store.corrections.get(id)!, { status: "active", reviewed_by: null });
+    f.store.reviewCorrection = async () => false;
+    const raced = await body(await handle(interaction({ type: 3, data: { custom_id: Ids.verify(id) },
+      member: { user: { id: "j", username: "j" }, roles: ["judges"], permissions: "0" } }), f.deps));
+    expect(raced.data.components[0].components[0].label).toBe("Withdrawn by its author");
   });
 
   it("records votes, one per member", async () => {
