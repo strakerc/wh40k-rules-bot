@@ -1,5 +1,7 @@
 // Data access for the bot. Reads the ingest Worker's tables (documents, chunks) and owns bot_* tables.
 
+import { likePattern } from "./authority";
+
 export interface ChunkRow {
   id: string;
   doc_id: string;
@@ -11,6 +13,10 @@ export interface ChunkRow {
   url: string;
   current_file: string;
   category: string;
+  /** The document's date on the downloads page (YYYY-MM-DD), when known. */
+  last_updated: string | null;
+  /** 1 when the chunk comes after a "Rules updates" or "FAQs" heading on its page, so it is part of that section. */
+  on_update_page: number;
 }
 
 export interface CorrectionRow {
@@ -61,6 +67,11 @@ export interface NewCorrection {
 
 export interface Store {
   getChunks(ids: string[]): Promise<ChunkRow[]>;
+  /**
+   * Live chunks that may be rules updates, errata or FAQs and mention any of the terms (rule names or section numbers),
+   * newest documents first. A superset: callers check each with classifyChunk.
+   */
+  findAmendmentCandidates(terms: string[], limit: number): Promise<ChunkRow[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
@@ -75,6 +86,59 @@ export interface Store {
   vote(answerId: string, userId: string, vote: 1 | -1, at: string): Promise<void>;
 }
 
+const CHUNK_COLUMNS = `c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category,
+  d.last_updated`;
+
+/** Headings that open a "Rules updates" or "FAQs" section of a document. */
+export const UPDATE_SECTION_HEADING = /RULES UPDATES|PRODUCT UPDATES|^UPDATES\b|^FAQS?$/i;
+
+/** "doc:ver:7:3" → ["doc:ver:7:", 3]. Chunk ids end in ":<page>:<n>", in reading order. */
+function pageSlot(id: string): [string, number] {
+  const cut = id.lastIndexOf(":") + 1;
+  return [id.slice(0, cut), Number(id.slice(cut))];
+}
+
+/**
+ * Sets on_update_page for chunks that come after a "Rules updates" or "FAQs" heading on their page, so text that
+ * continues there (a datasheet change split over two chunks) still counts as part of the update. The chunks on a page
+ * are one primary-key range, "…:7:" up to "…:7;" (';' follows ':'), so this reads a handful of rows per page.
+ */
+async function markUpdatePages(db: D1Database, rows: Omit<ChunkRow, "on_update_page">[]): Promise<ChunkRow[]> {
+  const prefixes = [...new Set(rows.map((r) => pageSlot(r.id)[0]))];
+  const markers = new Map<string, number>(); // page prefix → first update heading's chunk number
+  if (prefixes.length) {
+    const ranges = prefixes.map((_, i) => `(id >= ?${2 * i + 1} AND id < ?${2 * i + 2})`).join(" OR ");
+    const { results } = await db
+      .prepare(`SELECT id, heading FROM chunks WHERE heading IS NOT NULL AND (${ranges})`)
+      .bind(...prefixes.flatMap((p) => [p, `${p.slice(0, -1)};`]))
+      .all<{ id: string; heading: string }>();
+    for (const m of results) {
+      if (!UPDATE_SECTION_HEADING.test(m.heading.replace(/[\u0000-\u001f\ufffd]+/g, " ").trim())) continue;
+      const [prefix, n] = pageSlot(m.id);
+      markers.set(prefix, Math.min(markers.get(prefix) ?? Infinity, n));
+    }
+  }
+  return rows.map((r) => {
+    const [prefix, n] = pageSlot(r.id);
+    return { ...r, on_update_page: n >= (markers.get(prefix) ?? Infinity) ? 1 : 0 };
+  });
+}
+
+/**
+ * A LIKE superset of classifyChunk's amendment tests on title, heading and text (authority.ts): SQLite's LIKE ignores
+ * ASCII case, so each line catches at least what its regex does. Keep the two in step. It leaves out the page test
+ * (on_update_page), which needs a second query: a continuation chunk rarely names the rule it changes anyway.
+ */
+const AMENDMENT_PREFILTER_SQL = `d.title LIKE '%update%' OR d.title LIKE '%dataslate%' OR d.title LIKE '%errata%'
+  OR d.title LIKE '%faq%' OR d.title LIKE '%commentary%'
+  OR c.heading LIKE '%update%' OR c.heading LIKE '%faq%' OR c.heading LIKE '%errata%' OR c.heading LIKE '%dataslate%'
+  OR c.heading LIKE '%commentary%'
+  OR c.text LIKE '%Change to%' OR c.text LIKE '%Change the following%' OR c.text LIKE '%Q:%'
+  OR c.text LIKE '%Add ''%' OR c.text LIKE '%Add ‘%' OR c.text LIKE '%Delete ''%' OR c.text LIKE '%Delete ‘%'`;
+
+/** D1 allows 100 bound parameters per query; terms are bound once each. */
+export const MAX_AMENDMENT_TERMS = 20;
+
 function placeholders(n: number): string {
   return Array.from({ length: n }, (_, i) => `?${i + 1}`).join(", ");
 }
@@ -85,13 +149,32 @@ export function d1Store(db: D1Database): Store {
       if (!ids.length) return [];
       const { results } = await db
         .prepare(
-          `SELECT c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category
+          `SELECT ${CHUNK_COLUMNS}
            FROM chunks c JOIN documents d ON d.object_id = c.doc_id
            WHERE c.id IN (${placeholders(ids.length)}) AND d.removed_at IS NULL AND c.doc_version = d.file`,
         )
         .bind(...ids)
-        .all<ChunkRow>();
-      return results;
+        .all<Omit<ChunkRow, "on_update_page">>();
+      return markUpdatePages(db, results);
+    },
+
+    async findAmendmentCandidates(terms, limit) {
+      const patterns = terms.slice(0, MAX_AMENDMENT_TERMS).map(likePattern);
+      if (!patterns.length) return [];
+      const match = patterns.map((_, i) => `c.text LIKE ?${i + 2} ESCAPE '\\' OR c.heading LIKE ?${i + 2} ESCAPE '\\'`).join(" OR ");
+      const { results } = await db
+        .prepare(
+          `SELECT ${CHUNK_COLUMNS}
+           FROM chunks c JOIN documents d ON d.object_id = c.doc_id
+           WHERE d.removed_at IS NULL AND c.doc_version = d.file
+             AND d.category NOT IN ('rapid-ingress', 'event-companions', 'legends')
+             AND (${match}) AND (${AMENDMENT_PREFILTER_SQL})
+           ORDER BY d.last_updated DESC, c.id
+           LIMIT ?1`,
+        )
+        .bind(limit, ...patterns)
+        .all<Omit<ChunkRow, "on_update_page">>();
+      return markUpdatePages(db, results);
     },
 
     async currentFiles(docIds) {
