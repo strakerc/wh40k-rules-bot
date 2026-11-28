@@ -223,7 +223,7 @@ export async function listGuildMembers(botToken: string, guildId: string, fetche
     if (batch.length < 1000) return all;
     after = batch[batch.length - 1]!.user.id;
   }
-  return all;
+  throw new Error("The server has more than 20,000 members; the member list was not synced.");
 }
 
 /** Replaces the app's commands in one server. Same as scripts/register-commands.ts. */

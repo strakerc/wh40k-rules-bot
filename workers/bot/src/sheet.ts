@@ -16,6 +16,12 @@ export interface SheetRow {
 
 const DISCORD_ID = /^\d{17,20}$/;
 
+/** Drops repeats, ignoring letter case, keeping the first spelling. */
+function dedupe(texts: string[]): string[] {
+  const seen = new Set<string>();
+  return texts.filter((t) => !seen.has(t.toLowerCase()) && !!seen.add(t.toLowerCase()));
+}
+
 /** RFC 4180 CSV: quoted fields may hold commas, quotes ("") and newlines. */
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
@@ -69,7 +75,7 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
     rows.push({
       id,
       name: name ? name.slice(0, LIMITS.realName) : null,
-      tidbits: [...new Set(tidbits.map((t) => t.slice(0, LIMITS.tidbit)))].slice(0, LIMITS.tidbitsPerMember),
+      tidbits: dedupe(tidbits.map((t) => t.slice(0, LIMITS.tidbit))).slice(0, LIMITS.tidbitsPerMember),
     });
   });
   return { rows, errors };
@@ -82,15 +88,17 @@ export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id F
 /**
  * Run in order, each with ?1 = JSON.stringify(rows) and ?2 = an ISO timestamp.
  * New tidbits go in before old ones are deleted, so a sync that stops halfway never loses tidbits; running it again
- * cleans up. Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone.
+ * cleans up. Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone,
+ * and so does a name the member set themselves with /me. A sheet tidbit someone removed in Discord stays removed.
  * Sheet tidbits are capped at 30 per member by sheetRows, on top of any from /roster or /me.
  */
 export const SHEET_SYNC_SQL = [
   // Real names.
   `UPDATE bot_members
-   SET real_name = (SELECT json_extract(j.value, '$.name') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id),
+   SET real_name_source = 'sheet',
+       real_name = (SELECT json_extract(j.value, '$.name') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id),
        updated_at = ?2
-   WHERE forgotten = 0
+   WHERE forgotten = 0 AND real_name_source IS NOT 'self'
      AND user_id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_extract(value, '$.name') IS NOT NULL)
      AND real_name IS NOT (SELECT json_extract(j.value, '$.name') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id)`,
   // This sync's tidbits, skipping any the member already has from /roster or /me.
@@ -102,6 +110,7 @@ export const SHEET_SYNC_SQL = [
    WHERE NOT EXISTS (
      SELECT 1 FROM bot_member_tidbits x
      WHERE x.member_id = m.id AND lower(x.text) = lower(t.value) AND COALESCE(x.source_ref, '') NOT LIKE 'sheet:%')
+   AND NOT EXISTS (SELECT 1 FROM bot_member_tidbit_removals r WHERE r.member_id = m.id AND r.text_lower = lower(t.value))
    ORDER BY j.key, t.key`,
   // Then drop the previous sync's, so deleting a cell or a row in the sheet deletes it here too.
   `DELETE FROM bot_member_tidbits

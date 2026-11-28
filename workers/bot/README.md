@@ -46,7 +46,7 @@ The bot keeps a roster for light-hearted jokes in its announcements: each member
 
 ### Slash commands register themselves
 
-With `DISCORD_BOT_TOKEN` set, the cron also registers `src/commands.ts` in `ALLOWED_GUILD_ID` whenever it has changed (tracked in `bot_command_registrations`), so a deploy is enough; `npm run register:bot` is only needed without the token.
+With `DISCORD_BOT_TOKEN` set, the cron also registers `src/commands.ts` in `ALLOWED_GUILD_ID` whenever it has changed (tracked in `bot_command_registrations`), so a deploy is enough; `npm run register:bot` is only needed without the token. These are server (guild) commands, like `register:bot` with `DISCORD_GUILD_ID`. If you ever registered them globally, clear the global set (PUT `[]` to `/applications/<id>/commands`) or members will see each command twice.
 
 ## Setup
 

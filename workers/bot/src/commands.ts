@@ -10,7 +10,7 @@ const SUB = 1, STRING = 3, INTEGER = 4, USER = 6;
 const member = { name: "member", description: "The server member", type: USER, required: true };
 const realName = (description: string) => ({ name: "name", description, type: STRING, required: true, max_length: 80 });
 const tidbit = (description: string) => ({ name: "tidbit", description, type: STRING, required: true, max_length: 300 });
-const position = { name: "number", description: "The tidbit's number, as /me or /roster show lists it", type: INTEGER, required: true, min_value: 1 };
+const position = { name: "number", description: "The tidbit's # number, as /me show or /roster show lists it", type: INTEGER, required: true, min_value: 1 };
 /** Manage Server. Hides /roster from everyone else; the Worker checks it again. */
 const MANAGE_GUILD = String(1 << 5);
 

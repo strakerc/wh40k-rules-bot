@@ -67,9 +67,19 @@ export function renderProfile(p: MemberProfile | null, viewer: "self" | "admin")
   if (!p || p.forgotten || (!p.realName && !p.tidbits.length)) {
     return viewer === "self" ? `I don't know anything about you yet.\n\n${GROUND_RULES}` : "Nothing on record for that member.";
   }
-  const lines = p.tidbits.map((t, n) => `${n + 1}. ${t.text} (${SOURCE_LABEL[t.source][viewer]})`);
-  const body = [nameLine(p), ...(lines.length ? lines : ["No tidbits yet."])].join("\n");
-  return truncate(viewer === "self" ? `${body}\n\n${GROUND_RULES}` : body, MESSAGE_LIMIT);
+  const footer = viewer === "self" ? `\n\n${GROUND_RULES}` : "";
+  const head = nameLine(p);
+  const line = (t: Tidbit, max: number) => `\`#${t.id}\` ${truncate(t.text, max)} (${SOURCE_LABEL[t.source][viewer]})`;
+  // Every tidbit and its # must fit, so long ones are shortened rather than later ones cut off.
+  const room = MESSAGE_LIMIT - footer.length - head.length - 1;
+  let max = 300;
+  let lines = p.tidbits.map((t) => line(t, max));
+  while (max > 20 && lines.join("\n").length > room) {
+    max = Math.floor(max * 0.8);
+    lines = p.tidbits.map((t) => line(t, max));
+  }
+  const body = truncate([head, ...(lines.length ? lines : ["No tidbits yet."])].join("\n"), MESSAGE_LIMIT - footer.length);
+  return body + footer;
 }
 
 export function renderList(all: MemberProfile[]): string {
@@ -126,8 +136,8 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
       return writeReply(await deps.members.addTidbit(who, text, "admin", invoker(i).id, now), "Tidbit saved.");
     }
     case "remove": {
-      const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")));
-      return ephemeral(removed ? "Removed." : "No tidbit with that number. `/roster show` lists them.");
+      const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")), now);
+      return ephemeral(removed ? "Removed." : "No tidbit with that # for them. `/roster show` lists them.");
     }
     default:
       return ephemeral("Unknown roster command.");
@@ -168,8 +178,8 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
       return writeReply(await deps.members.addTidbit(who, text, "self", who.id, now), "Saved. The bot may joke about it.");
     }
     case "remove": {
-      const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")));
-      return ephemeral(removed ? "Removed." : "No tidbit with that number. `/me show` lists them.");
+      const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")), now);
+      return ephemeral(removed ? "Removed." : "No tidbit of yours with that #. `/me show` lists them.");
     }
     default:
       return ephemeral(renderProfile(await deps.members.get(who.id), "self"));

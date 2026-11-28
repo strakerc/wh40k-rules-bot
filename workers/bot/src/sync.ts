@@ -50,7 +50,7 @@ export async function syncMembers(d: SyncDeps): Promise<number> {
 }
 
 export async function scheduledSync(d: SyncDeps): Promise<void> {
-  if (!d.botToken) return;
+  if (!d.botToken || !d.guildId) return;
   // Independent steps: one failing shouldn't stop the other.
   const results = await Promise.allSettled([syncCommands(d), syncMembers(d)]);
   const [cmds, members] = results;

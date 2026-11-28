@@ -109,10 +109,31 @@ describe("command registration from the cron", () => {
 });
 
 describe("/roster", () => {
-  it("caps tidbits per member", async () => {
+  it("only removes the member's own tidbit, by its #", async () => {
+    const f = fakeDeps();
+    const a = await f.members.addTidbit(ALEX, "alex's", "admin", "a", NOW);
+    expect(a.ok).toBe(true);
+    const id = a.ok ? a.id : 0;
+    expect(await f.members.removeTidbit(DAVE.id, id, NOW)).toBe(false);
+    expect(await f.members.removeTidbit(ALEX.id, id, NOW)).toBe(true);
+  });
+
+  it("shows every tidbit's # even when they are long", async () => {
+    const f = fakeDeps();
+    for (let n = 0; n < 30; n++) await f.members.addTidbit(ALEX, `${n} ${"x".repeat(290)}`, "self", ALEX.id, NOW);
+    const p = await f.members.get(ALEX.id);
+    const { renderProfile } = await import("../src/roster");
+    const text = renderProfile(p, "self");
+    expect(text.length).toBeLessThanOrEqual(2000);
+    for (const t of p!.tidbits) expect(text).toContain(`\`#${t.id}\``);
+    expect(text).toContain("/forget-me");
+  });
+
+  it("caps tidbits per member and source", async () => {
     const f = fakeDeps();
     for (let n = 0; n < 30; n++) expect((await f.members.addTidbit(ALEX, `t${n}`, "admin", "a", NOW)).ok).toBe(true);
     expect(await f.members.addTidbit(ALEX, "one more", "admin", "a", NOW)).toEqual({ ok: false, reason: "full" });
+    expect((await f.members.addTidbit(ALEX, "my own", "self", ALEX.id, NOW)).ok).toBe(true);
   });
 
   it("is refused without Manage Server, even if Discord shows it", async () => {
@@ -137,7 +158,7 @@ describe("/roster", () => {
 
     const shown = await content(await handle(rosterOn("show"), f.deps));
     expect(shown).toContain("**Dave** · Discord: Dave G");
-    expect(shown).toContain("1. has two skulls (added by an admin)");
+    expect(shown).toContain("`#1` has two skulls (added by an admin)");
     expect((await body(await handle(rosterOn("show"), f.deps))).data.flags).toBe(64);
 
     await handle(rosterOn("remove", [{ name: "number", type: 4, value: 1 }]), f.deps);
@@ -190,7 +211,7 @@ describe("/me and /forget-me", () => {
     await handle(me("add", [{ name: "tidbit", type: 3, value: "rolls ones on command" }]), f.deps);
     const text = await content(await handle(me("show"), f.deps));
     expect(text).toContain("**Alice**");
-    expect(text).toContain("1. rolls ones on command (added by you)");
+    expect(text).toContain("`#1` rolls ones on command (added by you)");
   });
 
   it("forget-me asks first, only the member can confirm, and it wipes everything", async () => {
@@ -317,5 +338,21 @@ describe("the admin's Google Sheet", () => {
     alex = await f.members.get(ALEX.id);
     expect(alex?.realName).toBe("Alexander");
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["my own words", "only this one"]);
+  });
+
+  it("keeps a name the member set themselves, and a sheet tidbit removed in Discord stays removed", async () => {
+    const f = fakeDeps();
+    await f.members.syncServer([ALEX], NOW);
+    await f.members.setRealName(ALEX, "Al", "self", NOW);
+    const csv = `Discord ID,Real name,Tidbit 1,Tidbit 2,Tidbit 3\r\n${ALEX.id},Alexander,keep,drop me,Drop Me`;
+    applySheet(f, csv, "2026-11-28T01:00:00.000Z");
+    let alex = await f.members.get(ALEX.id);
+    expect(alex?.realName).toBe("Al");
+    expect(alex?.tidbits.map((t) => t.text)).toEqual(["keep", "drop me"]);
+
+    await f.members.removeTidbit(ALEX.id, alex!.tidbits[1]!.id, NOW);
+    applySheet(f, csv, "2026-11-28T02:00:00.000Z");
+    alex = await f.members.get(ALEX.id);
+    expect(alex?.tidbits.map((t) => t.text)).toEqual(["keep"]);
   });
 });
