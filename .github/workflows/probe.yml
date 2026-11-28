@@ -1,0 +1,15 @@
+name: Probe GW reachability
+on:
+  push:
+    branches: [actions-indexing]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Feed and one PDF (status codes only)
+        run: |
+          curl -sS -o /dev/null -w "feed %{http_code} %{size_download}\n" -X POST -H 'content-type: application/json' \
+            -d '{"index":"downloads_v2","searchTerm":"","gameSystem":"warhammer-40000","language":"english","locale":"en-gb"}' \
+            https://www.warhammer-community.com/api/search/downloads/
+          curl -sS -o /dev/null -w "pdf %{http_code} %{size_download} %{content_type}\n" \
+            "https://assets.warhammer-community.com/eng_wh40k_core%26key_universal_rules_updates-lu3grocned-rphh78bl6k.pdf"
