@@ -11,6 +11,7 @@ Built on Cloudflare Workers.
 | `workers/ingest`: check of the downloads page every 6 hours, store PDFs, post changes to Discord | Done |
 | `indexing/` (GitHub Actions): PDF text extraction, chunking and search index (D1 + Vectorize) | Done |
 | `workers/bot`: Discord Q&A bot with citations and corrections | Done |
+| Feedback from reactions and replies, weekly self-improvement, release announcements | Done |
 | Rule-level diffs and change summaries | Next |
 
 ## How the daily check works

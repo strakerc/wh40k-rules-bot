@@ -53,7 +53,12 @@ export class MemoryStore implements Store {
     });
     return id;
   }
-  async reviewCorrection(id: number, status: "verified" | "rejected") { this.corrections.get(id)!.status = status; }
+  async reviewCorrection(id: number, status: "verified" | "rejected", reviewerId: string) {
+    const c = this.corrections.get(id)!;
+    if (c.status === "rejected" && c.reviewed_by === "forgotten") return false; // as the SQL guard
+    Object.assign(c, { status, reviewed_by: reviewerId });
+    return true;
+  }
   async vote(answerId: string, userId: string, vote: 1 | -1) { this.votes.set(`${answerId}/${userId}`, vote); }
 }
 
