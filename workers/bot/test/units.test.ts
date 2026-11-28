@@ -83,6 +83,11 @@ describe("renderAnswer", () => {
 });
 
 describe("withQuestion", () => {
+  it("escapes markdown so the question can't change how the reply renders", () => {
+    const msg = withQuestion({ content: "See https://x/y_z" }, "u1", "Does ```Lone || *Operative* [stack](http://e)?");
+    expect(msg.content).toBe("**<@u1> asked:**\n> Does \\`\\`\\`Lone \\|\\| \\*Operative\\* \\[stack\\]\\(http://e\\)?\n\nSee https://x/y_z");
+  });
+
   it("quotes the question and the asker above the reply", () => {
     const msg = withQuestion({ content: "No rules text yet." }, "u1", "Can I shoot\ninto melee?");
     expect(msg.content).toBe("**<@u1> asked:**\n> Can I shoot\n> into melee?\n\nNo rules text yet.");
@@ -96,5 +101,13 @@ describe("withQuestion", () => {
     expect(msg.content!.length).toBeLessThanOrEqual(2000);
     const manyLines = withQuestion({ content: "x".repeat(300) }, "u1", "a\n".repeat(1500));
     expect(manyLines.content!.length).toBeLessThanOrEqual(2000);
+  });
+});
+
+describe("truncate", () => {
+  it("never cuts an emoji in half", () => {
+    const out = truncate("ab😀cd", 4);
+    expect(out).toBe("ab…");
+    expect(truncate("abc😀", 5)).toBe("abc😀");
   });
 });

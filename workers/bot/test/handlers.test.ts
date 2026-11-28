@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RefusedError } from "../src/answer";
 import { Ids } from "../src/commands";
 import { MANAGE_MESSAGES, ResponseType } from "../src/discord";
 import { handle } from "../src/handlers";
@@ -63,6 +64,15 @@ describe("/rules", () => {
     await f.settle();
     expect(f.edits[0]!.content).toContain("something went wrong");
     expect(f.edits[0]!.content).not.toContain("boom");
+  });
+
+  it("doesn't repeat a question Claude refused", async () => {
+    const f = fakeDeps({ ask: async () => { throw new RefusedError("refused"); } });
+    f.store.chunks.set("doc1:1:0", chunk("doc1:1:0"));
+    f.search.ruleHits = [{ id: "doc1:1:0", score: 0.9 }];
+    await handle(ask("something nasty"), f.deps);
+    await f.settle();
+    expect(f.edits[0]!.content).toBe("I can't answer that one. Try rephrasing it as a rules question.");
   });
 
   it("falls back to a plain message when Discord rejects the answer", async () => {
