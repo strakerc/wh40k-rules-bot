@@ -1,5 +1,7 @@
 // Sync from the admin's private Google Sheet into the roster.
 //
+// Normally Claude runs the two-way sync in sheetSync.ts, which uses sheetRowsFromGrid and SHEET_TIDBIT_SQL from here.
+// This file alone is the one-way import, a fallback when the sheet can only be exported as CSV.
 // The sheet lives only in the admin's Google Drive. Claude exports it as CSV, turns it into rows with
 // scripts/sheet-to-json.ts (sheetRows + withKeys), then against D1, with ?1 = the rows as JSON and ?2 = now:
 //   1. SHEET_UNMATCHED_SQL lists sheet ids that aren't on the roster (a mistyped or number-mangled id). Report them.
@@ -60,7 +62,12 @@ export function parseCsv(text: string): string[][] {
  * server name, notes) are for the admin and are ignored.
  */
 export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
-  const [header, ...body] = parseCsv(csv.replace(/^﻿/, ""));
+  return sheetRowsFromGrid(parseCsv(csv.replace(/^\uFEFF/, "")));
+}
+
+/** sheetRows for the sheet's cells as a grid (rows of cells), as the Google Sheets API returns them. */
+export function sheetRowsFromGrid(grid: string[][]): { rows: SheetRow[]; errors: string[] } {
+  const [header, ...body] = grid;
   const errors: string[] = [];
   if (!header) return { rows: [], errors: ["The sheet is empty."] };
   const h = header.map((s) => s.trim().toLowerCase());
@@ -114,7 +121,7 @@ export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id F
  * and so does a name set with /me or /roster name (only names from the sheet or from Discord brackets are replaced). A sheet tidbit someone removed in Discord stays removed.
  * Armies follow the same rule (only armies the sheet set are replaced), except that an empty Armies cell clears
  * armies the sheet set, and so does deleting the member's row. A sheet with no Armies column leaves everyone's armies alone.
- * Sheet tidbits are capped at 30 per member by sheetRows and don't count toward the /roster add limit.
+ * Sheet tidbits only stop at the LIMITS.tidbitsPerMember safety limit, and don't count toward the /roster add limit.
  */
 export const SHEET_SYNC_SQL = [
   // Real names.
