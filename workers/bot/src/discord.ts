@@ -213,9 +213,16 @@ export async function listGuildMembers(botToken: string, guildId: string, fetche
   let after = "0";
   // 1000 per page; stop after 20 pages (20k members) so a bad response can't loop forever.
   for (let page = 0; page < 20; page++) {
-    const res = await fetcher(`${API}/guilds/${guildId}/members?limit=1000&after=${after}`, {
+    const get = () => fetcher(`${API}/guilds/${guildId}/members?limit=1000&after=${after}`, {
       headers: { authorization: `Bot ${botToken}` },
     });
+    let res = await get();
+    if (res.status === 429) {
+      // Rate limited: wait as long as Discord asks (up to 10 s) and try the page once more.
+      const wait = Math.min(Number(res.headers.get("retry-after") ?? 1) || 1, 10);
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      res = await get();
+    }
     if (res.status === 403) throw new Error("Discord refused the member list: turn on Server Members Intent for the app.");
     if (!res.ok) throw new Error(`Discord member list failed: HTTP ${res.status}`);
     const batch = (await res.json()) as GuildMember[];

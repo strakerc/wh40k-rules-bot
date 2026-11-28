@@ -48,6 +48,7 @@ describe("realNameFrom", () => {
     ["Kat (🐱)", null],
     ["Mary (Mary Jo O'Neil)", "Mary Jo O'Neil"],
     ["X (one two three four)", null],
+    ["Standish (they/them) (Alex)", "Alex"],
   ])("%s -> %s", (display, name) => expect(realNameFrom(display)).toBe(name));
 });
 
@@ -118,15 +119,22 @@ describe("/roster", () => {
     expect(await f.members.removeTidbit(ALEX.id, id, NOW)).toBe(true);
   });
 
-  it("shows every tidbit's # even when they are long", async () => {
+  it("shows every tidbit's # across pages, even when there are many long ones", async () => {
     const f = fakeDeps();
-    for (let n = 0; n < 30; n++) await f.members.addTidbit(ALEX, `${n} ${"x".repeat(290)}`, "self", ALEX.id, NOW);
+    for (const source of ["self", "admin", "learned"] as const) {
+      for (let n = 0; n < 30; n++) await f.members.addTidbit(ALEX, `${source} ${n} ${"x".repeat(285)}`, source, null, NOW, source === "learned" ? `m${n}` : null);
+    }
     const p = await f.members.get(ALEX.id);
+    expect(p!.tidbits).toHaveLength(90);
     const { renderProfile } = await import("../src/roster");
-    const text = renderProfile(p, "self");
-    expect(text.length).toBeLessThanOrEqual(2000);
-    for (const t of p!.tidbits) expect(text).toContain(`\`#${t.id}\``);
-    expect(text).toContain("/forget-me");
+    const seen = new Set<number>();
+    for (let page = 1; page <= 5; page++) {
+      const text = renderProfile(p, "self", page);
+      expect(text.length).toBeLessThanOrEqual(2000);
+      expect(text).toContain("/forget-me");
+      for (const t of p!.tidbits) if (text.includes(`\`#${t.id}\``)) seen.add(t.id);
+    }
+    expect(seen.size).toBe(90);
   });
 
   it("caps tidbits per member and source", async () => {
@@ -338,6 +346,40 @@ describe("the admin's Google Sheet", () => {
     alex = await f.members.get(ALEX.id);
     expect(alex?.realName).toBe("Alexander");
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["my own words", "only this one"]);
+  });
+
+  it("keeps sheet tidbit ids stable across syncs and is safe to re-run", async () => {
+    const f = fakeDeps();
+    await f.members.syncServer([ALEX], NOW);
+    const csv = `Discord ID,Tidbit 1,Tidbit 2\r\n${ALEX.id},one,two`;
+    applySheet(f, csv, "2026-11-28T01:00:00.000Z");
+    const before = (await f.members.get(ALEX.id))!.tidbits.map((t) => t.id);
+    applySheet(f, csv, "2026-11-28T01:00:00.000Z");
+    applySheet(f, `Discord ID,Tidbit 1,Tidbit 2\r\n${ALEX.id},two,three`, "2026-11-28T02:00:00.000Z");
+    const after = (await f.members.get(ALEX.id))!.tidbits;
+    expect(after.map((t) => t.text)).toEqual(["two", "three"]);
+    expect(after[0]!.id).toBe(before[1]);
+  });
+
+  it("sheet tidbits don't use up the /roster add limit", async () => {
+    const f = fakeDeps();
+    await f.members.syncServer([ALEX], NOW);
+    const cells = Array.from({ length: 30 }, (_, n) => `s${n}`);
+    applySheet(f, `Discord ID,${cells.map((_, n) => `Tidbit ${n}`).join(",")}\r\n${ALEX.id},${cells.join(",")}`, NOW);
+    expect((await f.members.addTidbit(ALEX, "from roster", "admin", "a", NOW)).ok).toBe(true);
+  });
+
+  it("after forget-me and coming back, the sheet doesn't refill what was wiped", async () => {
+    const f = fakeDeps();
+    await f.members.syncServer([ALEX], NOW);
+    const csv = `Discord ID,Real name,Tidbit 1\r\n${ALEX.id},Alexander,embarrassing`;
+    applySheet(f, csv, "2026-11-28T01:00:00.000Z");
+    await f.members.forget(ALEX.id, NOW);
+    await f.members.addTidbit(ALEX, "paints Ultramarines", "self", ALEX.id, NOW);
+    applySheet(f, csv, "2026-11-28T02:00:00.000Z");
+    const alex = await f.members.get(ALEX.id);
+    expect(alex?.realName).toBeNull();
+    expect(alex?.tidbits.map((t) => t.text)).toEqual(["paints Ultramarines"]);
   });
 
   it("keeps a name the member set themselves, and a sheet tidbit removed in Discord stays removed", async () => {

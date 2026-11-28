@@ -63,23 +63,29 @@ function nameLine(p: MemberProfile): string {
   return `**${real}**${discord ? ` · Discord: ${discord}` : ""}`;
 }
 
-export function renderProfile(p: MemberProfile | null, viewer: "self" | "admin"): string {
+/** Tidbits per page of /me show and /roster show, so every # always fits in one message. */
+export const PAGE_SIZE = 20;
+
+export function renderProfile(p: MemberProfile | null, viewer: "self" | "admin", page = 1): string {
   if (!p || p.forgotten || (!p.realName && !p.tidbits.length)) {
     return viewer === "self" ? `I don't know anything about you yet.\n\n${GROUND_RULES}` : "Nothing on record for that member.";
   }
-  const footer = viewer === "self" ? `\n\n${GROUND_RULES}` : "";
+  const pages = Math.max(1, Math.ceil(p.tidbits.length / PAGE_SIZE));
+  const n = Math.min(Math.max(1, Math.floor(page) || 1), pages);
+  const shown = p.tidbits.slice((n - 1) * PAGE_SIZE, n * PAGE_SIZE);
+  const more = pages > 1 ? `\nPage ${n} of ${pages}. Add \`page:\` to see the others.` : "";
+  const footer = more + (viewer === "self" ? `\n\n${GROUND_RULES}` : "");
   const head = nameLine(p);
   const line = (t: Tidbit, max: number) => `\`#${t.id}\` ${truncate(t.text, max)} (${SOURCE_LABEL[t.source][viewer]})`;
-  // Every tidbit and its # must fit, so long ones are shortened rather than later ones cut off.
+  // Every tidbit on the page and its # must fit, so long ones are shortened rather than later ones cut off.
   const room = MESSAGE_LIMIT - footer.length - head.length - 1;
-  let max = 300;
-  let lines = p.tidbits.map((t) => line(t, max));
+  let max: number = LIMITS.tidbit;
+  let lines = shown.map((t) => line(t, max));
   while (max > 20 && lines.join("\n").length > room) {
     max = Math.floor(max * 0.8);
-    lines = p.tidbits.map((t) => line(t, max));
+    lines = shown.map((t) => line(t, max));
   }
-  const body = truncate([head, ...(lines.length ? lines : ["No tidbits yet."])].join("\n"), MESSAGE_LIMIT - footer.length);
-  return body + footer;
+  return truncate([head, ...(lines.length ? lines : ["No tidbits yet."])].join("\n"), MESSAGE_LIMIT - footer.length) + footer;
 }
 
 export function renderList(all: MemberProfile[]): string {
@@ -87,8 +93,9 @@ export function renderList(all: MemberProfile[]): string {
   const lines = all.map((p) => `${nameLine(p)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`);
   let out = `**Roster (${all.length})**`;
   for (const [n, line] of lines.entries()) {
-    const more = `\n…and ${lines.length - n} more`;
-    if (out.length + 1 + line.length + more.length > MESSAGE_LIMIT) return out + more;
+    const last = n === lines.length - 1;
+    const more = last ? "" : `\n…and ${lines.length - n} more`;
+    if (out.length + 1 + line.length + more.length > MESSAGE_LIMIT) return out + `\n…and ${lines.length - n} more`;
     out += `\n${line}`;
   }
   return out;
@@ -124,7 +131,7 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
   if (!who) return ephemeral("Pick a server member.");
   switch (sub) {
     case "show":
-      return ephemeral(renderProfile(await deps.members.get(who.id), "admin"));
+      return ephemeral(renderProfile(await deps.members.get(who.id), "admin", Number(option(i, "page") ?? 1)));
     case "name": {
       const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
       if (!realName) return ephemeral("Give a name.");
@@ -182,7 +189,7 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
       return ephemeral(removed ? "Removed." : "No tidbit of yours with that #. `/me show` lists them.");
     }
     default:
-      return ephemeral(renderProfile(await deps.members.get(who.id), "self"));
+      return ephemeral(renderProfile(await deps.members.get(who.id), "self", Number(option(i, "page") ?? 1)));
   }
 }
 

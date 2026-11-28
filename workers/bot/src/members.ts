@@ -82,13 +82,18 @@ const NOT_A_NAME = new Set(["he", "him", "his", "she", "her", "hers", "they", "t
  * (pronouns, tags, numbers, emoji, or more than three words).
  */
 export function realNameFrom(displayName: string): string | null {
-  const m = /\(([^()]+)\)/.exec(displayName);
-  const name = m?.[1]?.trim().replace(/\s+/g, " ");
-  if (!name || name.length > LIMITS.realName) return null;
-  if (!/^\p{L}[\p{L}\p{M}'’. -]*$/u.test(name)) return null;
+  for (const m of displayName.matchAll(/\(([^()]+)\)/g)) {
+    const name = m[1]!.trim().replace(/\s+/g, " ");
+    if (looksLikeName(name)) return name;
+  }
+  return null;
+}
+
+function looksLikeName(name: string): boolean {
+  if (!name || name.length > LIMITS.realName) return false;
+  if (!/^\p{L}[\p{L}\p{M}'’. -]*$/u.test(name)) return false;
   const words = name.split(" ");
-  if (words.length > 3 || words.some((w) => NOT_A_NAME.has(w.toLowerCase().replace(/[.'’]/g, "")))) return null;
-  return name;
+  return words.length <= 3 && !words.some((w) => NOT_A_NAME.has(w.toLowerCase().replace(/[.'’]/g, "")));
 }
 
 interface MemberRow {
@@ -232,7 +237,7 @@ export function d1MemberStore(db: D1Database): MemberStore {
           `INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6
            WHERE NOT EXISTS (SELECT 1 FROM bot_member_tidbits WHERE member_id = ?1 AND lower(text) = lower(?2))
-             AND (SELECT COUNT(*) FROM bot_member_tidbits WHERE member_id = ?1 AND source = ?3) < ?7
+             AND (SELECT COUNT(*) FROM bot_member_tidbits WHERE member_id = ?1 AND source = ?3 AND source_ref IS NOT 'sheet') < ?7
            RETURNING id`,
         )
         .bind(m.id, text, source, addedBy, sourceRef, now, LIMITS.tidbitsPerMember)
@@ -260,7 +265,7 @@ export function d1MemberStore(db: D1Database): MemberStore {
       if (!t) return false;
       const del = db.prepare("DELETE FROM bot_member_tidbits WHERE id = ?1").bind(t.id);
       // A sheet tidbit would come back on the next sheet sync, so remember that it was removed.
-      if (t.source_ref?.startsWith("sheet:")) {
+      if (t.source_ref === "sheet") {
         await db.batch([
           db.prepare("INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_lower, removed_at) VALUES (?1, lower(?2), ?3)")
             .bind(t.member_id, t.text, now),
@@ -275,11 +280,17 @@ export function d1MemberStore(db: D1Database): MemberStore {
     async forget(userId, now) {
       // Keep a bare row with the opt-out so a later server sync or the sheet can't bring them back.
       await db.batch([
-        db.prepare("DELETE FROM bot_member_tidbits WHERE member_id IN (SELECT id FROM bot_members WHERE user_id = ?1)").bind(userId),
-        db.prepare("DELETE FROM bot_member_tidbit_removals WHERE member_id IN (SELECT id FROM bot_members WHERE user_id = ?1)").bind(userId),
+        // If they come back with /me later, the admin's sheet must not refill what they wiped.
         db.prepare(
-          `INSERT INTO bot_members (user_id, forgotten, created_at, updated_at) VALUES (?1, 1, ?2, ?2)
-           ON CONFLICT (user_id) DO UPDATE SET username = NULL, display_name = NULL, real_name = NULL, real_name_source = NULL,
+          `INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_lower, removed_at)
+           SELECT t.member_id, lower(t.text), ?2 FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id
+           WHERE m.user_id = ?1 AND t.source_ref = 'sheet'`,
+        ).bind(userId, now),
+        db.prepare("DELETE FROM bot_member_tidbits WHERE member_id IN (SELECT id FROM bot_members WHERE user_id = ?1)").bind(userId),
+        db.prepare(
+          // real_name_source 'self' with no name: only the member can set a name again, never the sheet.
+          `INSERT INTO bot_members (user_id, forgotten, real_name_source, created_at, updated_at) VALUES (?1, 1, 'self', ?2, ?2)
+           ON CONFLICT (user_id) DO UPDATE SET username = NULL, display_name = NULL, real_name = NULL, real_name_source = 'self',
              forgotten = 1, updated_at = ?2`,
         ).bind(userId, now),
       ]);

@@ -4,7 +4,7 @@
 // scripts/sheet-to-json.ts, then against D1, with ?1 = the rows as JSON and ?2 = now:
 //   1. SHEET_UNMATCHED_SQL lists sheet ids that aren't on the roster (a mistyped or number-mangled id). Report them.
 //   2. SHEET_SYNC_SQL, in order.
-// The sheet is the source of truth for the real names it fills in and for every tidbit it added (source_ref 'sheet:…').
+// The sheet is the source of truth for the real names it fills in and for every tidbit it added (source_ref 'sheet').
 
 import { LIMITS } from "./members.ts";
 
@@ -86,11 +86,11 @@ export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id F
    WHERE NOT EXISTS (SELECT 1 FROM bot_members m WHERE m.user_id = json_extract(j.value, '$.id'))`;
 
 /**
- * Run in order, each with ?1 = JSON.stringify(rows) and ?2 = an ISO timestamp.
- * New tidbits go in before old ones are deleted, so a sync that stops halfway never loses tidbits; running it again
- * cleans up. Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone,
+ * Run in order, each with ?1 = JSON.stringify(rows) and ?2 = an ISO timestamp. Safe to re-run.
+ * Sheet tidbits keep their # across syncs: only ones that left the sheet are deleted and only new ones are added.
+ * Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone,
  * and so does a name the member set themselves with /me. A sheet tidbit someone removed in Discord stays removed.
- * Sheet tidbits are capped at 30 per member by sheetRows, on top of any from /roster or /me.
+ * Sheet tidbits are capped at 30 per member by sheetRows and don't count toward the /roster add limit.
  */
 export const SHEET_SYNC_SQL = [
   // Real names.
@@ -101,18 +101,20 @@ export const SHEET_SYNC_SQL = [
    WHERE forgotten = 0 AND real_name_source IS NOT 'self'
      AND user_id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_extract(value, '$.name') IS NOT NULL)
      AND real_name IS NOT (SELECT json_extract(j.value, '$.name') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id)`,
-  // This sync's tidbits, skipping any the member already has from /roster or /me.
+  // Drop sheet tidbits that are no longer in the sheet (a cell or a whole row deleted).
+  `DELETE FROM bot_member_tidbits
+   WHERE source_ref = 'sheet' AND json_array_length(?1) > 0 AND ?2 IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM json_each(?1) j JOIN json_each(j.value, '$.tidbits') t
+       JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id')
+       WHERE m.id = bot_member_tidbits.member_id AND lower(t.value) = lower(bot_member_tidbits.text))`,
+  // Add the new ones, skipping any the member already has from anywhere, or that someone removed in Discord.
   `INSERT INTO bot_member_tidbits (member_id, text, source, added_by, source_ref, created_at)
-   SELECT m.id, t.value, 'admin', NULL, 'sheet:' || ?2, ?2
+   SELECT m.id, t.value, 'admin', NULL, 'sheet', ?2
    FROM json_each(?1) j
    JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id') AND m.forgotten = 0
    JOIN json_each(j.value, '$.tidbits') t
-   WHERE NOT EXISTS (
-     SELECT 1 FROM bot_member_tidbits x
-     WHERE x.member_id = m.id AND lower(x.text) = lower(t.value) AND COALESCE(x.source_ref, '') NOT LIKE 'sheet:%')
-   AND NOT EXISTS (SELECT 1 FROM bot_member_tidbit_removals r WHERE r.member_id = m.id AND r.text_lower = lower(t.value))
+   WHERE NOT EXISTS (SELECT 1 FROM bot_member_tidbits x WHERE x.member_id = m.id AND lower(x.text) = lower(t.value))
+     AND NOT EXISTS (SELECT 1 FROM bot_member_tidbit_removals r WHERE r.member_id = m.id AND r.text_lower = lower(t.value))
    ORDER BY j.key, t.key`,
-  // Then drop the previous sync's, so deleting a cell or a row in the sheet deletes it here too.
-  `DELETE FROM bot_member_tidbits
-   WHERE source_ref LIKE 'sheet:%' AND source_ref != 'sheet:' || ?2 AND json_array_length(?1) > 0`,
 ] as const;
