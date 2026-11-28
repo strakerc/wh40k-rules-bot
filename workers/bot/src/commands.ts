@@ -4,7 +4,6 @@ export const RULES_COMMAND = "rules";
 export const CORRECT_MESSAGE_COMMAND = "Correct this answer";
 export const ROSTER_COMMAND = "roster";
 export const ME_COMMAND = "me";
-export const FORGET_ME_COMMAND = "forget-me";
 
 const SUB = 1, STRING = 3, INTEGER = 4, USER = 6;
 const member = { name: "member", description: "The server member", type: USER, required: true };
@@ -60,17 +59,11 @@ export const commands = [
     contexts: [0],
     options: [
       { name: "show", description: "Show what the bot knows about you", type: SUB, options: [page] },
-      { name: "name", description: "Tell the bot your real name", type: SUB, options: [realName("Your real name")] },
+      { name: "name", description: "Tell the bot your real name", type: SUB, options: [realName('Your real name. Type "none" to clear it')] },
       { name: "armies", description: "Tell the bot which armies you play", type: SUB, options: [armies('Comma-separated, e.g. Orks, Necrons. Type "none" to clear')] },
       { name: "add", description: "Add a tidbit about yourself", type: SUB, options: [tidbit("Something about you the bot can joke about")] },
       { name: "remove", description: "Remove one of your tidbits", type: SUB, options: [position] },
     ],
-  },
-  {
-    name: FORGET_ME_COMMAND,
-    type: 1,
-    description: "Wipe everything the bot knows about you",
-    contexts: [0],
   },
   {
     // Right-click a bot answer > Apps > Correct this answer
@@ -87,7 +80,6 @@ export const Ids = {
   correctModal: (answerId: string) => `fixm:${answerId}`,
   verify: (correctionId: number) => `ok:${correctionId}`,
   reject: (correctionId: number) => `no:${correctionId}`,
-  forgetConfirm: (userId: string) => `forget:${userId}`,
 };
 
 export function parseId(customId: string): { kind: string; arg: string } {

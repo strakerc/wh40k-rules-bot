@@ -1,6 +1,6 @@
-// /roster (admins), /me and /forget-me. Every reply is ephemeral: only the person who asked sees it.
+// /roster (admins) and /me. Every reply is ephemeral: only the person who asked sees it.
 
-import { FORGET_ME_COMMAND, Ids, ME_COMMAND, parseId, ROSTER_COMMAND } from "./commands";
+import { ME_COMMAND, parseId, ROSTER_COMMAND } from "./commands";
 import {
   canManageServer,
   ephemeral,
@@ -37,11 +37,12 @@ const SOURCE_LABEL: Record<Tidbit["source"], { self: string; admin: string }> = 
 };
 
 export const GROUND_RULES =
-  "The bot uses this for light-hearted jokes in its announcements. Tidbits come from you, a server admin, or light things you've said in chat (never health, family, money, sexuality, politics or religion). Use `/me remove` to drop one, or `/forget-me` to wipe it all.";
+  "The bot uses this for light-hearted jokes in its announcements. Tidbits come from you, a server admin, or light things you've said in chat (never health, family, money, sexuality, politics or religion). Use `/me remove` to drop a tidbit, or type `none` in `/me name` or `/me armies` to clear those.";
 
 export function isRosterInteraction(i: Interaction): boolean {
   const name = i.data?.name;
-  if (name === ROSTER_COMMAND || name === ME_COMMAND || name === FORGET_ME_COMMAND) return true;
+  if (name === ROSTER_COMMAND || name === ME_COMMAND) return true;
+  // The confirm button of the old /forget-me, still on someone's screen.
   return i.type === 3 && parseId(i.data?.custom_id ?? "").kind === "forget";
 }
 
@@ -131,11 +132,11 @@ export function renderList(all: MemberProfile[], page = 1): string {
 function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "admin", what: "real name" | "armies" = "real name"): Response {
   if (res.ok) return ephemeral(done);
   switch (res.reason) {
-    case "forgotten": return ephemeral("They asked the bot to forget them, so nothing can be added unless they add it themselves with `/me`.");
+    case "forgotten": return ephemeral("They're marked as forgotten on the roster, so nothing can be added unless they add it themselves with `/me`.");
     case "self-set": return ephemeral(`They set their ${what} themselves, so only they can change ${what === "armies" ? "them" : "it"}.`);
     case "opted-out": return ephemeral(what === "armies"
-      ? "They cleared their armies themselves (or used /forget-me), so only they can set them again."
-      : "They wiped their real name with /forget-me, so only they can set it again.");
+      ? "They cleared their armies themselves, so only they can set them again."
+      : "They cleared their real name themselves, so only they can set it again.");
     case "full": return ephemeral(viewer === "self"
       ? `You've already added ${LIMITS.tidbitsPerMember} tidbits. Remove one first with \`/me remove\`.`
       : `That's already ${LIMITS.tidbitsPerMember} tidbits added this way for them. Remove one first.`);
@@ -147,8 +148,7 @@ export async function rosterInteraction(i: Interaction, deps: RosterDeps): Promi
   const name = i.data?.name;
   if (name === ROSTER_COMMAND) return roster(i, deps);
   if (name === ME_COMMAND) return me(i, deps);
-  if (name === FORGET_ME_COMMAND) return forgetPrompt(i);
-  return forgetConfirm(i, deps);
+  return retiredForgetButton();
 }
 
 async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
@@ -216,7 +216,11 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
   switch (subcommand(i)) {
     case "name": {
       const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
-      if (!realName) return ephemeral("Give a name.");
+      if (!realName) return ephemeral('Give a name, or "none" to clear it.');
+      if (/^none$/i.test(realName)) {
+        return writeReply(await deps.members.setRealName(who, null, "self", now),
+          "Cleared. Admins and the sheet can't fill it back in; set it again any time with `/me name`.", "self");
+      }
       return writeReply(await deps.members.setRealName(who, realName, "self", now), `Got it, ${escapeMd(realName)}.`, "self");
     }
     case "armies": {
@@ -242,25 +246,14 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
   }
 }
 
-function forgetPrompt(i: Interaction): Response {
-  return json({
-    type: ResponseType.CHANNEL_MESSAGE,
-    data: {
-      content: "This wipes your real name, your armies and every tidbit about you, and stops admins and the bot from adding more. The bot keeps only a scrambled fingerprint of each wiped tidbit, so the admin's list can't add it back. You can still add things yourself later with `/me`. Go ahead?",
-      flags: MessageFlags.EPHEMERAL,
-      allowed_mentions: NO_MENTIONS,
-      components: [{ type: 1, components: [{ type: 2, style: 4, label: "Yes, forget me", custom_id: Ids.forgetConfirm(invoker(i).id) }] }],
-    },
-  });
-}
-
-async function forgetConfirm(i: Interaction, deps: RosterDeps): Promise<Response> {
-  const { arg } = parseId(i.data?.custom_id ?? "");
-  const user = invoker(i);
-  if (arg !== user.id) return ephemeral("That button isn't for you. Use `/forget-me` yourself.");
-  await deps.members.forget(user.id, deps.now());
+/** /forget-me was removed: members change or remove things one at a time with /me instead. */
+function retiredForgetButton(): Response {
   return json({
     type: ResponseType.UPDATE_MESSAGE,
-    data: { content: "Done. The bot has forgotten everything about you.", components: [], allowed_mentions: NO_MENTIONS },
+    data: {
+      content: "That button no longer works. Use `/me` to change or remove things one at a time: `/me remove` for a tidbit, or `none` in `/me name` or `/me armies`.",
+      components: [],
+      allowed_mentions: NO_MENTIONS,
+    },
   });
 }

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { Ids } from "../src/commands";
 import { ADMINISTRATOR, listGuildMembers, MANAGE_GUILD, ResponseType, type Interaction } from "../src/discord";
 import { handle } from "../src/handlers";
 import { normalizeArmies, realNameFrom, type Who } from "../src/members";
@@ -138,7 +137,7 @@ describe("/roster", () => {
     for (let page = 1; page <= 5; page++) {
       const text = renderProfile(p, "self", page);
       expect(text.length).toBeLessThanOrEqual(2000);
-      expect(text).toContain("/forget-me");
+      expect(text).toContain("/me remove");
       for (const t of p!.tidbits) if (text.includes(`\`#${t.id}\``)) seen.add(t.id);
     }
     expect(seen.size).toBe(90);
@@ -242,14 +241,15 @@ describe("/roster", () => {
   });
 });
 
-describe("/me and /forget-me", () => {
+describe("/me", () => {
   const me = (sub: string, opts: Opt[] = []) => command("me", sub, opts);
 
   it("shows an empty profile with the ground rules", async () => {
     const f = rosterDeps();
     const text = await content(await handle(me("show"), f.deps));
     expect(text).toContain("I don't know anything about you yet");
-    expect(text).toContain("/forget-me");
+    expect(text).toContain("/me remove");
+    expect(text).not.toContain("forget");
   });
 
   it("members add their own name and tidbits", async () => {
@@ -261,22 +261,30 @@ describe("/me and /forget-me", () => {
     expect(text).toContain("`#1` rolls ones on command (added by you)");
   });
 
-  it("forget-me asks first, only the member can confirm, and it wipes everything", async () => {
+  it("there is no /forget-me any more, and its old button wipes nothing", async () => {
+    const { commands } = await import("../src/commands");
+    expect(commands.map((c) => c.name)).not.toContain("forget-me");
     const f = rosterDeps();
     await handle(me("add", [{ name: "tidbit", type: 3, value: "x" }]), f.deps);
-    const prompt = await body(await handle(command("forget-me", null), f.deps));
-    expect(prompt.data.flags).toBe(64);
-    const button = prompt.data.components[0].components[0].custom_id;
-    expect(button).toBe(Ids.forgetConfirm("u1"));
-
-    const other = interaction({ type: 3, data: { custom_id: button }, member: { user: { id: "u2", username: "bob" }, roles: [] } });
-    expect(await content(await handle(other, f.deps))).toContain("isn't for you");
-    expect((await f.members.get("u1"))?.tidbits).toHaveLength(1);
-
-    const res = await body(await handle(interaction({ type: 3, data: { custom_id: button } }), f.deps));
+    const res = await body(await handle(interaction({ type: 3, data: { custom_id: "forget:u1" } }), f.deps));
     expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
-    const p = await f.members.get("u1");
-    expect(p).toMatchObject({ forgotten: true, realName: null, displayName: null, tidbits: [] });
+    expect(res.data.content).toContain("no longer works");
+    expect(await f.members.get("u1")).toMatchObject({ forgotten: false, tidbits: [{ text: "x" }] });
+  });
+
+  it("members clear their own name with none, and then admins and the sheet can't refill it", async () => {
+    const f = rosterDeps();
+    const ALICE = { id: "u1", username: "alice", global_name: "Alice" }; // who `me()` runs as
+    await handle(me("name", [{ name: "name", type: 3, value: "Alice" }]), f.deps);
+    expect(await content(await handle(me("name", [{ name: "name", type: 3, value: "None" }]), f.deps))).toContain("Cleared");
+    expect((await f.members.get("u1"))?.realName).toBeNull();
+    expect(await content(await handle(rosterOn("name", [{ name: "name", type: 3, value: "Al" }], ALICE), f.deps))).toContain("cleared their real name themselves");
+    // The test member's id isn't a real Discord id, so the row is built by hand rather than read from CSV.
+    const json = JSON.stringify([{ id: "u1", name: "Al", tidbits: [], keys: [] }]);
+    for (const sql of SHEET_SYNC_SQL) f.raw.prepare(sql).run(json, NOW);
+    expect((await f.members.get("u1"))?.realName).toBeNull();
+    await handle(me("name", [{ name: "name", type: 3, value: "Alicia" }]), f.deps);
+    expect((await f.members.get("u1"))?.realName).toBe("Alicia");
   });
 
   it("after forget-me, admins, server syncs and announcements can't bring them back, but the member can", async () => {

@@ -3,8 +3,10 @@
 // Ground rules (also shown to members by /me):
 // - Tidbits come from an admin (/roster or the admin's Google Sheet), the member themselves (/me), or are learned
 //   from chat. Every tidbit records which.
-// - /forget-me wipes the member's entry and blocks admins, the sheet, server syncs and learning from adding anything
-//   again, until the member adds something themselves.
+// - Members change or remove their own name, armies and tidbits one at a time with /me. What a member sets or
+//   clears themselves, admins and the sheet can't change.
+// - forget() (no longer a command; for an admin to run by hand) wipes the entry and blocks admins, the sheet, server
+//   syncs and learning from adding anything again, until the member adds something themselves.
 
 export type TidbitSource = "admin" | "self" | "learned";
 
@@ -68,10 +70,10 @@ export function normalizeArmies(text: string): string | null {
 }
 
 export interface MemberStore {
-  /** For announcements: the members among these Discord ids that the bot knows, skipping anyone who used /forget-me. */
+  /** For announcements: the members among these Discord ids that the bot knows, skipping anyone marked forgotten. */
   getMembers(discordUserIds: string[]): Promise<MemberSummary[]>;
   get(userId: string): Promise<MemberProfile | null>;
-  /** Everyone on the roster except members who used /forget-me. */
+  /** Everyone on the roster except members marked forgotten. */
   list(): Promise<MemberProfile[]>;
   /** Refreshes username and display name when someone uses the bot. Never creates a row. */
   seen(who: Who, now: string): Promise<void>;
@@ -81,7 +83,7 @@ export interface MemberStore {
    */
   syncServer(members: Who[], now: string): Promise<{ total: number }>;
   /** `by` is "self" when the member sets it. Writes by anyone else are refused for forgotten members. */
-  setRealName(who: Who, name: string, by: "admin" | "self", now: string): Promise<WriteResult>;
+  setRealName(who: Who, name: string | null, by: "admin" | "self", now: string): Promise<WriteResult>;
   /**
    * Sets the armies a member plays (already through normalizeArmies), or clears them with null. Same rules as
    * setRealName: an admin can't change armies the member set or cleared themselves, and the sheet can't change
@@ -277,11 +279,12 @@ export function d1MemberStore(db: D1Database): MemberStore {
       if (m.forgotten && by !== "self") return { ok: false, reason: "forgotten" };
       if (by !== "self") {
         const cur = await db.prepare("SELECT real_name AS n, real_name_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ n: string | null; s: string | null }>();
-        // 'self' with no name means they wiped it with /forget-me.
+        // 'self' with no name means they cleared it themselves (or were forgotten).
         if (cur?.s === "self") return { ok: false, reason: cur.n ? "self-set" : "opted-out" };
       }
-      await unforget(m, who, now);
-      // The forgotten check is repeated in the write, in case /forget-me lands in between.
+      // Clearing it isn't adding anything, so it leaves a forgotten member forgotten.
+      if (name) await unforget(m, who, now);
+      // The forgotten check is repeated in the write, in case forget() lands in between.
       const res = await db
         .prepare("UPDATE bot_members SET real_name = ?2, real_name_source = ?3, updated_at = ?4 WHERE id = ?1 AND (forgotten = 0 OR ?3 = 'self')")
         .bind(m.id, name, by, now)
