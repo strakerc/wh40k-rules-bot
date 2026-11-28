@@ -28,9 +28,14 @@
     // Retries only happen if the consumer itself dies mid-job; answerJob skips questions already answered.
     "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 2 }]
   },
-  // Every 15 minutes: announce changes that just went live, and read reactions and replies on answers.
+  // Every 15 minutes: announce changes that just went live and read reactions and replies on answers;
+  // every 30 minutes also register changed slash commands and sync the member roster (all need DISCORD_BOT_TOKEN).
   "triggers": { "crons": ["*/15 * * * *"] },
+  // Lets GET /health say which version answered, so the deploy workflow checks the new one.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "vars": {
+    // Not secret: the Discord app's id, used to register commands from the cron.
+    "DISCORD_APPLICATION_ID": "1576001132306636940",
     "CLAUDE_MODEL": "claude-opus-5-5",
     // Optional: Discord role id whose members can verify/reject corrections (besides Manage Messages).
     "JUDGE_ROLE_ID": "",

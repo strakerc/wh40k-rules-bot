@@ -3,6 +3,8 @@ import type { DiscordMessageBody, Interaction } from "../src/discord";
 import { answerJob, type Deps } from "../src/handlers";
 import type { Context, Search } from "../src/retrieve";
 import type { AnswerRow, ChunkRow, CorrectionRow, Store } from "../src/store";
+import { d1MemberStore } from "../src/members";
+import { sqliteD1 } from "./d1-sqlite";
 
 export const APP_ID = "app1";
 
@@ -74,8 +76,10 @@ export function fakeDeps(over: Partial<Deps> = {}) {
   const pending: Promise<unknown>[] = [];
   const asked: { question: string; ctx: Context }[] = [];
   let answer: Answer = { answer: "Yes, see [S1].", sourceKeys: ["S1"], noteKeys: [], confidence: "high", model: "claude-opus-5-5" };
+  const { d1, raw } = sqliteD1();
+  const members = d1MemberStore(d1);
   const deps: Deps = {
-    store, search,
+    store, search, members,
     ask: async (question, ctx) => { asked.push({ question, ctx }); return answer; },
     editOriginal: async (_a, _t, body) => { edits.push(body); return { id: `msg-${edits.length}` }; },
     // Stands in for the queue: the job runs after the interaction response, like the real consumer.
@@ -86,7 +90,7 @@ export function fakeDeps(over: Partial<Deps> = {}) {
     ...over,
   };
   return {
-    deps, store, search, edits, asked,
+    deps, store, search, edits, asked, members, d1, raw,
     setAnswer: (a: Partial<Answer>) => { answer = { ...answer, ...a }; },
     settle: async () => { while (pending.length) await pending.shift(); },
   };

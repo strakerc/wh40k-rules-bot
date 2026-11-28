@@ -6,6 +6,8 @@ import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
 import { cloudflareSearch } from "./retrieve";
 import { runScheduled } from "./scheduled";
 import { d1Store } from "./store";
+import { d1MemberStore } from "./members";
+import { scheduledSync, syncMembers, type SyncDeps } from "./sync";
 
 export interface Env {
   DB: D1Database;
@@ -25,6 +27,8 @@ export interface Env {
   RELEASE_CHANNEL?: string;
   /** Who built the bot; the announcements tease them by default. */
   BUILDER_NAME?: string;
+  DISCORD_APPLICATION_ID?: string;
+  CF_VERSION_METADATA?: { id: string };
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -34,6 +38,17 @@ const MAX_BODY_BYTES = 64 * 1024;
  */
 const CLAUDE_TIMEOUT_MS = 4 * 60 * 1000;
 const CLAUDE_MAX_RETRIES = 1;
+
+function syncDeps(env: Env): SyncDeps {
+  return {
+    db: env.DB,
+    members: d1MemberStore(env.DB),
+    botToken: env.DISCORD_BOT_TOKEN?.trim() || undefined,
+    applicationId: env.DISCORD_APPLICATION_ID || undefined,
+    guildId: env.ALLOWED_GUILD_ID || undefined,
+    now: () => new Date().toISOString(),
+  };
+}
 
 function deps(env: Env, ctx: ExecutionContext): Deps {
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
@@ -49,13 +64,15 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
     nowMs: () => Date.now(),
     judgeRoleId: env.JUDGE_ROLE_ID || undefined,
     allowedGuildId: env.ALLOWED_GUILD_ID || undefined,
+    members: d1MemberStore(env.DB),
+    syncMembers: env.DISCORD_BOT_TOKEN?.trim() && env.ALLOWED_GUILD_ID ? () => syncMembers(syncDeps(env)) : undefined,
   };
 }
 
 async function health(env: Env): Promise<Response> {
   try {
     await env.DB.prepare("SELECT (SELECT count(*) FROM bot_answers) + (SELECT count(*) FROM bot_releases) AS n").first();
-    return Response.json({ ok: true });
+    return Response.json({ ok: true, version: env.CF_VERSION_METADATA?.id ?? null });
   } catch {
     return Response.json({ ok: false }, { status: 503 });
   }
@@ -87,11 +104,6 @@ export default {
     return handle(JSON.parse(body) as Interaction, deps(env, ctx));
   },
 
-  // Every 15 minutes: announce changes that just went live, then read reactions and replies.
-  // Awaited rather than passed to waitUntil, so the run gets a cron trigger's full time limit.
-  async scheduled(_event, env): Promise<void> {
-    await runScheduled(env).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) })));
-  },
 
   // Answers /rules questions. One message per batch so nobody waits on someone else's question.
   async queue(batch, env, ctx): Promise<void> {
@@ -100,5 +112,12 @@ export default {
       await answerJob(msg.body, d); // never throws; failures are posted to Discord
       msg.ack();
     }
+  },
+  // Every 15 minutes: announce changes that just went live, then read reactions and replies.
+  // Every 30 minutes, first: keep the slash commands registered and the roster in step with the server.
+  // Awaited rather than passed to waitUntil, so the run gets a cron trigger's full time limit.
+  async scheduled(event, env): Promise<void> {
+    if (new Date(event.scheduledTime).getUTCMinutes() % 30 < 15) await scheduledSync(syncDeps(env));
+    await runScheduled(env).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) })));
   },
 } satisfies ExportedHandler<Env, AnswerJob>;

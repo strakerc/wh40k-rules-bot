@@ -44,17 +44,15 @@ export type ReplyKind = "correction" | "correction_unshown" | "agree" | "disagre
 export interface FeedbackStore {
   /** Answered, public answers with a Discord message, newest first. */
   trackedAnswers(sinceIso: string, guildId: string | undefined, limit: number): Promise<TrackedAnswer[]>;
-  /** Of those, the ones whose reactions were read longest ago (never read first). */
-  answersForReactionCheck(sinceIso: string, guildId: string | undefined, limit: number): Promise<TrackedAnswer[]>;
+  /** Of those, outside channels the bot can't read for now, the ones whose reactions were read longest ago (never read first). */
+  answersForReactionCheck(sinceIso: string, guildId: string | undefined, nowIso: string, limit: number): Promise<TrackedAnswer[]>;
   /** How far each channel has been read, and until when it is skipped (the bot couldn't read it). */
   channelStates(): Promise<Map<string, { cursor: string; pausedUntil: string | null }>>;
-  /** Channels the bot couldn't read recently; they are skipped until the pause ends. */
-  pausedChannels(nowIso: string): Promise<Set<string>>;
   pauseChannel(channelId: string, fromMessageId: string, untilIso: string, at: string): Promise<void>;
   /** Saves replies (ignoring ones already saved) and the channel's new read position, in one batch. */
   saveReplies(channelId: string, replies: NewReply[], cursor: string, at: string): Promise<void>;
   setReactions(answerId: string, counts: { emoji: string; count: number }[], at: string): Promise<void>;
-  /** Records a check that couldn't read the message, keeping the counts saved before. */
+  /** Records a check that couldn't read the message, keeping the counts saved before. A far-future `at` stops the checks. */
   markReactionsChecked(answerId: string, at: string): Promise<void>;
   /** Replies not sorted yet, and corrections whose review card still has to be shown (fewer than maxAttempts failures). */
   unsortedReplies(limit: number, maxAttempts: number): Promise<ReplyToSort[]>;
@@ -96,11 +94,14 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       return results;
     },
 
-    async answersForReactionCheck(sinceIso, guildId, limit) {
+    async answersForReactionCheck(sinceIso, guildId, nowIso, limit) {
       // SQLite sorts NULL first in ascending order, so never-checked answers come first.
       const { results } = await db
-        .prepare(`${TRACKED} ORDER BY feedback_checked_at ASC, created_at DESC LIMIT ?3`)
-        .bind(sinceIso, guildId ?? null, limit)
+        .prepare(
+          `${TRACKED} AND channel_id NOT IN (SELECT channel_id FROM bot_channel_cursors WHERE paused_until > ?4)
+           ORDER BY feedback_checked_at ASC, created_at DESC LIMIT ?3`,
+        )
+        .bind(sinceIso, guildId ?? null, limit, nowIso)
         .all<TrackedAnswer>();
       return results;
     },
@@ -110,14 +111,6 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
         .prepare("SELECT channel_id, last_message_id, paused_until FROM bot_channel_cursors")
         .all<{ channel_id: string; last_message_id: string; paused_until: string | null }>();
       return new Map(results.map((r) => [r.channel_id, { cursor: r.last_message_id, pausedUntil: r.paused_until }]));
-    },
-
-    async pausedChannels(nowIso) {
-      const { results } = await db
-        .prepare("SELECT channel_id FROM bot_channel_cursors WHERE paused_until IS NOT NULL AND paused_until > ?1")
-        .bind(nowIso)
-        .all<{ channel_id: string }>();
-      return new Set(results.map((r) => r.channel_id));
     },
 
     async pauseChannel(channelId, fromMessageId, untilIso, at) {
@@ -180,7 +173,12 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
 
     async markReply(messageId, kind, at, correctionId) {
       await db
-        .prepare("UPDATE bot_replies SET kind = ?2, classified_at = ?3, correction_id = ?4 WHERE message_id = ?1")
+        // A correction whose card still has to be shown starts its own count of attempts.
+        .prepare(
+          `UPDATE bot_replies SET kind = ?2, classified_at = ?3, correction_id = ?4,
+             sort_attempts = CASE WHEN ?2 = 'correction_unshown' THEN 0 ELSE sort_attempts END
+           WHERE message_id = ?1`,
+        )
         .bind(messageId, kind, at, correctionId ?? null)
         .run();
     },

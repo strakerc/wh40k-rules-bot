@@ -22,6 +22,9 @@ export const MessageFlags = { EPHEMERAL: 1 << 6 } as const;
 
 /** Manage Messages permission bit. Members with it can verify or reject corrections. */
 export const MANAGE_MESSAGES = 1n << 13n;
+/** Administrator and Manage Server bits. Members with either can edit the roster. */
+export const ADMINISTRATOR = 1n << 3n;
+export const MANAGE_GUILD = 1n << 5n;
 
 export interface DiscordUser {
   id: string;
@@ -40,6 +43,8 @@ export interface CommandOption {
   name: string;
   type: number;
   value?: string | number | boolean;
+  /** Set on a subcommand: its own options. */
+  options?: CommandOption[];
 }
 
 export interface Interaction {
@@ -57,7 +62,11 @@ export interface Interaction {
     type?: number;
     options?: CommandOption[];
     target_id?: string;
-    resolved?: { messages?: Record<string, { id: string; author: DiscordUser; interaction_metadata?: { id: string } }> };
+    resolved?: {
+      messages?: Record<string, { id: string; author: DiscordUser; interaction_metadata?: { id: string } }>;
+      users?: Record<string, DiscordUser & { bot?: boolean }>;
+      members?: Record<string, { nick?: string | null }>;
+    };
     // component / modal
     custom_id?: string;
     components?: { type: number; components: { type: number; custom_id: string; value?: string }[] }[];
@@ -82,8 +91,24 @@ export function canModerate(i: Interaction, judgeRoleId?: string): boolean {
   return !!perms && (BigInt(perms) & MANAGE_MESSAGES) === MANAGE_MESSAGES;
 }
 
+export function canManageServer(i: Interaction): boolean {
+  const perms = i.member?.permissions;
+  if (!perms) return false;
+  const p = BigInt(perms);
+  return (p & ADMINISTRATOR) === ADMINISTRATOR || (p & MANAGE_GUILD) === MANAGE_GUILD;
+}
+
+/** The subcommand used, if any, e.g. "add" for `/roster add`. */
+export function subcommand(i: Interaction): string | undefined {
+  const first = i.data?.options?.[0];
+  return first?.type === 1 ? first.name : undefined;
+}
+
+/** A command option's value, looking inside the subcommand when there is one. */
 export function option(i: Interaction, name: string): string | undefined {
-  const v = i.data?.options?.find((o) => o.name === name)?.value;
+  const top = i.data?.options ?? [];
+  const opts = top[0]?.type === 1 ? (top[0].options ?? []) : top;
+  const v = opts.find((o) => o.name === name)?.value;
   return v === undefined ? undefined : String(v);
 }
 
@@ -173,4 +198,54 @@ export async function editOriginal(
 
 export function truncate(s: string, max: number): string {
   return s.length <= max ? s : s.slice(0, max - 1).trimEnd() + "…";
+}
+
+// ---- Bot-token calls (need the DISCORD_BOT_TOKEN secret) ----
+
+export interface GuildMember {
+  user: DiscordUser & { bot?: boolean };
+  nick?: string | null;
+}
+
+/** Every member of the server. Needs the Server Members intent turned on for the app. */
+export async function listGuildMembers(
+  botToken: string, guildId: string, fetcher: typeof fetch = fetch, deadlineMs = Date.now() + 20_000,
+): Promise<GuildMember[]> {
+  const all: GuildMember[] = [];
+  let after = "0";
+  // 1000 per page; stop after 20 pages (20k members) so a bad response can't loop forever.
+  for (let page = 0; page < 20; page++) {
+    const get = () => fetcher(`${API}/guilds/${guildId}/members?limit=1000&after=${after}`, {
+      headers: { authorization: `Bot ${botToken}` },
+    });
+    let res = await get();
+    if (res.status === 429) {
+      // Rate limited: wait as long as Discord asks (up to 5 s) and try the page once more.
+      const wait = Math.min(Number(res.headers.get("retry-after") ?? 1) || 1, 5) * 1000;
+      // Workers stop background work about 30 s after replying, so give up rather than never answer.
+      if (Date.now() + wait > deadlineMs) throw new Error("Discord is rate limiting the member list; try again in a minute.");
+      await new Promise((r) => setTimeout(r, wait));
+      res = await get();
+    }
+    if (res.status === 403) throw new Error("Discord refused the member list: turn on Server Members Intent for the app.");
+    if (!res.ok) throw new Error(`Discord member list failed: HTTP ${res.status}`);
+    const batch = (await res.json()) as GuildMember[];
+    all.push(...batch);
+    if (batch.length < 1000) return all;
+    after = batch[batch.length - 1]!.user.id;
+    if (Date.now() > deadlineMs) throw new Error("Reading the member list took too long; try again in a minute.");
+  }
+  throw new Error("The server has more than 20,000 members; the member list was not synced.");
+}
+
+/** Replaces the app's commands in one server. Same as scripts/register-commands.ts. */
+export async function putGuildCommands(
+  botToken: string, applicationId: string, guildId: string, commands: unknown[], fetcher: typeof fetch = fetch,
+): Promise<void> {
+  const res = await fetcher(`${API}/applications/${applicationId}/guilds/${guildId}/commands`, {
+    method: "PUT",
+    headers: { authorization: `Bot ${botToken}`, "content-type": "application/json" },
+    body: JSON.stringify(commands),
+  });
+  if (!res.ok) throw new Error(`Discord command registration failed: HTTP ${res.status} ${await res.text()}`);
 }

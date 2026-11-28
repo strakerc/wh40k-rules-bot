@@ -16,9 +16,12 @@ class MemoryFeedbackStore implements FeedbackStore {
   replies = new Map<string, NewReply & { kind?: ReplyKind; correctionId?: number; attempts?: number }>();
   reactions = new Map<string, { emoji: string; count: number }[]>();
   checked = new Set<string>();
+  checkedAt = new Map<string, string>();
   paused = new Map<string, string>();
   async trackedAnswers() { return this.answers; }
-  async answersForReactionCheck(_s: string, _g: string | undefined, limit: number) { return this.answers.slice(0, limit); }
+  async answersForReactionCheck(_s: string, _g: string | undefined, now: string, limit: number) {
+    return this.answers.filter((a) => !((this.paused.get(a.channel_id) ?? "") > now)).slice(0, limit);
+  }
   async channelStates() {
     const ids = new Set([...this.cursors.keys(), ...this.paused.keys()]);
     return new Map([...ids].map((c) => [c, { cursor: this.cursors.get(c) ?? "0", pausedUntil: this.paused.get(c) ?? null }]));
@@ -29,8 +32,7 @@ class MemoryFeedbackStore implements FeedbackStore {
     this.paused.delete(c);
   }
   async setReactions(id: string, counts: { emoji: string; count: number }[]) { this.reactions.set(id, counts); this.checked.add(id); }
-  async markReactionsChecked(id: string) { this.checked.add(id); }
-  async pausedChannels(now: string) { return new Set([...this.paused].filter(([, until]) => until > now).map(([c]) => c)); }
+  async markReactionsChecked(id: string, at: string) { this.checked.add(id); this.checkedAt.set(id, at); }
   async pauseChannel(c: string, _from: string, until: string) { this.paused.set(c, until); }
   async replySortFailed(id: string) { const r = this.replies.get(id)!; r.attempts = (r.attempts ?? 0) + 1; return r.attempts; }
   notes = new Map<number, { correction: string; reference: string | null; author_name: string }>();
@@ -48,7 +50,10 @@ class MemoryFeedbackStore implements FeedbackStore {
         };
       });
   }
-  async markReply(id: string, kind: ReplyKind, _at: string, correctionId?: number) { Object.assign(this.replies.get(id)!, { kind, correctionId }); }
+  async markReply(id: string, kind: ReplyKind, _at: string, correctionId?: number) {
+    const r = this.replies.get(id)!;
+    Object.assign(r, { kind, correctionId, attempts: kind === "correction_unshown" ? 0 : r.attempts });
+  }
   async acquireLock() { return 1; }
   async releaseLock() {}
 }
@@ -121,11 +126,25 @@ describe("collectFeedback", () => {
     expect(f.feedback.reactions.get("int1")).toEqual([{ emoji: "👍", count: 3 }, { emoji: "facepalm:999", count: 1 }]);
   });
 
-  it("marks a deleted answer as checked with no reactions", async () => {
+  it("keeps the last counts of a deleted answer and stops checking it", async () => {
     const f = feedbackDeps();
+    f.feedback.reactions.set("int1", [{ emoji: "👍", count: 2 }]);
     f.api.answerMsg = null;
     await collectFeedback(f.d);
-    expect(f.feedback.reactions.get("int1")).toEqual([]);
+    expect(f.feedback.reactions.get("int1")).toEqual([{ emoji: "👍", count: 2 }]);
+    expect(f.feedback.checkedAt.get("int1")).toBe("9999-12-31T23:59:59.999Z");
+  });
+
+  it("checks reactions in other channels while one is paused", async () => {
+    const f = feedbackDeps();
+    f.feedback.answers = [
+      ...Array.from({ length: 10 }, (_, i) => ({ ...ANSWER, id: `gone${i}`, channel_id: "c9", message_id: `${200 + i}` })),
+      ANSWER,
+    ];
+    f.feedback.paused.set("c9", "2026-11-28T05:00:00.000Z");
+    const s = await collectFeedback(f.d);
+    expect(s.reactionsChecked).toBe(1);
+    expect(f.feedback.checked.has("int1")).toBe(true);
   });
 
   it("turns a reply sorted as a correction into a community note with a review card under the reply", async () => {

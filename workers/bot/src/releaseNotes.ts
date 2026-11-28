@@ -33,7 +33,8 @@ export function extractNote(body: string | null | undefined): string | null {
   const end = rest.findIndex((l) => /^#{1,6}\s/.test(l) || /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l) || FOOTER.test(l));
   const note = (end < 0 ? rest : rest.slice(0, end)).join("\n").trim();
   if (!note || isSilent(note)) return null;
-  return note.length > MAX_NOTE_CHARS ? note.slice(0, MAX_NOTE_CHARS) : note;
+  // A cut can split a <@id> mention: drop the unfinished one rather than show a bare id.
+  return note.length > MAX_NOTE_CHARS ? note.slice(0, MAX_NOTE_CHARS).replace(/<@?[!&]?\d*$/, "").trimEnd() : note;
 }
 
 export function isSilent(note: string): boolean {

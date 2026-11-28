@@ -26,6 +26,10 @@ const CHANNEL_PAUSE_MS = 6 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 2000;
 /** A correction shorter than this is not a ruling (same minimum as the Correct this form). */
 const MIN_CORRECTION_CHARS = 10;
+/** How often the cron runs. */
+const RUN_INTERVAL_MS = 15 * 60 * 1000;
+/** A "last checked" time that puts an answer behind all others for good (its message is gone). */
+const NEVER_AGAIN = "9999-12-31T23:59:59.999Z";
 /** Discord message type REPLY. */
 const REPLY_TYPE = 19;
 
@@ -98,19 +102,14 @@ async function stage(d: FeedbackDeps, reserve: Budget, summary: FeedbackSummary,
   }
 }
 
-type ChannelStates = Map<string, { cursor: string; pausedUntil: string | null }>;
-
 export async function collectFeedback(d: FeedbackDeps): Promise<FeedbackSummary> {
   const summary: FeedbackSummary = { replies: 0, reactionsChecked: 0, sorted: 0, corrections: 0 };
   const since = new Date(d.nowMs() - WATCH_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  let channels: ChannelStates | undefined;
   const both: Budget = { requests: SORT_RESERVE.requests + REACTIONS_RESERVE.requests, queries: SORT_RESERVE.queries + REACTIONS_RESERVE.queries };
   try {
-    await stage(d, both, summary, async () => {
-      channels = await readReplies(d, since, summary);
-    });
+    await stage(d, both, summary, () => readReplies(d, since, summary));
     await stage(d, REACTIONS_RESERVE, summary, () => sortReplies(d, summary));
-    await stage(d, { requests: 0, queries: 0 }, summary, () => readReactions(d, since, summary, channels));
+    await stage(d, { requests: 0, queries: 0 }, summary, () => readReactions(d, since, summary));
   } catch (err) {
     if (err instanceof RateLimitedError) summary.stoppedEarly = "rate_limited";
     else throw err;
@@ -119,15 +118,18 @@ export async function collectFeedback(d: FeedbackDeps): Promise<FeedbackSummary>
   return summary;
 }
 
-/** Returns what it knows of each channel (with any pause it set), for the reaction checks. */
-async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<ChannelStates> {
+async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<void> {
   spend(d, 0, 2);
   const answers = await d.feedback.trackedAnswers(since, d.guildId, MAX_WATCHED);
-  const channels: ChannelStates = await d.feedback.channelStates();
+  const channels = await d.feedback.channelStates();
   const byChannel = new Map<string, TrackedAnswer[]>();
   for (const a of answers) byChannel.set(a.channel_id, [...(byChannel.get(a.channel_id) ?? []), a]);
+  // When the budget can't cover every channel, each run starts at a different one, so none is always last.
+  const order = [...byChannel.keys()].sort();
+  const first = Math.floor(d.nowMs() / RUN_INTERVAL_MS) % Math.max(order.length, 1);
 
-  for (const [channelId, list] of byChannel) {
+  for (const channelId of [...order.slice(first), ...order.slice(0, first)]) {
+    const list = byChannel.get(channelId)!;
     const state = channels.get(channelId);
     if (state?.pausedUntil && state.pausedUntil > d.now()) continue;
     const byMessage = new Map(list.map((a) => [a.message_id, a]));
@@ -148,9 +150,7 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
       log("feedback_channel_failed", { channel: channelId, status: err.status });
       if (err.status === 403 || err.status === 404) {
         spend(d, 0, 1);
-        const until = new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString();
-        await d.feedback.pauseChannel(channelId, start, until, d.now());
-        channels.set(channelId, { cursor: state?.cursor ?? start, pausedUntil: until });
+        await d.feedback.pauseChannel(channelId, start, new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString(), d.now());
       }
       continue;
     }
@@ -169,11 +169,11 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
       }
       cursor = m.id;
     }
+    if (cursor === start && !state?.pausedUntil) continue; // nothing new: no write needed
     spend(d, 0, replies.length + 1);
     await d.feedback.saveReplies(channelId, replies, cursor, d.now());
     summary.replies += replies.length;
   }
-  return channels;
 }
 
 function emojiKey(e: { id: string | null; name: string | null }): string | null {
@@ -181,22 +181,20 @@ function emojiKey(e: { id: string | null; name: string | null }): string | null 
   return e.name;
 }
 
-async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSummary, channels: ChannelStates | undefined): Promise<void> {
-  let paused: Set<string>;
-  if (channels) {
-    spend(d, 0, 1);
-    paused = new Set([...channels].filter(([, s]) => s.pausedUntil && s.pausedUntil > d.now()).map(([c]) => c));
-  } else {
-    spend(d, 0, 2);
-    paused = await d.feedback.pausedChannels(d.now());
-  }
-  for (const a of await d.feedback.answersForReactionCheck(since, d.guildId, REACTION_CHECKS_PER_RUN)) {
-    if (paused.has(a.channel_id)) continue;
+async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<void> {
+  spend(d, 0, 1);
+  for (const a of await d.feedback.answersForReactionCheck(since, d.guildId, d.now(), REACTION_CHECKS_PER_RUN)) {
     spend(d, 1, 0);
     if (!has(d, 0, MAX_EMOJI + 2)) throw new OutOfBudget();
     let msg: DiscordMessage | null;
     try {
       msg = await d.api.getMessage(a.channel_id, a.message_id); // null: the message was deleted
+      if (!msg) {
+        // Keep the last counts, and stop checking it.
+        spend(d, 0, 1);
+        await d.feedback.markReactionsChecked(a.id, NEVER_AGAIN);
+        continue;
+      }
     } catch (err) {
       if (!(err instanceof DiscordHttpError)) throw err;
       log("feedback_reactions_failed", { answer: a.id, status: err.status });
@@ -205,7 +203,7 @@ async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSu
       await d.feedback.markReactionsChecked(a.id, d.now());
       continue;
     }
-    const counts = (msg?.reactions ?? [])
+    const counts = (msg.reactions ?? [])
       .flatMap((r) => {
         const emoji = emojiKey(r.emoji);
         return emoji && r.count > 0 ? [{ emoji, count: r.count }] : [];
@@ -266,7 +264,7 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       docVersions: Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version])), createdAt: d.now(), source: "reply",
     });
     summary.corrections++;
-    await showCard(d, { reply: r, id, name, correction, reference });
+    await showCard(d, { reply: r, id, name, correction, reference, retry: false });
   }
 }
 
@@ -278,8 +276,8 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
  */
 async function showCard(
   d: FeedbackDeps,
-  c: { reply: ReplyToSort; id: number; name: string; correction: string; reference: string | null },
-): Promise<boolean> {
+  c: { reply: ReplyToSort; id: number; name: string; correction: string; reference: string | null; retry: boolean },
+): Promise<void> {
   const { reply: r, id } = c;
   try {
     await d.api.postMessage(r.channel_id, {
@@ -288,9 +286,10 @@ async function showCard(
     });
   } catch (err) {
     log("correction_post_failed", { id, error: String(err) });
-    await d.feedback.markReply(r.message_id, "correction_unshown", d.now(), id);
+    if (c.retry) await d.feedback.replySortFailed(r.message_id);
+    else await d.feedback.markReply(r.message_id, "correction_unshown", d.now(), id);
     if (err instanceof RateLimitedError) throw err;
-    return false;
+    return;
   }
   await d.feedback.markReply(r.message_id, "correction", d.now(), id);
   try {
@@ -298,14 +297,12 @@ async function showCard(
   } catch (err) {
     log("note_index_failed", { id, error: String(err) });
   }
-  return true;
 }
 
 async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
   if (r.correction_id === null || r.correction === null) return;
-  spend(d, 1, 2); // the card; the reply's new state and, on failure, the attempt
-  const shown = await showCard(d, {
-    reply: r, id: r.correction_id, name: r.correction_author || r.author_name, correction: r.correction, reference: r.reference,
+  spend(d, 1, 1); // the card; the reply's new state, or the failed attempt
+  await showCard(d, {
+    reply: r, id: r.correction_id, name: r.correction_author || r.author_name, correction: r.correction, reference: r.reference, retry: true,
   });
-  if (!shown) await d.feedback.replySortFailed(r.message_id);
 }

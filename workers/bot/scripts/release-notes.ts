@@ -35,14 +35,16 @@ async function collect(): Promise<ReleaseItem[]> {
   const pulls = (await res.json()) as { number: number; merged_at: string | null; merge_commit_sha: string | null; body: string | null }[];
   const cutoff = Date.now() - MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
   const head = process.env.GITHUB_SHA || "HEAD";
-  return pulls
+  const all = pulls
     .filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head))
     .flatMap((p) => {
       const note = extractNote(p.body);
       return note ? [{ number: p.number, mergedAt: p.merged_at!, note }] : [];
     })
-    .sort((a, b) => b.mergedAt.localeCompare(a.mergedAt))
-    .slice(0, MAX_ITEMS);
+    .sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
+  const cut = all.slice(MAX_ITEMS);
+  if (cut.length) console.log(`::warning::Only the ${MAX_ITEMS} newest notes are bundled; any of these not announced yet won't be: ${cut.map((i) => `#${i.number}`).join(", ")}`);
+  return all.slice(0, MAX_ITEMS);
 }
 
 let items: ReleaseItem[] = [];

@@ -6,6 +6,7 @@ import { botApi, DiscordHttpError, matchChannel, RateLimitedError, type BotApi }
 import { classifyReply } from "./classify";
 import { collectFeedback, type Budget } from "./feedback";
 import { d1FeedbackStore, type ReleaseStore } from "./feedbackStore";
+import { d1MemberStore, type MemberStore } from "./members";
 import type { Env } from "./index";
 import { announceReleases, MAX_ITEMS_PER_POST, NotSentError, writeWithClaude, type CastMember } from "./release";
 import notes from "./release-notes.json";
@@ -20,27 +21,30 @@ const LOCK = "scheduled";
  */
 const LOCK_TTL_MS = 14 * 60 * 1000;
 /**
- * The Workers Free plan allows 50 outbound requests and 50 D1 queries per invocation; keep a margin.
- * Every statement in a D1 batch is counted as a query.
+ * The Workers Free plan allows 50 outbound requests and 50 D1 queries per invocation. Keep a margin, and room
+ * for the roster sync that runs first every other time (a few of each). Every statement in a D1 batch is counted.
  */
 const REQUEST_BUDGET = 40;
-const QUERY_BUDGET = 46;
+const QUERY_BUDGET = 42;
 /** Sorting a reply is a short call. */
 const CLAUDE_TIMEOUT_MS = 60 * 1000;
 /** Writing an announcement runs at high effort, so it gets longer. */
 const RELEASE_TIMEOUT_MS = 3 * 60 * 1000;
 
-/** Names for the members a release note mentions, from the server. Tidbits come from the member roster once it exists. */
-export function discordCast(api: BotApi, budget: Budget): (ids: string[]) => Promise<CastMember[]> {
-  return async (ids) => {
-    const out: CastMember[] = [];
-    for (const id of ids.slice(0, MAX_ITEMS_PER_POST * 2)) {
-      if (budget.requests <= 0) break;
-      budget.requests--;
-      const name = await api.memberName(id).catch(() => null);
-      if (name) out.push({ id, name, tidbits: [] });
-    }
-    return out;
+/**
+ * Names and tidbits for the members a release note mentions, from the member roster. The roster has every
+ * member of the server except those who asked to be forgotten, so anyone missing is left out and called "a member".
+ */
+export function rosterCast(members: Pick<MemberStore, "getMembers">, budget: Budget): (ids: string[]) => Promise<CastMember[]> {
+  return async (wanted) => {
+    const ids = [...new Set(wanted)].slice(0, MAX_ITEMS_PER_POST * 2);
+    if (!ids.length) return [];
+    budget.queries -= 2; // the members and their tidbits
+    return (await members.getMembers(ids)).flatMap((m) => {
+      // The first name reads best in a joke ("Dave", not "Dave Smith").
+      const name = m.humanName?.trim().split(/\s+/)[0] || m.displayName?.trim();
+      return name ? [{ id: m.discordId, name, tidbits: m.tidbits.map((t) => t.text) }] : [];
+    });
   };
 }
 
@@ -105,7 +109,7 @@ export async function runScheduled(env: Env): Promise<void> {
           budget.requests--;
           return writeWithClaude(releaseClient, model, system, user);
         },
-        lookupCast: discordCast(api, budget),
+        lookupCast: rosterCast(d1MemberStore(env.DB), budget),
         post: async (content) => {
           if (!channelName) return null; // posting is off: the post is only logged
           budget.requests -= 2;

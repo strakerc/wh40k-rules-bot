@@ -68,15 +68,26 @@ jobs:
         if: steps.token.outputs.ok == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npx wrangler deploy --config workers/bot/wrangler.jsonc --message "${GITHUB_SHA::12}"
+        run: |
+          set -o pipefail
+          npx wrangler deploy --config workers/bot/wrangler.jsonc --message "${GITHUB_SHA::12}" | tee deploy.log
+          version=$(grep -oE 'Current Version ID: [0-9a-f-]+' deploy.log | awk '{print $4}' || true)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Check the new version is healthy
         if: steps.deploy.outcome == 'success'
+        env:
+          VERSION: ${{ steps.deploy.outputs.version }}
         run: |
-          for i in 1 2 3 4 5 6; do
-            if curl -fsS "$BOT_URL/health" | grep -q '"ok":true'; then echo "Healthy."; exit 0; fi
+          # Wait for the new version itself to answer: for a few seconds the old one may still serve requests.
+          if [ -z "$VERSION" ]; then echo "::warning::Couldn't read the new version id; checking health only."; fi
+          for i in $(seq 1 12); do
+            body=$(curl -fsS "$BOT_URL/health" || true)
+            if echo "$body" | grep -q '"ok":true' && { [ -z "$VERSION" ] || echo "$body" | grep -q "\"version\":\"$VERSION\""; }; then
+              echo "Healthy: $body"; exit 0
+            fi
             sleep 10
           done
-          echo "::error::The new version failed its health check."
+          echo "::error::The new version failed its health check (last answer: $body)."
           exit 1
       - name: Roll back to the previous version
         if: failure() && steps.deploy.outcome == 'success'

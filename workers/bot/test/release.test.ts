@@ -5,6 +5,7 @@ import {
   type CastMember, type ReleaseDeps,
 } from "../src/release";
 import { extractNote, isSilent, type ReleaseItem } from "../src/releaseNotes";
+import { rosterCast } from "../src/scheduled";
 
 const GOOD = [
   "**🏆 New achievement!**",
@@ -38,6 +39,11 @@ describe("extractNote", () => {
     const footer = "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nhttps://claude.ai/code/session_01";
     expect(extractNote(`## What will members notice?\nNothing${footer}`)).toBeNull();
     expect(extractNote(`## What will members notice?\nFaster answers.${footer}`)).toBe("Faster answers.");
+  });
+
+  it("doesn't leave half a mention when it cuts a long note", () => {
+    const body = `## What will members notice?\n${"x".repeat(790)} thanks <@123456789012345678>`;
+    expect(extractNote(body)).toBe(`${"x".repeat(790)} thanks`);
   });
 
   it("treats 'Nothing' with more words as a real note", () => {
@@ -154,10 +160,22 @@ describe("announceReleases", () => {
 
   it("records a failure instead of posting a bad post twice in a row, and gives up after the last attempt", async () => {
     const f = releaseDeps({ write: async () => "no format at all" });
-    for (let i = 0; i < MAX_ATTEMPTS; i++) expect((await announceReleases(f.d)).status).toBe("failed");
+    let runs = 0;
+    while ((await announceReleases(f.d)).status === "failed") runs++;
     expect(f.posts).toEqual([]);
+    // Together once, then each alone.
+    expect(runs).toBe(MAX_ATTEMPTS + MAX_ATTEMPTS - 1);
     expect(f.store.rows.get(8)).toMatchObject({ status: "given_up", attempts: MAX_ATTEMPTS });
-    expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
+    expect(f.store.rows.get(9)).toMatchObject({ status: "given_up", attempts: MAX_ATTEMPTS });
+  });
+
+  it("gives up only the change whose note keeps failing, not the others posted with it", async () => {
+    const f = releaseDeps({ write: async (_s, u) => (u.includes("Lone Operative") ? "no format at all" : GOOD) });
+    expect(await announceReleases(f.d)).toMatchObject({ status: "failed", prs: [9, 8] });
+    expect(await announceReleases(f.d)).toMatchObject({ status: "posted", prs: [8] });
+    while ((await announceReleases(f.d)).status === "failed");
+    expect(f.store.rows.get(8)?.status).toBe("announced");
+    expect(f.store.rows.get(9)?.status).toBe("given_up");
   });
 
   it("retries on the next run when Discord refuses the post", async () => {
@@ -171,9 +189,10 @@ describe("announceReleases", () => {
 
   it("counts a busy Claude as a failed attempt, so an outage can't retry forever", async () => {
     const f = releaseDeps({ write: async () => { throw new Error("overloaded"); } });
-    for (let i = 0; i < MAX_ATTEMPTS; i++) expect((await announceReleases(f.d)).status).toBe("failed");
+    let runs = 0;
+    while ((await announceReleases(f.d)).status === "failed") runs++;
+    expect(runs).toBe(MAX_ATTEMPTS * 2 - 1);
     expect(f.store.rows.get(8)?.status).toBe("given_up");
-    expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
   });
 
   it("never retries a post that may have gone out (a timeout after Discord took it)", async () => {
@@ -197,5 +216,24 @@ describe("announceReleases", () => {
     expect((await announceReleases(f.d)).status).toBe("dry_run");
     expect(f.store.rows.get(8)?.status).toBe("dry_run");
     expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
+  });
+});
+
+describe("rosterCast", () => {
+  it("calls members by first name with their tidbits, and leaves out anyone the roster doesn't return", async () => {
+    const budget = { requests: 40, queries: 40 };
+    const asked: string[][] = [];
+    const cast = rosterCast({
+      getMembers: async (ids) => {
+        asked.push(ids);
+        return [{ discordId: "111111111111111111", humanName: "Dave Smith", displayName: "grimdave", tidbits: [{ text: "has two skulls", source: "admin" }] }];
+      },
+    }, budget);
+    expect(await cast(["111111111111111111", "222222222222222222", "111111111111111111"])).toEqual([
+      { id: "111111111111111111", name: "Dave", tidbits: ["has two skulls"] },
+    ]);
+    expect(asked).toEqual([["111111111111111111", "222222222222222222"]]);
+    expect(budget.queries).toBe(38);
+    expect(await cast([])).toEqual([]);
   });
 });
