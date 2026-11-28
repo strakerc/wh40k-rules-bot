@@ -7,6 +7,7 @@ import { cloudflareSearch } from "./retrieve";
 import { runScheduled } from "./scheduled";
 import { d1Store } from "./store";
 import { d1MemberStore } from "./members";
+import { d1GlossaryStore } from "./glossaryStore";
 import { scheduledSync, syncMembers, type SyncDeps } from "./sync";
 
 export interface Env {
@@ -65,6 +66,7 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
     judgeRoleId: env.JUDGE_ROLE_ID || undefined,
     allowedGuildId: env.ALLOWED_GUILD_ID || undefined,
     members: d1MemberStore(env.DB),
+    glossary: d1GlossaryStore(env.DB),
     syncMembers: env.DISCORD_BOT_TOKEN?.trim() && env.ALLOWED_GUILD_ID ? () => syncMembers(syncDeps(env)) : undefined,
   };
 }
