@@ -179,9 +179,10 @@ export function restJobStore(cf: Cloudflare): JobStore {
                 COALESCE(j.next_page, 1) AS next_page, j.updated_at
          FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id
          WHERE d.removed_at IS NULL
-         -- Core Rules and the key downloads first: almost every question needs them. Unofficial
-         -- mission summaries last. planIndexing keeps this order.
-         ORDER BY CASE d.category WHEN 'core-rules-and-key-downloads' THEN 0 WHEN 'rapid-ingress' THEN 2 ELSE 1 END, d.object_id`,
+         -- What members ask about most goes first: Core Rules and the key downloads, then faction
+         -- packs, then missions, then legends, event companions and the rest. planIndexing keeps this order.
+         ORDER BY CASE d.category WHEN 'core-rules-and-key-downloads' THEN 0 WHEN 'faction-packs' THEN 1
+                  WHEN 'rapid-ingress' THEN 2 ELSE 3 END, d.object_id`,
       );
       return rows.map((r) => ({ objectId: r.object_id, file: r.file, jobFile: r.job_file, status: r.status, attempts: r.attempts, nextPage: r.next_page, updatedAt: r.updated_at }));
     },
