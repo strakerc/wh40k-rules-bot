@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { askClaude, DEFAULT_MODEL } from "./answer";
+import { handleAnnounce } from "./announce";
 import { editOriginal, verifySignature, type Interaction } from "./discord";
 import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
 import { cloudflareSearch } from "./retrieve";
@@ -16,6 +17,9 @@ export interface Env {
   CLAUDE_MODEL?: string;
   JUDGE_ROLE_ID?: string;
   ALLOWED_GUILD_ID?: string;
+  /** Optional: lets maintainers post as the bot via POST /admin/announce. */
+  ADMIN_TOKEN?: string;
+  DISCORD_BOT_TOKEN?: string;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -47,6 +51,9 @@ export default {
   async fetch(req, env, ctx): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/") return new Response("wh40k rules bot is running");
+    if (req.method === "POST" && url.pathname === "/admin/announce") {
+      return handleAnnounce(req, { adminToken: env.ADMIN_TOKEN, botToken: env.DISCORD_BOT_TOKEN, guildId: env.ALLOWED_GUILD_ID });
+    }
     if (req.method !== "POST" || url.pathname !== "/interactions") return new Response("Not found", { status: 404 });
 
     if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return new Response("Payload too large", { status: 413 });
