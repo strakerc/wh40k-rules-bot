@@ -86,11 +86,16 @@ function termPattern(term: string): RegExp {
   const body = escapeRegExp(normalizeQuotes(term).trim()).replace(/\s+/g, "\\s+");
   // Only a plain "s": "PBs", "Smurfs". "es" would turn AP into "apes" and AC into "aces".
   const plural = /s$/i.test(term) ? "" : "s?";
-  return new RegExp(`(?<![\\p{L}\\p{N}_'])${body}${plural}(?![\\p{L}\\p{N}_])`, exactCase(term) ? "gu" : "giu");
+  // A quote before it is fine ('CSM'), an apostrophe inside a word isn't (T'au). An everyday-word term never
+  // follows a number, so "10 AM" stays a time.
+  const before = exactCase(term) ? "(?<![\\p{L}\\p{N}_])(?<![\\p{L}\\p{N}]')(?<!\\p{N}\\s?)" : "(?<![\\p{L}\\p{N}_])(?<![\\p{L}\\p{N}]')";
+  return new RegExp(`${before}${body}${plural}(?![\\p{L}\\p{N}_])`, exactCase(term) ? "gu" : "giu");
 }
 
 interface Compiled {
   re: RegExp;
+  /** Spelled like everyday words, so matched only as written. */
+  exact: boolean;
   entries: GlossaryEntry[];
 }
 
@@ -100,7 +105,7 @@ function compile(entries: GlossaryEntry[]): Compiled[] {
     const key = exactCase(e.term) ? `=${normalizeQuotes(e.term).trim().replace(/\s+/g, " ")}` : termKey(e.term);
     const g = groups.get(key);
     if (g) g.entries.push(e);
-    else groups.set(key, { re: termPattern(e.term), entries: [e] });
+    else groups.set(key, { re: termPattern(e.term), exact: exactCase(e.term), entries: [e] });
   }
   return [...groups.values()];
 }
@@ -142,6 +147,13 @@ function distinct(entries: GlossaryEntry[]): GlossaryEntry[] {
   return [...byMeaning.values()];
 }
 
+/** Mostly capitals: "IF MY UNIT CHARGES CAN IT FIGHT FIRST?" */
+function isShouting(q: string): boolean {
+  const letters = q.replace(/[^\p{L}]/gu, "");
+  const upper = letters.replace(/[^\p{Lu}]/gu, "").length;
+  return letters.length >= 12 && upper / letters.length > 0.7;
+}
+
 /** The meaning itself is written in the question, around the words at start..end. */
 function spelledOut(q: string, meaning: string, start: number, end: number): boolean {
   const lower = q.toLowerCase();
@@ -164,23 +176,21 @@ function toMeaning(e: GlossaryEntry): TermMeaning {
 }
 
 export class Glossary {
-  /**
-   * `sure`: built-in and verified terms. `unsure`: members' terms no moderator has looked at yet. Those never
-   * change how a sure term is read: they only add a meaning to the exact same words, or fill words nothing else reads.
-   */
-  private constructor(private sure: Compiled[], private unsure: Compiled[] = []) {}
+  private constructor(private compiled: Compiled[]) {}
 
   static builtin = new Glossary(BUILTIN);
 
-  /** The built-in terms plus members' terms (rejected ones must already be left out). */
+  /**
+   * The built-in terms plus members' terms. Answers pass only verified ones: a term no moderator has looked at
+   * yet never changes how a question is read. /glossary lookup passes every term that isn't rejected.
+   */
   static withMemberTerms(member: GlossaryEntry[]): Glossary {
-    if (!member.length) return Glossary.builtin;
-    const verified = member.filter((e) => e.verified);
-    return new Glossary(verified.length ? compile([...BUILTIN_ENTRIES, ...verified]) : BUILTIN, compile(member.filter((e) => !e.verified)));
+    // Compiled together, so a member's meaning for a built-in term joins it rather than competing for the same words.
+    return member.length ? new Glossary(compile([...BUILTIN_ENTRIES, ...member])) : Glossary.builtin;
   }
 
   private all(): GlossaryEntry[] {
-    return [...this.sure, ...this.unsure].flatMap((c) => c.entries);
+    return this.compiled.flatMap((c) => c.entries);
   }
 
   /** Every entry for a term, whatever army it belongs to. */
@@ -208,7 +218,10 @@ export class Glossary {
     const q = normalizeQuotes(question);
     type Span = { start: number; end: number; group?: Compiled; faction?: string };
     const spans: Span[] = [];
-    for (const group of this.sure) {
+    // In a question written in capitals, "IF MY UNIT..." isn't Imperial Fists.
+    const shouting = isShouting(q);
+    for (const group of this.compiled) {
+      if (shouting && group.exact) continue;
       for (const m of q.matchAll(group.re)) spans.push({ start: m.index, end: m.index + m[0].length, group });
     }
     for (const n of NAMES) {
@@ -221,57 +234,35 @@ export class Glossary {
     for (const s of spans) if (!taken.some((t) => s.start < t.end && t.start < s.end)) taken.push(s);
     taken.sort((a, b) => a.start - b.start);
 
-    // Armies the question names, or that a term which can only mean one thing belongs to. A member's
-    // unverified term never steers how the rest of the question is read.
+    // Armies the question names, or that a term which can only mean one thing belongs to.
     const named: string[] = [];
     const mentioned: string[] = [];
     const resolved = taken.flatMap((s) => {
       if (s.faction) { named.push(s.faction); mentioned.push(s.faction); return []; }
       const entries = distinct(s.group!.entries);
       const only = entries[0]!;
-      if (entries.length === 1 && only.factions.length === 1 && (only.source === "builtin" || only.verified)) mentioned.push(only.factions[0]!);
+      if (entries.length === 1 && only.factions.length === 1) mentioned.push(only.factions[0]!);
       return [{ span: s, entries }];
     });
     const context = withParents(mentioned);
 
-    const sureHits = resolved
+    const readings = resolved
       .map(({ span, entries }) => {
         let kept = entries;
         if (entries.length > 1 && context.size) {
           const fits = entries.filter((e) => [...withParents(e.factions)].some((f) => context.has(f)));
-          if (fits.length) kept = [...fits, ...entries.filter((e) => !e.factions.length && !fits.includes(e))];
+          const general = entries.filter((e) => !e.factions.length);
+          // The army's meaning and any general one; with no army match, a general meaning beats another army's.
+          if (fits.length) kept = [...fits, ...general.filter((e) => !fits.includes(e))];
+          else if (general.length) kept = general;
         }
         return { text: question.slice(span.start, span.end), start: span.start, end: span.end, meanings: kept.slice(0, MAX_MEANINGS).map(toMeaning) };
       })
       // Already spelled out: "Wardens" in "Custodian Wardens", "Tyrant" in "Hive Tyrant".
       .filter((h) => !h.meanings.some((m) => spelledOut(q, m.meaning, h.start, h.end)));
 
-    // Members' unreviewed terms, after everything else is read.
-    const unsureSpans: { start: number; end: number; group: Compiled }[] = [];
-    for (const group of this.unsure) {
-      for (const m of q.matchAll(group.re)) unsureSpans.push({ start: m.index, end: m.index + m[0].length, group });
-    }
-    unsureSpans.sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start);
-    const extraHits: TermHit[] = [];
-    const filled: { start: number; end: number }[] = [];
-    for (const u of unsureSpans) {
-      const extra = distinct(u.group.entries).map(toMeaning);
-      const same = sureHits.find((h) => h.start === u.start && h.end === u.end);
-      if (same) {
-        const have = new Set(same.meanings.map((m) => meaningKey(m.meaning)));
-        same.meanings = [...same.meanings, ...extra.filter((m) => !have.has(meaningKey(m.meaning)))].slice(0, MAX_MEANINGS);
-        continue;
-      }
-      // Never over (or inside) words a sure term, an army name or a longer member term already reads.
-      if ([...taken, ...filled].some((t) => u.start < t.end && t.start < u.end)) continue;
-      filled.push(u);
-      const hit = { text: question.slice(u.start, u.end), start: u.start, end: u.end, meanings: extra.slice(0, MAX_MEANINGS) };
-      if (!hit.meanings.some((m) => spelledOut(q, m.meaning, hit.start, hit.end))) extraHits.push(hit);
-    }
-
     const seen = new Set<string>();
-    const hits = [...sureHits, ...extraHits]
-      .sort((a, b) => a.start - b.start)
+    const hits = readings
       // "PB vs PBs" is read once.
       .filter((h) => {
         const k = h.meanings.map((m) => meaningKey(m.meaning)).join("|");
@@ -286,16 +277,13 @@ export class Glossary {
   /**
    * The question with each piece of shorthand spelled out after it, for the embedding search:
    * "Can PBs (Plaguebearers) ..." finds the Plaguebearers datasheet where "PBs" alone finds nothing.
-   * Only built-in and verified meanings are spelled out; `hits` has every reading, for Claude.
    */
   expand(question: string): { text: string; hits: TermHit[] } {
     const hits = this.find(question);
     let text = "";
     let last = 0;
     for (const h of hits) {
-      const sure = h.meanings.filter((m) => m.verified);
-      if (!sure.length) continue;
-      text += `${question.slice(last, h.end)} (${sure.map((m) => m.meaning).join(" or ")})`;
+      text += `${question.slice(last, h.end)} (${h.meanings.map((m) => m.meaning).join(" or ")})`;
       last = h.end;
     }
     return { text: text + question.slice(last), hits };
@@ -307,7 +295,7 @@ export class Glossary {
     const keys = new Set(named);
     for (const h of hits) {
       for (const m of h.meanings) {
-        if (m.kind !== "army" || !m.verified) continue;
+        if (m.kind !== "army") continue;
         const f = FACTIONS.find((x) => x.name === m.faction);
         if (f) keys.add(f.key);
       }
@@ -321,9 +309,16 @@ function resolveFactionByName(input: string): Faction | null {
   return FACTIONS.find((f) => termKey(f.name) === k || f.key === k || f.names.some((n) => termKey(n) === k)) ?? null;
 }
 
+/** An army's built-in shorthand, in any case ("sisters", "csm"). */
+function resolveFactionByTerm(input: string): Faction | null {
+  const k = termKey(input);
+  const keys = new Set(BUILTIN_ENTRIES.filter((e) => e.kind === "army" && termKey(e.term) === k).flatMap((e) => e.factions));
+  return keys.size === 1 ? FACTION_BY_KEY.get([...keys][0]!) ?? null : null;
+}
+
 /** "Chaos Daemons", "daemons", "CD": the army a member typed, or null if it isn't one the bot knows. */
 export function resolveFaction(input: string): Faction | null {
-  const byName = resolveFactionByName(input);
+  const byName = resolveFactionByName(input) ?? resolveFactionByTerm(input);
   if (byName) return byName;
   const found = Glossary.builtin.factionsIn(input);
   return found.length === 1 ? found[0]! : null;

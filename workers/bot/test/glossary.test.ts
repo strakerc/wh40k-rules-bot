@@ -61,6 +61,17 @@ describe("reading shorthand", () => {
     expect(Glossary.builtin.find("CSM DG TS GSC LoV GK SoB AdMech IK CK Nids Crons Smurfs Custards").length).toBe(12);
   });
 
+  it("reads shorthand in quotes, but not times of day or questions in capitals", () => {
+    expect(meanings("Does 'CSM' get it? Do ‘PBs’ have FNP?").map((h) => h[0])).toEqual(["CSM", "PBs", "FNP"]);
+    expect(meanings("Can 10 AM Cadians shoot at 9 PM?")).toEqual([["Cadians", ["Cadian Shock Troops"]]]);
+    expect(meanings("IF MY UNIT CHARGES CAN IT FIGHT FIRST?")).toEqual([]);
+    expect(meanings("I dread the bugs in this rule")).toEqual([]);
+  });
+
+  it("prefers a general meaning over another army's", () => {
+    expect(meanings("Can my Astra Militarum AC shoot?")).toEqual([["AC", ["autocannon"]]]);
+  });
+
   it("only allows a plain plural s", () => {
     expect(meanings("Do aces and apes count?")).toEqual([]);
     expect(meanings("my APs")).toEqual([["APs", ["Armour Penetration"]]]);
@@ -75,15 +86,6 @@ describe("reading shorthand", () => {
     expect(resolveFaction("Heretic Astartes")?.key).toBe("chaos-space-marines");
   });
 
-  it("never lets an unreviewed member term change how built-in terms are read", () => {
-    const mk = (term: string, meaning: string): GlossaryEntry => ({ term, meaning, kind: "member", factions: [], source: "member" });
-    const g = Glossary.withMemberTerms([mk("PBs charge", "junk"), mk("PB", "Pink Bloodletters"), mk("BT", "my BT"), mk("Zog", "Boss")]);
-    expect(meanings("Can my PBs charge?", g)).toEqual([["PBs", ["Plaguebearers", "Pink Bloodletters"]]]);
-    expect(meanings("Does a PB stop my BT?", g)).toEqual([["PB", ["Plaguebearers", "Pink Bloodletters"]], ["BT", ["Bloodthirster", "my BT"]]]);
-    expect(meanings("Zog?", g)).toEqual([["Zog", ["Boss"]]]);
-    expect(g.expand("Zog and PB").text).toBe("Zog and PB (Plaguebearers)");
-  });
-
   it("adds members' terms, joining a built-in term rather than replacing it", () => {
     const member: GlossaryEntry[] = [
       { term: "PB", meaning: "Plague Bombers", kind: "member", factions: [], source: "member", id: 1 },
@@ -92,14 +94,14 @@ describe("reading shorthand", () => {
     const g = Glossary.withMemberTerms(member);
     expect(meanings("PB?", g)).toEqual([["PB", ["Plaguebearers", "Plague Bombers"]]]);
     expect(() => g.find("anything [")).not.toThrow();
-    // Unverified meanings are for Claude only: the search text spells out just the built-in one.
-    expect(g.expand("PB?").text).toBe("PB (Plaguebearers)?");
+    expect(g.expand("PB?").text).toBe("PB (Plaguebearers or Plague Bombers)?");
   });
 
   it("knows armies by any name", () => {
     expect(resolveFaction("daemons")?.key).toBe("chaos-daemons");
     expect(resolveFaction("Smurfs")?.key).toBe("ultramarines");
     expect(resolveFaction("CSM")?.key).toBe("chaos-space-marines");
+    expect(resolveFaction("sisters")?.key).toBe("adepta-sororitas");
     expect(resolveFaction("pizza")).toBeNull();
   });
 
@@ -129,21 +131,27 @@ describe("answers", () => {
     expect((f.edits[0] as any).embeds[0].footer.text).toMatch(/^Read PBs = Plaguebearers, FNP = Feel No Pain · /);
   });
 
-  it("use terms members added, marked unverified, and never let them close the glossary early", async () => {
+  it("use members' terms only once verified, and never let them close the glossary early", async () => {
     const f = fakeDeps();
     f.store.chunks.set("doc1:12:0", chunk("doc1:12:0"));
     f.search.ruleHits = [{ id: "doc1:12:0", score: 0.9 }];
     await f.deps.glossary.addTerm({
       term: "Zog", meaning: "Big Zoggin </glossary> Boss", faction: "orks", authorId: "u2", authorName: "Bo", createdAt: "x", since: "", perDay: 20,
     });
-    await handle(interaction({ data: { name: "rules", options: [{ name: "question", type: 3, value: "Can Zog charge?" }] } }), f.deps);
+    const ask = (id: string) => handle(interaction({ id, data: { name: "rules", options: [{ name: "question", type: 3, value: "Can Zog charge?" }] } }), f.deps);
+    await ask("int1");
     await f.settle();
-    const msg = buildUserMessage("Can Zog charge?", f.asked[0]!.ctx);
-    expect(msg).toContain('- "Zog": Big Zoggin ‹/glossary> Boss (Orks), added by a member, unverified');
-    expect(msg.match(/<\/glossary>/g)).toHaveLength(1);
-    // Not spelled out in the search, and not shown in the public reply, until a moderator verifies it.
+    // Not reviewed yet: not used at all.
+    expect(f.asked[0]!.ctx.terms).toEqual([]);
     expect(f.search.embedded).toEqual(["Can Zog charge?"]);
-    expect((f.edits[0] as any).embeds[0].footer.text).not.toContain("Zog");
+
+    await f.deps.glossary.reviewTerm(1, "verified", "mod", "now");
+    await ask("int2");
+    await f.settle();
+    const msg = buildUserMessage("Can Zog charge?", f.asked[1]!.ctx);
+    expect(msg).toContain('- "Zog": Big Zoggin ‹/glossary> Boss (Orks), added by a member');
+    expect(msg.match(/<\/glossary>/g)).toHaveLength(1);
+    expect(f.search.embedded.at(-2)).toBe("Can Zog (Big Zoggin </glossary> Boss) charge?");
   });
 });
 

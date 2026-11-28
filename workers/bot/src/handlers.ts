@@ -134,11 +134,13 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
       createdAt: deps.now(),
     });
     // Members' shorthand is a nice-to-have: if it can't be loaded, read the question with the built-in terms.
+    // Only verified terms: one no moderator has looked at never changes how a question is read.
     const memberTerms = await deps.glossary.activeTerms().catch((err) => {
       console.error(JSON.stringify({ event: "glossary_load_failed", interaction: id, error: String(err) }));
       return [];
     });
-    const ctx = await retrieve(question, deps.search, deps.store, Glossary.withMemberTerms(memberTerms.map(toEntry)));
+    const verified = memberTerms.filter((t) => t.status === "verified").map(toEntry);
+    const ctx = await retrieve(question, deps.search, deps.store, Glossary.withMemberTerms(verified));
     if (!ctx.sources.length && !ctx.notes.length) {
       body = renderNothingIndexed();
     } else {

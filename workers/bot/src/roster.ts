@@ -246,7 +246,7 @@ function forgetPrompt(i: Interaction): Response {
   return json({
     type: ResponseType.CHANNEL_MESSAGE,
     data: {
-      content: "This wipes your real name, your armies and every tidbit about you, and stops admins and the bot from adding more. The bot keeps only a scrambled fingerprint of each wiped tidbit, so the admin's list can't add it back. You can still add things yourself later with `/me`. Go ahead?",
+      content: "This wipes your real name, your armies and every tidbit about you, and stops admins and the bot from adding more. The bot keeps only a scrambled fingerprint of each wiped tidbit, so the admin's list can't add it back. Shorthand you taught with `/glossary add` that no moderator has reviewed is deleted; reviewed shorthand stays, without your name. You can still add things yourself later with `/me`. Go ahead?",
       flags: MessageFlags.EPHEMERAL,
       allowed_mentions: NO_MENTIONS,
       components: [{ type: 1, components: [{ type: 2, style: 4, label: "Yes, forget me", custom_id: Ids.forgetConfirm(invoker(i).id) }] }],

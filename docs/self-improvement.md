@@ -8,7 +8,7 @@ A member presses **Correct this**, or replies to an answer saying what the right
 
 Reading other members' text needs the **Message Content** intent on the Discord app (Bot page > Privileged Gateway Intents). Without it, replies are saved as `unreadable` and nothing is learned from them.
 
-Members can also teach the bot shorthand with `/glossary add` (`PB` = Plaguebearers). It is used to read questions straight away and posted with **Verify / Reject** for moderators.
+Members can also teach the bot shorthand with `/glossary add` (`PB` = Plaguebearers). It is posted with **Verify / Reject** for moderators, and used to read questions once verified.
 
 ## 2. Weekly self-improvement (a scheduled Claude session)
 

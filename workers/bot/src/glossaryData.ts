@@ -342,5 +342,7 @@ export const COMMON_WORDS = new Set([
   "primary", "score", "scoring", "character", "engagement", "overwatch", "heroic", "intervention", "fall", "back", "pile", "consolidate",
   "keyword", "keywords", "datasheet", "detachment", "enhancement", "leadership", "toughness", "strength", "invulnerable",
   "lethal", "sustained", "devastating", "critical", "precision", "hazardous", "blast", "torrent", "melta", "pistol", "assault", "heavy",
+  // Unit nicknames that are also plain words: "I dread this rule", "bugs in the app".
+  "dread", "dreads", "bugs", "crisis", "hawks", "spiders", "prism", "pox", "serpent", "reapers", "wraiths", "stealers",
   "rangers", "blades", "avatar", "spears", "tyrant", "crusaders", "sisters", "errant", "gallant", "valiant", "enforcer",
 ]);
