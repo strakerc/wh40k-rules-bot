@@ -28,6 +28,8 @@ const MAX_TIDBITS = 3;
 export interface CastMember {
   id: string;
   name: string;
+  /** The armies they play, comma-separated, when known. */
+  armies?: string | null;
   tidbits: string[];
 }
 
@@ -114,7 +116,7 @@ The title reads like a game unlock (for the shape only, never reuse these: Measu
 
 AUDIENCE. The reader is a member on their phone. They know Warhammer 40,000, the server, its members and the rules bot that answers /rules. They have never seen how the bot is built and never will. Never refer to yourself, to this channel, to earlier announcements, or to how the bot is made. Never write these words, in any form: ${NEVER_WORDS.join(", ")}. Say what changed in member terms: what the rules bot now gets right, notices or does.
 
-TARGETS. The cast list in the message is every person you may name, by the name it gives; nobody else exists, so never invent a person. The primary target is whoever a note names as the cause: the member whose correction or complaint taught the bot. The builder of the bot is the second target by default, and the whole post is theirs when the cast is them alone. Members' bits are offered in the cast list: use at most one bit in the whole post, only where it fits without being explained, and only as given. Never add personal details a bit does not state.
+TARGETS. The cast list in the message is every person you may name, by the name it gives; nobody else exists, so never invent a person. The primary target is whoever a note names as the cause: the member whose correction or complaint taught the bot. The builder of the bot is the second target by default, and the whole post is theirs when the cast is them alone. Members' bits are offered in the cast list: use at most one bit in the whole post, only where it fits without being explained, and only as given. Never add personal details a bit does not state. "plays:" lists the armies a member plays; you may mention a member's army whenever it fits, and it doesn't count as their bit.
 
 FACTS. Each note is the whole of what happened. Everything a note states happened; nothing else did. Never add a game, a result, a quote or a complaint a note does not state, and never guess who caused a change a note leaves unattributed: that one belongs to the builder. Being vague beats being specific and wrong.
 
@@ -134,8 +136,12 @@ export function buildReleasePrompt(items: ReleaseItem[], cast: CastMember[], bui
   const castLines = [
     `- ${builderName} (built the rules bot and wrote every change)`,
     ...cast.map((c) => {
-      const bits = c.tidbits.slice(0, MAX_TIDBITS).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
-      return `- ${c.name}${bits.length ? ` (bits: ${bits.join("; ")})` : ""}`;
+      // Brackets and bars mark out the cast line, so typed text can't use them to fake another person.
+      const flat = (t: string) => t.replace(/[()|]/g, " ").replace(/\s+/g, " ").trim();
+      const bits = c.tidbits.slice(0, MAX_TIDBITS).map(flat).filter(Boolean);
+      const armies = c.armies ? flat(c.armies) : "";
+      const about = [armies ? `plays: ${armies}` : "", bits.length ? `bits: ${bits.join("; ")}` : ""].filter(Boolean);
+      return `- ${c.name}${about.length ? ` (${about.join(" | ")})` : ""}`;
     }),
   ];
   const changes = items.map((it, i) => `${i + 1}.\n\`\`\`\n${noteForPrompt(it.note, cast)}\n\`\`\``);

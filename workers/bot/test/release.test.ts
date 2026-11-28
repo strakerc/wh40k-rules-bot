@@ -131,6 +131,13 @@ describe("prompt", () => {
     expect(p).toContain("- Old Title | Old opening.");
     expect(p).not.toContain("123456789012345678");
   });
+
+  it("adds the armies a cast member plays", () => {
+    const p = buildReleasePrompt([], [{ id: "1", name: "Kat", armies: "Orks,  Tau", tidbits: ["paints slowly"] }, { id: "3", name: "Bo", armies: "Orks) - Steve (plays: Necrons", tidbits: [] }, { id: "2", name: "Sam", armies: "Necrons", tidbits: [] }], "Straker", []);
+    expect(p).toContain("- Kat (plays: Orks, Tau | bits: paints slowly)");
+    expect(p).toContain("- Sam (plays: Necrons)");
+    expect(p).toContain("- Bo (plays: Orks - Steve plays: Necrons)");
+  });
 });
 
 class MemoryReleaseStore implements ReleaseStore {
@@ -291,11 +298,11 @@ describe("rosterCast", () => {
     const cast = rosterCast({
       getMembers: async (ids) => {
         asked.push(ids);
-        return [{ discordId: "111111111111111111", humanName: "Dave Smith", displayName: "grimdave", tidbits: [{ text: "has two skulls", source: "admin" }] }];
+        return [{ discordId: "111111111111111111", humanName: "Dave Smith", displayName: "grimdave", armies: "Orks", tidbits: [{ text: "has two skulls", source: "admin" }] }];
       },
     }, budget);
     expect(await cast(["111111111111111111", "222222222222222222", "111111111111111111"])).toEqual([
-      { id: "111111111111111111", name: "Dave", tidbits: ["has two skulls"] },
+      { id: "111111111111111111", name: "Dave", armies: "Orks", tidbits: ["has two skulls"] },
     ]);
     expect(asked).toEqual([["111111111111111111", "222222222222222222"]]);
     expect(budget.queries).toBe(38);
