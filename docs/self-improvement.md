@@ -8,6 +8,8 @@ A member presses **Correct this**, or replies to an answer saying what the right
 
 Reading other members' text needs the **Message Content** intent on the Discord app (Bot page > Privileged Gateway Intents). Without it, replies are saved as `unreadable` and nothing is learned from them.
 
+Members can also teach the bot shorthand with `/glossary add` (`PB` = Plaguebearers). It is used to read questions straight away and posted with **Verify / Reject** for moderators.
+
 ## 2. Weekly self-improvement (a scheduled Claude session)
 
 Once a week a scheduled Claude Code session runs `docs/self-improvement-session.md`. It reads the week's feedback from D1 (read-only) and picks the single most common, fixable cause of wrong answers. It makes one small change: the answer prompt, retrieval settings, or code, with a test. The change goes through the same rules as any other: `/code-review` and `/security-review` until both pass, CI green, then merge. After the merge it deploys and is announced automatically.

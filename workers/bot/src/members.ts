@@ -385,6 +385,8 @@ export function d1MemberStore(db: D1Database): MemberStore {
           `UPDATE bot_corrections SET status = 'rejected', reviewed_by = 'forgotten', reviewed_at = ?2
            WHERE author_id = ?1 AND source = 'reply' AND status != 'rejected'`,
         ).bind(userId, now),
+        // Shorthand they taught the bot stays (it is about the game, not them), but no longer says who added it.
+        db.prepare("UPDATE bot_glossary_terms SET author_id = 'forgotten', author_name = 'a member' WHERE author_id = ?1").bind(userId),
       ]);
       const { results: wiped } = await db
         .prepare("SELECT t.id, t.member_id, t.text FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id WHERE m.user_id = ?1")

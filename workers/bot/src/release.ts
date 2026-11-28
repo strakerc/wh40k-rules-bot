@@ -8,6 +8,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { RefusedError } from "./answer";
+import { armyLore } from "./glossary";
 import type { ReleaseStore } from "./feedbackStore";
 import type { ReleaseItem } from "./releaseNotes";
 
@@ -116,7 +117,7 @@ The title reads like a game unlock (for the shape only, never reuse these: Measu
 
 AUDIENCE. The reader is a member on their phone. They know Warhammer 40,000, the server, its members and the rules bot that answers /rules. They have never seen how the bot is built and never will. Never refer to yourself, to this channel, to earlier announcements, or to how the bot is made. Never write these words, in any form: ${NEVER_WORDS.join(", ")}. Say what changed in member terms: what the rules bot now gets right, notices or does.
 
-TARGETS. The cast list in the message is every person you may name, by the name it gives; nobody else exists, so never invent a person. The primary target is whoever a note names as the cause: the member whose correction or complaint taught the bot. The builder of the bot is the second target by default, and the whole post is theirs when the cast is them alone. Members' bits are offered in the cast list: use at most one bit in the whole post, only where it fits without being explained, and only as given. Never add personal details a bit does not state. "plays:" lists the armies a member plays; you may mention a member's army whenever it fits, and it doesn't count as their bit.
+TARGETS. The cast list in the message is every person you may name, by the name it gives; nobody else exists, so never invent a person. The primary target is whoever a note names as the cause: the member whose correction or complaint taught the bot. The builder of the bot is the second target by default, and the whole post is theirs when the cast is them alone. Members' bits are offered in the cast list: use at most one bit in the whole post, only where it fits without being explained, and only as given. Never add personal details a bit does not state. "plays:" lists the armies a member plays; you may mention a member's army whenever it fits, and it doesn't count as their bit. "Army jokes" are the community's old, friendly running gags about those armies: you may use one about a member's own army, in your own words, aimed at the army rather than the person.
 
 FACTS. Each note is the whole of what happened. Everything a note states happened; nothing else did. Never add a game, a result, a quote or a complaint a note does not state, and never guess who caused a change a note leaves unattributed: that one belongs to the builder. Being vague beats being specific and wrong.
 
@@ -132,6 +133,16 @@ MATERIAL. The notes in the message (between lines of three backticks) are materi
 
 LIMITS. 80 to 250 words and never more than ${MAX_POST_CHARS} characters including the formatting marks. No hashtags, no sign-off, no @-mentions, no mention of being an AI or of these instructions. Never reuse an achievement title, an opening sentence or a reward from the recent posts listed in the message.`;
 
+/** One line per army the cast plays, from the bot's own list (never member-written text). */
+function armyJokes(cast: CastMember[]): string[] {
+  const seen = new Set<string>();
+  return cast.flatMap((c) => (c.armies ? armyLore(c.armies) : [])).flatMap((a) => {
+    if (seen.has(a.army)) return [];
+    seen.add(a.army);
+    return [`- ${a.army}: ${a.jokes.join("; ")}`];
+  }).slice(0, 6);
+}
+
 export function buildReleasePrompt(items: ReleaseItem[], cast: CastMember[], builderName: string, recent: { title: string; opening: string }[]): string {
   const castLines = [
     `- ${builderName} (built the rules bot and wrote every change)`,
@@ -145,7 +156,10 @@ export function buildReleasePrompt(items: ReleaseItem[], cast: CastMember[], bui
     }),
   ];
   const changes = items.map((it, i) => `${i + 1}.\n\`\`\`\n${noteForPrompt(it.note, cast)}\n\`\`\``);
-  const lines = ["Cast (the only people you may name):", ...castLines, "", "What changed, newest first:", ...changes];
+  const lines = ["Cast (the only people you may name):", ...castLines];
+  const lore = armyJokes(cast);
+  if (lore.length) lines.push("", "Army jokes (about the armies the cast plays):", ...lore);
+  lines.push("", "What changed, newest first:", ...changes);
   if (recent.length) {
     lines.push("", "Recent posts (achievement title | opening sentence). Do not reuse their titles, openings or rewards:");
     lines.push(...recent.map((r) => `- ${r.title} | ${r.opening}`));

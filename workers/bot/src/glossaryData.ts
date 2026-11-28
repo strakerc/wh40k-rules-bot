@@ -1,0 +1,335 @@
+// The bot's built-in dictionary of Warhammer 40,000 shorthand: army acronyms and nicknames, unit abbreviations
+// within each army, and general game terms. Also a few good-natured community jokes about each army, which the
+// announcer may use to tease members who play it.
+//
+// Fixes go through a normal PR. Members add their own terms with /glossary add (see glossary.ts).
+
+export interface Faction {
+  key: string;
+  name: string;
+  /** A chapter or sub-faction's main army, e.g. Blood Angels → Space Marines. */
+  parent?: string;
+  /** Full names (and their usual spellings) that show a question is about this army. Matched, never expanded. */
+  names: string[];
+  /** Well-worn, good-natured community jokes about the army. Only for the announcer, never for rulings. */
+  lore?: string[];
+}
+
+export const FACTIONS: Faction[] = [
+  {
+    key: "space-marines", name: "Space Marines", names: ["Space Marines", "Space Marine", "Adeptus Astartes", "Astartes"],
+    lore: [
+      "always first in line for the newest models",
+      "And They Shall Know No Fear, mostly because they never read the points changes",
+      "a brand new kind of Intercessor every few months",
+    ],
+  },
+  {
+    key: "ultramarines", name: "Ultramarines", parent: "space-marines", names: ["Ultramarines", "Ultramarine"],
+    lore: [
+      "do everything by the Codex Astartes, including, probably, breakfast",
+      "the Smurfs: blue, numerous and very pleased with themselves",
+      "their Primarch came back from the dead and immediately started on paperwork",
+    ],
+  },
+  {
+    key: "blood-angels", name: "Blood Angels", parent: "space-marines", names: ["Blood Angels", "Blood Angel"],
+    lore: ["beautiful, tragic and a little bit thirsty", "jump packs first, questions never"],
+  },
+  {
+    key: "dark-angels", name: "Dark Angels", parent: "space-marines", names: ["Dark Angels", "Dark Angel"],
+    lore: ["have absolutely no secrets, so please stop asking about the Fallen", "robes over power armour, for reasons they won't explain"],
+  },
+  {
+    key: "space-wolves", name: "Space Wolves", parent: "space-marines", names: ["Space Wolves", "Space Wolf"],
+    lore: ["Vikings in space who ride giant wolves", "more beard than codex"],
+  },
+  {
+    key: "black-templars", name: "Black Templars", parent: "space-marines", names: ["Black Templars", "Black Templar"],
+    lore: ["will charge at anything while shouting about the Emperor", "a crusade is just a long walk to a fight"],
+  },
+  {
+    key: "deathwatch", name: "Deathwatch", parent: "space-marines", names: ["Deathwatch"],
+    lore: ["every squad is a different chapter's shoulder pad collection"],
+  },
+  { key: "imperial-fists", name: "Imperial Fists", parent: "space-marines", names: ["Imperial Fists", "Imperial Fist"], lore: ["will build a wall around anything, including the problem"] },
+  { key: "iron-hands", name: "Iron Hands", parent: "space-marines", names: ["Iron Hands"], lore: ["the flesh is weak, so they keep swapping it for spare parts"] },
+  { key: "raven-guard", name: "Raven Guard", parent: "space-marines", names: ["Raven Guard"], lore: ["space ninjas who are very proud nobody saw them"] },
+  { key: "salamanders", name: "Salamanders", parent: "space-marines", names: ["Salamanders", "Salamander"], lore: ["the nice Space Marines: they actually care about civilians", "solve most problems with a flamer and a forge"] },
+  { key: "white-scars", name: "White Scars", parent: "space-marines", names: ["White Scars"], lore: ["go fast first, ask where they are later"] },
+  {
+    key: "grey-knights", name: "Grey Knights", names: ["Grey Knights", "Grey Knight"],
+    lore: ["psychic daemon hunters who teleport everywhere", "every one of them is pure of heart, and very sure about it"],
+  },
+  {
+    key: "adepta-sororitas", name: "Adepta Sororitas", names: ["Adepta Sororitas", "Sororitas", "Sisters of Battle", "Battle Sisters"],
+    lore: ["faith, fury and setting absolutely everything on fire", "pray for a miracle, then roll it"],
+  },
+  {
+    key: "adeptus-custodes", name: "Adeptus Custodes", names: ["Adeptus Custodes", "Custodes", "Custodian", "Custodians"],
+    lore: [
+      "the golden boys: every model costs a car payment",
+      "spent ten thousand years guarding one very important chair",
+      "always accused of being overpowered, always say they're fine",
+    ],
+  },
+  {
+    key: "adeptus-mechanicus", name: "Adeptus Mechanicus", names: ["Adeptus Mechanicus", "Mechanicus", "Skitarii"],
+    lore: ["love machines more than people and say so in binary", "keep replacing themselves with toasters for the Omnissiah"],
+  },
+  {
+    key: "astra-militarum", name: "Astra Militarum", names: ["Astra Militarum", "Imperial Guard", "Militarum"],
+    lore: ["guardsmen die by the thousand and the tanks don't care", "armed with what everyone calls a flashlight", "a Commissar keeps morale high, one way or another"],
+  },
+  {
+    key: "imperial-knights", name: "Imperial Knights", names: ["Imperial Knights", "Imperial Knight", "Questor Imperialis"],
+    lore: ["noble houses of giant stompy robots", "a whole army in five models, and still running out of table"],
+  },
+  { key: "agents-of-the-imperium", name: "Agents of the Imperium", names: ["Agents of the Imperium", "Inquisition"], lore: ["when the Inquisitor shows up, everyone is suddenly very busy"] },
+  {
+    key: "chaos-space-marines", name: "Chaos Space Marines", names: ["Chaos Space Marines", "Chaos Space Marine", "Heretic Astartes", "Chaos Marines"],
+    lore: ["the spiky marines: they turned on the Emperor and kept the armour", "Abaddon is still working on that Black Crusade"],
+  },
+  {
+    key: "death-guard", name: "Death Guard", names: ["Death Guard"],
+    lore: ["Grandfather Nurgle loves them, flies and all", "slow, smelly and impossible to kill"],
+  },
+  {
+    key: "thousand-sons", name: "Thousand Sons", names: ["Thousand Sons"],
+    lore: ["Magnus made one tiny mistake, and then several more", "the Rubric Marines are mostly dust and good intentions"],
+  },
+  {
+    key: "world-eaters", name: "World Eaters", names: ["World Eaters", "World Eater"],
+    lore: ["blood for the Blood God, and they will not stop saying it", "shooting is for people who can't reach"],
+  },
+  { key: "emperors-children", name: "Emperor's Children", names: ["Emperor's Children"], lore: ["perfection, excess and the loudest music in the galaxy"] },
+  {
+    key: "chaos-daemons", name: "Chaos Daemons", names: ["Chaos Daemons", "Daemons"],
+    lore: ["four gods, four colour schemes, zero chill", "Tzeentch says it was all just as planned"],
+  },
+  { key: "chaos-knights", name: "Chaos Knights", names: ["Chaos Knights", "Chaos Knight"], lore: ["evil stompy robots with very bad dogs"] },
+  {
+    key: "aeldari", name: "Aeldari", names: ["Aeldari", "Asuryani", "Craftworld Aeldari", "Harlequins", "Ynnari"],
+    lore: ["space elves who saw this coming ten thousand years ago", "fragile, fast and very smug about both"],
+  },
+  { key: "drukhari", name: "Drukhari", names: ["Drukhari"], lore: ["edgy space pirates on very spiky boats"] },
+  {
+    key: "necrons", name: "Necrons", names: ["Necrons", "Necron"],
+    lore: ["space skeletons who just stand back up", "napped for sixty million years and woke up grumpy", "Trazyn wants your army for his museum"],
+  },
+  {
+    key: "orks", name: "Orks", names: ["Orks", "Ork"],
+    lore: ["red ones go fasta", "more dakka solves everything", "it works because they believe it works"],
+  },
+  {
+    key: "tau-empire", name: "T'au Empire", names: ["T'au Empire", "Tau Empire", "T'au"],
+    lore: ["for the Greater Good, which is mostly shooting", "terrified of anything with a sword", "anime mecha battlesuits"],
+  },
+  {
+    key: "tyranids", name: "Tyranids", names: ["Tyranids", "Tyranid"],
+    lore: ["the Great Devourer eats the galaxy one planet at a time", "they will never finish painting all those gaunts"],
+  },
+  {
+    key: "genestealer-cults", name: "Genestealer Cults", names: ["Genestealer Cults", "Genestealer Cult"],
+    lore: ["a lovely mining family with an uncle who has an extra arm", "they've been hiding under your table the whole game"],
+  },
+  {
+    key: "leagues-of-votann", name: "Leagues of Votann", names: ["Leagues of Votann", "Votann"],
+    lore: ["space dwarves who keep a grudge ledger", "the Squats came back, and they remember who said they wouldn't"],
+  },
+];
+
+/** What a term is, so Claude and members can tell an army from a unit or a rules term. */
+export type TermKind = "army" | "unit" | "character" | "rule" | "gear";
+
+/** [term, meaning]. Terms that are also everyday English words (we, as, if) only match as written, in capitals. */
+export type Row = [term: string, meaning: string];
+
+export interface Group {
+  kind: TermKind;
+  /** The army or armies the terms belong to; empty for general game terms. */
+  factions: string[];
+  rows: Row[];
+}
+
+const MARINE_LIKE = ["space-marines", "chaos-space-marines", "grey-knights", "death-guard", "thousand-sons", "world-eaters", "emperors-children"];
+const DAEMON_PRINCES = ["chaos-daemons", "chaos-space-marines", "death-guard", "thousand-sons", "world-eaters", "emperors-children"];
+
+const army = (key: string, rows: Row[]): Group => ({ kind: "army", factions: [key], rows });
+const units = (factions: string | string[], rows: Row[]): Group => ({ kind: "unit", factions: [factions].flat(), rows });
+const characters = (factions: string | string[], rows: Row[]): Group => ({ kind: "character", factions: [factions].flat(), rows });
+
+export const GROUPS: Group[] = [
+  // ---- Armies: acronyms and nicknames ----
+  army("space-marines", [["SM", "Space Marines"], ["Loyalists", "Space Marines (loyalist)"], ["Vanilla Marines", "Space Marines (no chapter supplement)"]]),
+  army("ultramarines", [["UM", "Ultramarines"], ["Smurf", "Ultramarines"], ["Smurfs", "Ultramarines"]]),
+  army("blood-angels", [["BA", "Blood Angels"]]),
+  army("dark-angels", [["DA", "Dark Angels"]]),
+  army("space-wolves", [["SW", "Space Wolves"], ["SWolves", "Space Wolves"], ["Space Puppies", "Space Wolves"], ["Space Pups", "Space Wolves"]]),
+  army("black-templars", [["BT", "Black Templars"], ["Templars", "Black Templars"]]),
+  army("deathwatch", [["DW", "Deathwatch"]]),
+  army("imperial-fists", [["IF", "Imperial Fists"]]),
+  army("iron-hands", [["IH", "Iron Hands"]]),
+  army("raven-guard", [["RG", "Raven Guard"]]),
+  army("salamanders", [["Sallies", "Salamanders"]]),
+  army("white-scars", [["WS", "White Scars"]]),
+  army("grey-knights", [["GK", "Grey Knights"]]),
+  army("adepta-sororitas", [["SoB", "Adepta Sororitas (Sisters of Battle)"], ["AS", "Adepta Sororitas"], ["Sisters", "Adepta Sororitas (Sisters of Battle)"]]),
+  army("adeptus-custodes", [["AC", "Adeptus Custodes"], ["Custard", "Adeptus Custodes"], ["Custards", "Adeptus Custodes"], ["Golden Boys", "Adeptus Custodes"]]),
+  army("adeptus-mechanicus", [["Ad Mech", "Adeptus Mechanicus"], ["AdMech", "Adeptus Mechanicus"]]),
+  army("astra-militarum", [["AM", "Astra Militarum"], ["IG", "Astra Militarum (Imperial Guard)"], ["Guardsmen", "Astra Militarum infantry"]]),
+  army("imperial-knights", [["IK", "Imperial Knights"]]),
+  army("agents-of-the-imperium", [["AoI", "Agents of the Imperium"]]),
+  army("chaos-space-marines", [["CSM", "Chaos Space Marines"], ["Spiky Marines", "Chaos Space Marines"], ["Spikey Marines", "Chaos Space Marines"]]),
+  army("death-guard", [["DG", "Death Guard"]]),
+  army("thousand-sons", [["TS", "Thousand Sons"], ["TSons", "Thousand Sons"], ["1KSons", "Thousand Sons"], ["1K Sons", "Thousand Sons"]]),
+  army("world-eaters", [["WE", "World Eaters"]]),
+  army("emperors-children", [["EC", "Emperor's Children"]]),
+  army("chaos-daemons", [["CD", "Chaos Daemons"]]),
+  army("chaos-knights", [["CK", "Chaos Knights"]]),
+  army("aeldari", [["Eldar", "Aeldari"], ["Craftworlds", "Aeldari"], ["Space Elves", "Aeldari"], ["Space Elf", "Aeldari"], ["Harlies", "Harlequins (Aeldari)"], ["Harlie", "Harlequins (Aeldari)"]]),
+  army("drukhari", [["DE", "Drukhari (Dark Eldar)"], ["Dark Eldar", "Drukhari"], ["Dark Elves", "Drukhari"]]),
+  army("necrons", [["Crons", "Necrons"], ["Space Skeletons", "Necrons"]]),
+  army("orks", [["Greenskins", "Orks"], ["Orcs", "Orks"]]),
+  army("tau-empire", [["Tau", "T'au Empire"]]),
+  army("tyranids", [["Nids", "Tyranids"], ["Bugs", "Tyranids"]]),
+  army("genestealer-cults", [["GSC", "Genestealer Cults"]]),
+  army("leagues-of-votann", [["LoV", "Leagues of Votann"], ["Squats", "Leagues of Votann"], ["Space Dwarves", "Leagues of Votann"], ["Space Dwarfs", "Leagues of Votann"]]),
+
+  // ---- Units and characters shared by several armies ----
+  units(MARINE_LIKE, [["Termies", "Terminators"], ["Termis", "Terminators"], ["Terminator Squad", "Terminators"]]),
+  units(DAEMON_PRINCES, [["DP", "Daemon Prince"], ["DPs", "Daemon Princes"]]),
+  units(["space-marines", "chaos-space-marines"], [["LR", "Land Raider"], ["Dread", "Dreadnought"], ["Dreads", "Dreadnoughts"]]),
+
+  // ---- Units and characters within each army ----
+  units("space-marines", [
+    ["LRC", "Land Raider Crusader"], ["LRR", "Land Raider Redeemer"], ["BGV", "Bladeguard Veterans"], ["Bladeguard", "Bladeguard Veterans"],
+    ["Vanvets", "Vanguard Veterans"], ["Van Vets", "Vanguard Veterans"], ["Sternies", "Sternguard Veterans"], ["Eradis", "Eradicators"], ["Redemptor", "Redemptor Dreadnought"],
+    ["Ballistus", "Ballistus Dreadnought"], ["Brutalis", "Brutalis Dreadnought"], ["Gladiator", "Gladiator Lancer, Reaper or Valiant tank"],
+  ]),
+  characters("space-marines", [
+    ["Lt", "Lieutenant"], ["Lieut", "Lieutenant"], ["Cpt", "Captain"], ["Capt", "Captain"], ["Libby", "Librarian"], ["Libbies", "Librarians"],
+    ["Chappy", "Chaplain"], ["Chappie", "Chaplain"], ["Apoth", "Apothecary"], ["Bobby G", "Roboute Guilliman"], ["Guilliman", "Roboute Guilliman"],
+  ]),
+  units("space-wolves", [["TWC", "Thunderwolf Cavalry"], ["WGT", "Wolf Guard Terminators"]]),
+  units("blood-angels", [["DC", "Death Company"], ["Sang Guard", "Sanguinary Guard"]]),
+  units("dark-angels", [["DWK", "Deathwing Knights"], ["DWT", "Deathwing Terminators"], ["RWBK", "Ravenwing Black Knights"], ["ICC", "Inner Circle Companions"]]),
+  units("black-templars", [["Crusaders", "Crusader Squad"], ["Sword Bros", "Sword Brethren"]]),
+  units("grey-knights", [["NDK", "Nemesis Dreadknight"], ["Dreadknight", "Nemesis Dreadknight"], ["GMNDK", "Grand Master in Nemesis Dreadknight"]]),
+  units("adepta-sororitas", [
+    ["BSS", "Battle Sister Squad"], ["Doms", "Dominion Squad"],
+    ["Arcos", "Arco-flagellants"], ["PE", "Penitent Engines"], ["Vahl", "Morvenn Vahl"],
+  ]),
+  units("adeptus-custodes", [
+    ["Wardens", "Custodian Wardens"], ["Allarus", "Allarus Custodians"], ["SC", "Shield-Captain"], ["Praetors", "Vertus Praetors"], ["SoS", "Sisters of Silence (Anathema Psykana)"], ["Sisters of Silence", "Sisters of Silence"],
+    ["Achillus", "Contemptor-Achillus Dreadnought"],
+  ]),
+  units("adeptus-mechanicus", [
+    ["TPD", "Tech-Priest Dominus"], ["TPM", "Tech-Priest Manipulus"], ["Kastelans", "Kastelan Robots"], ["Dunecrawler", "Onager Dunecrawler"],
+    ["Breachers", "Kataphron Breachers"], ["Rangers", "Skitarii Rangers"], ["Sicarians", "Sicarian Ruststalkers or Infiltrators"],
+    ["Cawl", "Belisarius Cawl"],
+  ]),
+  units("astra-militarum", [
+    ["LRBT", "Leman Russ Battle Tank"], ["Russ", "Leman Russ"], ["Russes", "Leman Russ tanks"], ["TC", "Tank Commander"],
+    ["Dorn", "Rogal Dorn Battle Tank"], ["Scions", "Tempestus Scions"], ["DKoK", "Death Korps of Krieg"], ["Cadians", "Cadian Shock Troops"],
+    ["Catachans", "Catachan Jungle Fighters"], ["HWT", "Heavy Weapons Team"], ["Valk", "Valkyrie"], ["Lord Solar", "Lord Solar Leontus"],
+    ["FRFSRF", "First Rank, Fire! Second Rank, Fire! (order)"],
+  ]),
+  units("imperial-knights", [
+    ["Armigers", "Armiger Helverins or Warglaives"], ["Castellan", "Knight Castellan"], ["Valiant", "Knight Valiant"],
+    ["Gallant", "Knight Gallant"], ["Errant", "Knight Errant"], ["Preceptor", "Knight Preceptor"],
+  ]),
+  units("chaos-knights", [["Tyrant", "Knight Tyrant"]]),
+  units("chaos-space-marines", [
+    ["Oblits", "Obliterators"], ["Mauler", "Maulerfiend"], ["MoP", "Master of Possession"],
+    ["Zerkers", "Khorne Berzerkers"],
+  ]),
+  units("death-guard", [
+    ["PM", "Plague Marines"], ["PBC", "Plagueburst Crawler"], ["MBH", "Myphitic Blight-hauler"], ["FBD", "Foetid Bloat-drone"],
+    ["Blightlords", "Blightlord Terminators"], ["Pox", "Poxwalkers"], ["Poxies", "Poxwalkers"], ["Morty", "Mortarion"], ["LoC", "Lord of Contagion"],
+  ]),
+  units("thousand-sons", [["Rubrics", "Rubric Marines"], ["Scarabs", "Scarab Occult Terminators"]]),
+  units("world-eaters", [["Zerkers", "Khorne Berzerkers"], ["8bound", "Eightbound"], ["Exalted 8bound", "Exalted Eightbound"]]),
+  units("emperors-children", [["Blades", "Flawless Blades"]]),
+  units("chaos-daemons", [
+    ["PB", "Plaguebearers"], ["PBs", "Plaguebearers"], ["PH", "Pink Horrors"], ["BH", "Blue Horrors"], ["BL", "Bloodletters"],
+    ["BT", "Bloodthirster"], ["LoC", "Lord of Change"], ["GUO", "Great Unclean One"], ["KoS", "Keeper of Secrets"],
+    ["BC", "Bloodcrushers"], ["FH", "Flesh Hounds"], ["SG", "Soul Grinder"], ["Belakor", "Be'lakor"], ["Nettes", "Daemonettes"],
+  ]),
+  units("chaos-knights", [["Wardogs", "War Dogs"], ["Karnivore", "War Dog Karnivore"], ["Despoiler", "Knight Despoiler"]]),
+  units("aeldari", [
+    ["WK", "Wraithknight"], ["WS", "Wave Serpent"], ["Serpent", "Wave Serpent"], ["Serpents", "Wave Serpents"], ["FD", "Fire Dragons"],
+    ["DR", "Dark Reapers"], ["Reapers", "Dark Reapers"], ["Banshees", "Howling Banshees"], ["Spiders", "Warp Spiders"], ["Spears", "Shining Spears"],
+    ["Scorpions", "Striking Scorpions"], ["Hawks", "Swooping Hawks"], ["Avatar", "Avatar of Khaine"], ["Prism", "Fire Prism"],
+  ]),
+  units("drukhari", [["Kabs", "Kabalite Warriors"], ["Haem", "Haemonculus"], ["Lelith", "Lelith Hesperax"]]),
+  units("necrons", [
+    ["CCB", "Catacomb Command Barge"], ["DDA", "Doomsday Ark"], ["Skorps", "Skorpekh Destroyers"],
+    ["Wraiths", "Canoptek Wraiths"], ["Scarabs", "Canoptek Scarab Swarms"], ["Spyders", "Canoptek Spyders"], ["Ctan", "C'tan Shard"],
+    ["C'tan", "C'tan Shard"], ["Lokhusts", "Lokhust Destroyers"], ["Ophydians", "Ophydian Destroyers"], ["RP", "Reanimation Protocols"],
+  ]),
+  units("orks", [
+    ["MANz", "Meganobz"], ["Ghaz", "Ghazghkull Thraka"], ["BW", "Battlewagon"], ["DD", "Deff Dread"], ["Kans", "Killa Kans"],
+    ["Burnas", "Burna Boyz"], ["Bustas", "Tankbustas"], ["Grots", "Gretchin"], ["Gorka", "Gorkanaut"], ["Morka", "Morkanaut"],
+    ["KFF", "Kustom Force Field"], ["Koptas", "Deffkoptas"], ["Squighogs", "Squighog Boyz"], ["Dread", "Deff Dread"],
+  ]),
+  units("tau-empire", [
+    ["Crisis", "Crisis Battlesuits"], ["Crisis Suits", "Crisis Battlesuits"], ["Broadsides", "Broadside Battlesuits"], ["FW", "Fire Warriors"],
+    ["Coldstar", "Commander in Coldstar Battlesuit"], ["Enforcer", "Commander in Enforcer Battlesuit"], ["Breachers", "Breacher Team"],
+    ["Hammerheads", "Hammerhead Gunships"], ["Farsight", "Commander Farsight"], ["Shadowsun", "Commander Shadowsun"],
+  ]),
+  units("tyranids", [
+    ["Gaunts", "Termagants or Hormagaunts"], ["Gants", "Termagants"], ["Termas", "Termagants"], ["Hormas", "Hormagaunts"],
+    ["Stealers", "Genestealers"], ["Tfex", "Tyrannofex"], ["Tervi", "Tervigon"], ["Exo", "Exocrine"], ["Zoans", "Zoanthropes"], ["Neuro", "Neurothrope"], ["Fex", "Carnifex"], ["Fexes", "Carnifexes"], ["Swarmy", "The Swarmlord"],
+    ["Tyrant", "Hive Tyrant"], ["OOE", "Old One Eye"], ["Norn", "Norn Emissary or Norn Assimilator"], ["Von Ryans", "Von Ryan's Leapers"],
+  ]),
+  units("genestealer-cults", [
+    ["Neos", "Neophyte Hybrids"], ["Purestrains", "Purestrain Genestealers"], ["Stealers", "Purestrain Genestealers"],
+    ["Jackals", "Atalan Jackals"], ["Ridgerunner", "Achilles Ridgerunner"], ["Rockgrinder", "Goliath Rockgrinder"],
+  ]),
+  units("leagues-of-votann", [
+    ["HKW", "Hearthkyn Warriors"], ["HLF", "Hekaton Land Fortress"], ["Hearthguard", "Einhyr Hearthguard"],
+    ["Thunderkyn", "Brôkhyr Thunderkyn"], ["Pioneers", "Hernkyn Pioneers"], ["Yaegirs", "Hernkyn Yaegirs"], ["Kahl", "Kâhl"],
+  ]),
+
+  // ---- General game terms ----
+  {
+    kind: "rule",
+    factions: [],
+    rows: [
+      ["LoS", "line of sight"], ["TLOS", "true line of sight"], ["OC", "Objective Control"], ["FNP", "Feel No Pain"], ["DS", "Deep Strike"],
+      ["AP", "Armour Penetration"], ["BS", "Ballistic Skill"], ["WS", "Weapon Skill"], ["Ld", "Leadership"], ["Sv", "Save"],
+      ["Invuln", "invulnerable save"], ["Invul", "invulnerable save"], ["CP", "Command points"], ["VP", "victory points"],
+      ["DW", "Devastating Wounds"], ["Dev Wounds", "Devastating Wounds"], ["LH", "Lethal Hits"], ["SH", "Sustained Hits"],
+      ["MW", "mortal wounds"], ["Mortals", "mortal wounds"], ["Strat", "Stratagem"], ["Det", "Detachment"], ["DT", "Dedicated Transport"],
+      ["BGNT", "Big Guns Never Tire"], ["LO", "Lone Operative"], ["OW", "Fire Overwatch"], ["ER", "Engagement Range"], ["RI", "Rapid Ingress"],
+      ["HI", "Heroic Intervention"], ["FtGG", "For the Greater Good"], ["RR", "re-roll"], ["Reroll", "re-roll"], ["DZ", "deployment zone"],
+      ["NML", "No Man's Land"], ["Obj", "objective marker"], ["Objs", "objective markers"], ["MSU", "minimum-size units"],
+      ["CR", "Core Rules"], ["MFM", "Munitorum Field Manual"], ["BDS", "Balance Dataslate"], ["Dataslate", "Balance Dataslate"], ["GW", "Games Workshop"], ["FW", "Forge World"], ["WTC", "World Team Championship (terrain layouts)"],
+    ],
+  },
+  {
+    kind: "gear",
+    factions: [],
+    rows: [
+      ["TH/SS", "thunder hammer and storm shield"], ["THSS", "thunder hammer and storm shield"], ["TH", "thunder hammer"], ["SS", "storm shield"],
+      ["PF", "power fist"], ["PW", "power weapon"], ["CCW", "close combat weapon"], ["HB", "heavy bolter"], ["HF", "heavy flamer"],
+      ["SB", "storm bolter"], ["MM", "multi-melta"], ["LC", "lascannon"], ["ML", "missile launcher"], ["AC", "autocannon"], ["TL", "twin-linked"],
+    ],
+  },
+];
+
+/**
+ * Lower-case words that are everyday English (or common elsewhere in chat). A term spelled like one of these only
+ * matches in the exact case it is listed in, so "we" in a question never turns into World Eaters. A member can't
+ * add one of these unless they write it in capitals.
+ */
+export const COMMON_WORDS = new Set([
+  "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been", "before", "but", "by", "can",
+  "could", "da", "de", "did", "do", "does", "dr", "er", "each", "for", "from", "get", "go", "got", "had", "has", "have", "he", "her",
+  "hi", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "like", "lo", "me", "mm", "more", "my", "no", "not",
+  "now", "of", "off", "ok", "on", "one", "only", "or", "other", "our", "out", "ow", "pm", "re", "say", "see", "she", "so", "some",
+  "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to", "too", "two", "up", "us", "use", "vs",
+  "was", "way", "we", "well", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "yes", "you", "your",
+  "rangers", "blades", "avatar", "spears", "tyrant", "crusaders", "sisters", "errant", "gallant", "valiant", "enforcer",
+]);

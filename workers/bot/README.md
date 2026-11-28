@@ -8,6 +8,17 @@ A Cloudflare Worker that answers Warhammer 40,000 rules questions in Discord, ci
   The bot replies with the ruling, a **References** list (document, rule, page, linked to the official PDF opened at that page), and three buttons: 👍, 👎 and **Correct this**.
 - **Correct this** (or right-click an answer > Apps > *Correct this answer*) opens a short form: the right ruling, and optionally where it is written. The correction is posted in the channel so others can see it.
 - **Verify / Reject** on a correction: members with *Manage Messages*, or the role in `JUDGE_ROLE_ID`, can confirm or throw out a correction.
+- **`/glossary lookup term:<text>`** shows what a piece of shorthand means (`PB`, `CSM`, `Smurfs`, `LoS`), or the shorthand for a full name. **`/glossary add term meaning [army]`** teaches the bot a new one; it posts a card with **Verify / Reject** for moderators, like a correction.
+
+## Shorthand (the glossary)
+
+Members write `Can my PBs...` or `Smurfs vs Custards`. Before searching, the bot spells shorthand out after it (`Can my PBs (Plaguebearers)...`), so the embedding finds the right datasheets, and Claude gets a `<glossary>` block saying what each term most likely means. The answer's footer says how it read them (`Read PBs = Plaguebearers · ...`), so a wrong reading is easy to spot and fix with `/glossary add`.
+
+- The built-in dictionary is `src/glossaryData.ts`: army acronyms and nicknames, unit abbreviations within each army, and game terms. Fix or extend it with a PR.
+- Terms spelled like everyday words (`WE`, `AS`, `IF`, `AM`) only match in capitals, so "we" stays "we".
+- A term with several meanings (`BT` is Black Templars or a Bloodthirster) is narrowed by the armies the question names; general game terms (`WS` = Weapon Skill) stay possible alongside.
+- Members' terms (`bot_glossary_terms`) are used straight away and marked unverified to Claude until a moderator verifies them; rejected terms are never used and can't be added again. One member can add 20 a day. After `/forget-me` their terms stay but no longer say who added them.
+- Each army also has a few good-natured community jokes (`lore`), which the announcer may use about the armies a member plays (from the roster). They are never used for rulings.
 
 ## How it learns
 
@@ -37,7 +48,7 @@ A weekly scheduled Claude session reads all of this feedback and ships one small
 
 1. Discord sends the interaction to `POST /interactions`. The Ed25519 signature is checked with `DISCORD_PUBLIC_KEY`.
 2. The bot replies "thinking…" straight away (Discord allows 3 seconds) and puts the question on the `wh40k-answers` queue. The queue consumer (same Worker) does the rest, because a Claude call can take longer than the 30 seconds `waitUntil` allows.
-3. The question is embedded with Workers AI (`@cf/baai/bge-base-en-v1.5`, same model the ingest Worker indexes with). Vectorize finds the 10 closest rules chunks in `wh40k-rules` and up to 5 corrections in `wh40k-corrections`.
+3. Shorthand in the question is spelled out (see above), then the question is embedded with Workers AI (`@cf/baai/bge-base-en-v1.5`, same model the ingest Worker indexes with). Vectorize finds the 10 closest rules chunks in `wh40k-rules` and up to 5 corrections in `wh40k-corrections`.
 4. Claude (`CLAUDE_MODEL`, default `claude-opus-5-5`) answers in JSON with the ids of the sources and notes it used. The answer replaces the "thinking…" message.
 
 The bot only reads the ingest Worker's `documents` and `chunks` tables. Its own tables are in `migrations/0100_bot_answers_corrections.sql`.

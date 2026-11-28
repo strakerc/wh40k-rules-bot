@@ -1,5 +1,6 @@
 // Finds the rules text and community notes relevant to a question.
 
+import { Glossary, type TermHit } from "./glossary";
 import type { CorrectionRow, Store } from "./store";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
@@ -41,6 +42,8 @@ export interface Note {
 export interface Context {
   sources: Source[];
   notes: Note[];
+  /** Shorthand in the question and what the bot read it as. */
+  terms?: TermHit[];
 }
 
 export const RULES_TOP_K = 10;
@@ -67,8 +70,10 @@ export function isOutdated(c: Pick<CorrectionRow, "doc_versions">, current: Reco
   return Object.entries(then).some(([docId, file]) => current[docId] !== file);
 }
 
-export async function retrieve(question: string, search: Search, store: Store): Promise<Context> {
-  const vector = await search.embed(question);
+export async function retrieve(question: string, search: Search, store: Store, glossary: Glossary = Glossary.builtin): Promise<Context> {
+  // "Can PBs..." is searched as "Can PBs (Plaguebearers)...", so slang finds the right datasheets and notes.
+  const { text, hits: terms } = glossary.expand(question);
+  const vector = await search.embed(text);
   const [ruleHits, noteHits] = await Promise.all([
     search.queryRules(vector, RULES_TOP_K),
     search.queryNotes(vector, NOTES_QUERY_K),
@@ -114,7 +119,7 @@ export async function retrieve(question: string, search: Search, store: Store): 
       outdated: isOutdated(r, current),
     }));
 
-  return { sources, notes };
+  return { sources, notes, terms };
 }
 
 /** Bindings-backed search: Workers AI for embeddings, Vectorize for both indexes. */
