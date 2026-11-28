@@ -13,7 +13,7 @@ export function chunk(id: string, over: Partial<ChunkRow> = {}): ChunkRow {
   return {
     id, doc_id, page: Number(page), heading: "Lone Operative", text: `text of ${id}`, doc_version: "core_v1.pdf",
     title: "Core Rules", url: "https://assets.warhammer-community.com/core_v1.pdf", current_file: "core_v1.pdf",
-    category: "core-rules-and-key-downloads", ...over,
+    category: "core-rules-and-key-downloads", last_updated: "2026-06-01", on_update_page: 0, ...over,
   };
 }
 
@@ -26,6 +26,10 @@ export class MemoryStore implements Store {
   private nextId = 1;
 
   async getChunks(ids: string[]) { return ids.flatMap((id) => this.chunks.get(id) ?? []); }
+  /** Like the SQL: every chunk (callers classify them), newest documents first. */
+  async amendmentCandidates() {
+    return [...this.chunks.values()].sort((a, b) => (b.last_updated ?? "").localeCompare(a.last_updated ?? ""));
+  }
   async currentFiles(docIds: string[]) {
     return Object.fromEntries(docIds.filter((d) => d in this.files).map((d) => [d, this.files[d]!]));
   }

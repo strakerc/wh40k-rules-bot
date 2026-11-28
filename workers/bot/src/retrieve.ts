@@ -1,6 +1,7 @@
 // Finds the rules text and community notes relevant to a question.
 
-import type { CorrectionRow, Store } from "./store";
+import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind } from "./authority";
+import type { ChunkRow, CorrectionRow, Store } from "./store";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
@@ -24,6 +25,10 @@ export interface Source {
   url: string; // official PDF link opened at the page, or the summary's web page
   /** A community summary (Rapid Ingress), not Games Workshop text: it has no pages and official text beats it. */
   unofficial?: boolean;
+  /** What kind of rules text this is: core rules, faction rules, a rules update or FAQ, and so on. */
+  kind?: SourceKind;
+  /** The document's date on the downloads page (YYYY-MM-DD), when known. */
+  updated?: string | null;
 }
 
 export interface Note {
@@ -43,7 +48,15 @@ export interface Context {
   notes: Note[];
 }
 
+/** Closest rules chunks used per answer. */
 export const RULES_TOP_K = 10;
+/**
+ * Hits fetched from Vectorize. Past RULES_TOP_K only rules updates and FAQs are kept: an update is often worded
+ * unlike the question ("Change to: …"), so it ranks lower than the rule it changes.
+ */
+export const RULES_QUERY_K = 30;
+/** Rules updates and FAQs added on top of RULES_TOP_K, from lower vector hits and from searching for rule names. */
+export const MAX_EXTRA_AMENDMENTS = 6;
 /** Notes used per answer. We fetch more hits than this so stale vectors can't crowd out good notes. */
 export const NOTES_TOP_K = 5;
 const NOTES_QUERY_K = 15;
@@ -54,8 +67,7 @@ export function noteEmbeddingText(question: string, correction: string): string 
   return `Question: ${question}\nRuling: ${correction}`;
 }
 
-/** Document categories that are community summaries rather than official Games Workshop downloads. */
-export const UNOFFICIAL_CATEGORIES = new Set(["rapid-ingress"]);
+export { UNOFFICIAL_CATEGORIES } from "./authority";
 
 export function pageUrl(url: string, page: number): string {
   return `${url.split("#")[0]}#page=${page}`;
@@ -70,30 +82,12 @@ export function isOutdated(c: Pick<CorrectionRow, "doc_versions">, current: Reco
 export async function retrieve(question: string, search: Search, store: Store): Promise<Context> {
   const vector = await search.embed(question);
   const [ruleHits, noteHits] = await Promise.all([
-    search.queryRules(vector, RULES_TOP_K),
+    search.queryRules(vector, RULES_QUERY_K),
     search.queryNotes(vector, NOTES_QUERY_K),
   ]);
 
-  const order = new Map(ruleHits.map((h, i) => [h.id, i]));
-  const chunks = (await store.getChunks(ruleHits.map((h) => h.id))).sort(
-    (a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
-  );
-  const sources: Source[] = chunks.map((c, i) => {
-    const unofficial = UNOFFICIAL_CATEGORIES.has(c.category);
-    return {
-      key: `S${i + 1}`,
-      chunkId: c.id,
-      docId: c.doc_id,
-      docTitle: c.title,
-      docVersion: c.doc_version,
-      page: c.page,
-      heading: c.heading,
-      text: c.text,
-      // Summaries are web pages: link the page itself, not a PDF page anchor.
-      url: unofficial ? c.url : pageUrl(c.url, c.page),
-      ...(unofficial ? { unofficial: true } : {}),
-    };
-  });
+  const chunks = await rulesWithAmendments(ruleHits, store);
+  const sources: Source[] = chunks.map((c, i) => toSource(c, i));
 
   const noteIds = noteHits.filter((h) => h.score >= NOTE_MIN_SCORE).map((h) => Number(h.id.replace(/^c:/, "")));
   const rows = await store.getCorrections(noteIds.filter(Number.isFinite));
@@ -115,6 +109,68 @@ export async function retrieve(question: string, search: Search, store: Store): 
     }));
 
   return { sources, notes };
+}
+
+function toSource(c: ChunkRow, i: number): Source {
+  const kind = classifyChunk(c);
+  const unofficial = kind === "unofficial-summary";
+  return {
+    key: `S${i + 1}`,
+    chunkId: c.id,
+    docId: c.doc_id,
+    docTitle: c.title,
+    docVersion: c.doc_version,
+    page: c.page,
+    heading: c.heading,
+    text: c.text,
+    // Summaries are web pages: link the page itself, not a PDF page anchor.
+    url: unofficial ? c.url : pageUrl(c.url, c.page),
+    ...(unofficial ? { unofficial: true } : {}),
+    kind,
+    updated: c.last_updated ?? null,
+  };
+}
+
+const isAmendment = (c: ChunkRow) => AMENDMENT_KINDS.has(classifyChunk(c));
+
+/**
+ * The closest RULES_TOP_K chunks, then the rules updates and FAQs that may change them: amendments among the lower
+ * vector hits first, then ones that name a rule or section the found text is about. Without this, a question about a
+ * stratagem finds the stratagem and misses the faction pack line that rewrote it.
+ */
+export async function rulesWithAmendments(hits: { id: string; score: number }[], store: Store): Promise<ChunkRow[]> {
+  const order = new Map(hits.map((h, i) => [h.id, i]));
+  const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  const base = all.slice(0, RULES_TOP_K);
+  const seen = new Set(base.map((c) => c.id));
+  const extra = all.slice(RULES_TOP_K).filter(isAmendment).slice(0, MAX_EXTRA_AMENDMENTS);
+  extra.forEach((c) => seen.add(c.id));
+
+  const room = MAX_EXTRA_AMENDMENTS - extra.length;
+  const official = base.filter((c) => classifyChunk(c) !== "unofficial-summary");
+  const terms = ruleTerms(official.map((c) => c.heading));
+  if (room > 0 && terms.length) {
+    const baseDocs = new Set(official.map((c) => c.doc_id));
+    // Mostly by how many of the rule's names it mentions; then the rule's own document (a faction's own updates),
+    // then the Core Rules' and universal updates. One more name matched outweighs both bonuses together.
+    const score = (c: ChunkRow) =>
+      termMatches(c, terms) * 4 + (baseDocs.has(c.doc_id) ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0);
+    let candidates: ChunkRow[] = [];
+    try {
+      candidates = await store.amendmentCandidates();
+    } catch (err) {
+      // Extra context only: answer from the closest chunks rather than not at all.
+      console.error("amendment lookup failed", err);
+    }
+    const found = candidates
+      .filter((c) => !seen.has(c.id) && termMatches(c, terms) > 0 && isAmendment(c))
+      .map((c, i) => ({ c, i, s: score(c) }))
+      .sort((a, b) => b.s - a.s || a.i - b.i) // ties keep the store's order: newest documents first
+      .slice(0, room)
+      .map((x) => x.c);
+    extra.push(...found);
+  }
+  return [...base, ...extra];
 }
 
 /** Bindings-backed search: Workers AI for embeddings, Vectorize for both indexes. */

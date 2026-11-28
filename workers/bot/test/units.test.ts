@@ -54,10 +54,10 @@ describe("helpers", () => {
 describe("prompt", () => {
   it("wraps sources and notes as tagged reference material", () => {
     const msg = buildUserMessage("Q?", {
-      sources: [{ key: "S1", chunkId: "d:1:0", docId: "d", docTitle: "Core Rules", docVersion: "v", page: 1, heading: "Cover", text: "T", url: "u" }],
+      sources: [{ key: "S1", chunkId: "d:1:0", docId: "d", docTitle: "Core Rules", docVersion: "v", page: 1, heading: "Cover", text: "T", url: "u", kind: "core-rules", updated: "2026-06-01" }],
       notes: [{ key: "N1", id: 1, question: "q", correction: "c", reference: null, verified: true, authorName: "A", outdated: true }],
     });
-    expect(msg).toContain('<source id="S1" kind="official">\nCore Rules | page 1 | Cover\nT\n</source>');
+    expect(msg).toContain('<source id="S1" kind="core-rules" updated="2026-06-01">\nCore Rules | page 1 | Cover\nT\n</source>');
     expect(msg).toContain('<note id="N1" status="verified, outdated">');
     expect(msg.endsWith("<question>\nQ?\n</question>")).toBe(true);
   });
