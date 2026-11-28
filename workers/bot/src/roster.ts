@@ -41,7 +41,8 @@ export const GROUND_RULES =
 
 export function isRosterInteraction(i: Interaction): boolean {
   const name = i.data?.name;
-  if (name === ROSTER_COMMAND || name === ME_COMMAND) return true;
+  // "forget-me": the old command, until Discord drops it from members' menus.
+  if (name === ROSTER_COMMAND || name === ME_COMMAND || name === "forget-me") return true;
   // /roster forget's confirm button, and the old /forget-me's, which may still be on someone's screen.
   const kind = parseId(i.data?.custom_id ?? "").kind;
   return i.type === 3 && (kind === "rforget" || kind === "forget");
@@ -133,11 +134,11 @@ export function renderList(all: MemberProfile[], page = 1): string {
 function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "admin", what: "real name" | "armies" = "real name"): Response {
   if (res.ok) return ephemeral(done);
   switch (res.reason) {
-    case "forgotten": return ephemeral("They're marked as forgotten on the roster, so nothing can be added unless they add it themselves with `/me`.");
+    case "forgotten": return ephemeral("They were wiped from the roster with `/roster forget`, so nothing can be added unless they add it themselves with `/me`.");
     case "self-set": return ephemeral(`They set their ${what} themselves, so only they can change ${what === "armies" ? "them" : "it"}.`);
     case "opted-out": return ephemeral(what === "armies"
-      ? "They cleared their armies themselves, so only they can set them again."
-      : "They cleared their real name themselves, so only they can set it again.");
+      ? "They cleared their armies themselves (or were wiped at their request), so only they can set them again."
+      : "They cleared their real name themselves (or were wiped at their request), so only they can set it again.");
     case "full": return ephemeral(viewer === "self"
       ? `You've already added ${LIMITS.tidbitsPerMember} tidbits. Remove one first with \`/me remove\`.`
       : `That's already ${LIMITS.tidbitsPerMember} tidbits added this way for them. Remove one first.`);
@@ -149,6 +150,7 @@ export async function rosterInteraction(i: Interaction, deps: RosterDeps): Promi
   const name = i.data?.name;
   if (name === ROSTER_COMMAND) return roster(i, deps);
   if (name === ME_COMMAND) return me(i, deps);
+  if (name === "forget-me") return ephemeral(RETIRED);
   if (parseId(i.data?.custom_id ?? "").kind === "rforget") return forgetConfirm(i, deps);
   return retiredForgetButton();
 }
@@ -201,7 +203,7 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
       return json({
         type: ResponseType.CHANNEL_MESSAGE,
         data: {
-          content: "This wipes their real name, armies and every tidbit, and stops admins, the sheet and the bot from adding more until they add something themselves with `/me`. It also drops their replies to the bot's answers and the notes made from them. Go ahead?",
+          content: "Use this when a member asks to be wiped. It clears their real name, armies and every tidbit (even ones they set themselves), drops their replies to the bot's answers and the notes made from them, and stops admins, the sheet and the bot from adding more until they add something themselves with `/me`. Go ahead?",
           flags: MessageFlags.EPHEMERAL,
           allowed_mentions: NO_MENTIONS,
           components: [{ type: 1, components: [{ type: 2, style: 4, label: "Yes, wipe them", custom_id: Ids.rosterForget(who.id) }] }],
@@ -281,11 +283,13 @@ async function forgetConfirm(i: Interaction, deps: RosterDeps): Promise<Response
 }
 
 /** /forget-me was removed: members change or remove things one at a time with /me instead. */
+const RETIRED = "That no longer works. Use `/me` to change or remove things one at a time: `/me remove` for a tidbit, or `none` in `/me name` or `/me armies`.";
+
 function retiredForgetButton(): Response {
   return json({
     type: ResponseType.UPDATE_MESSAGE,
     data: {
-      content: "That button no longer works. Use `/me` to change or remove things one at a time: `/me remove` for a tidbit, or `none` in `/me name` or `/me armies`.",
+      content: RETIRED,
       components: [],
       allowed_mentions: NO_MENTIONS,
     },

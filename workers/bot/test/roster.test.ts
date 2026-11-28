@@ -269,6 +269,7 @@ describe("/me", () => {
     const res = await body(await handle(interaction({ type: 3, data: { custom_id: "forget:u1" } }), f.deps));
     expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
     expect(res.data.content).toContain("no longer works");
+    expect(await content(await handle(command("forget-me", null), f.deps))).toContain("no longer works");
     expect(await f.members.get("u1")).toMatchObject({ forgotten: false, tidbits: [{ text: "x" }] });
   });
 

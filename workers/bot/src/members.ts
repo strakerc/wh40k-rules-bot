@@ -5,8 +5,9 @@
 //   from chat. Every tidbit records which.
 // - Members change or remove their own name, armies and tidbits one at a time with /me. What a member sets or
 //   clears themselves, admins and the sheet can't change.
-// - An admin's /roster forget wipes the entry (forget()) and blocks admins, the sheet, server syncs and learning from
-//   adding anything again, until the member adds something themselves.
+// - When a member asks to be wiped, an admin runs /roster forget (forget()). It wipes the entry, even what the member
+//   set themselves, and blocks admins, the sheet, server syncs and learning from adding anything again until the member
+//   adds something themselves. Their name and armies then stay theirs to set, as if they had cleared them.
 
 export type TidbitSource = "admin" | "self" | "learned";
 

@@ -296,7 +296,7 @@ describe("corrections", () => {
     const res = await body(await handle(interaction({ type: 3, data: { custom_id: Ids.verify(id) },
       member: { user: { id: "j", username: "j" }, roles: ["judges"], permissions: "0" } }), f.deps));
     expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
-    expect(res.data.components[0].components[0]).toMatchObject({ label: "Withdrawn by its author", disabled: true });
+    expect(res.data.components[0].components[0]).toMatchObject({ label: "Withdrawn: its author was wiped", disabled: true });
     expect(f.store.corrections.get(id)!.status).toBe("rejected");
 
     // Withdrawn between reading the note and writing the verdict: the write refuses, and the card says so.
@@ -304,7 +304,7 @@ describe("corrections", () => {
     f.store.reviewCorrection = async () => false;
     const raced = await body(await handle(interaction({ type: 3, data: { custom_id: Ids.verify(id) },
       member: { user: { id: "j", username: "j" }, roles: ["judges"], permissions: "0" } }), f.deps));
-    expect(raced.data.components[0].components[0].label).toBe("Withdrawn by its author");
+    expect(raced.data.components[0].components[0].label).toBe("Withdrawn: its author was wiped");
   });
 
   it("records votes, one per member", async () => {

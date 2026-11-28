@@ -50,7 +50,7 @@ export const commands = [
       { name: "show", description: "Show what the bot knows about a member", type: SUB, options: [member, page] },
       { name: "list", description: "List everyone on the roster", type: SUB, options: [page] },
       { name: "sync", description: "Add everyone in the server to the roster and refresh their names", type: SUB },
-      { name: "forget", description: "Wipe everything the bot knows about a member (asks first)", type: SUB, options: [member] },
+      { name: "forget", description: "Wipe a member who asked to be forgotten (asks first)", type: SUB, options: [member] },
     ],
   },
   {
