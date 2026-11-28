@@ -4,6 +4,7 @@ export const RULES_COMMAND = "rules";
 export const CORRECT_MESSAGE_COMMAND = "Correct this answer";
 export const ROSTER_COMMAND = "roster";
 export const ME_COMMAND = "me";
+export const GLOSSARY_COMMAND = "glossary";
 
 const SUB = 1, STRING = 3, INTEGER = 4, USER = 6;
 const member = { name: "member", description: "The server member", type: USER, required: true };
@@ -67,6 +68,30 @@ export const commands = [
     ],
   },
   {
+    name: GLOSSARY_COMMAND,
+    type: 1,
+    description: "Look up 40k shorthand the bot knows (PB, CSM, Smurfs...), or teach it a new one",
+    contexts: [0],
+    options: [
+      {
+        name: "lookup", description: "What does this shorthand mean? (or: what's the shorthand for this unit?)", type: SUB,
+        options: [{ name: "term", description: "e.g. PB, CSM, Smurfs, or a full name like Plaguebearers", type: STRING, required: true, max_length: 100 }],
+      },
+      {
+        name: "add", description: "Teach the bot a piece of shorthand. Moderators can verify or reject it.", type: SUB,
+        options: [
+          { name: "term", description: "The shorthand, e.g. PB", type: STRING, required: true, max_length: 40 },
+          { name: "meaning", description: "What it means, e.g. Plaguebearers", type: STRING, required: true, max_length: 100 },
+          { name: "army", description: "The army it belongs to, if only one, e.g. Chaos Daemons", type: STRING, required: false, max_length: 40 },
+        ],
+      },
+      {
+        name: "reject", description: "Moderators: withdraw every meaning members gave a term, verified ones too", type: SUB,
+        options: [{ name: "term", description: "The shorthand, e.g. PB", type: STRING, required: true, max_length: 40 }],
+      },
+    ],
+  },
+  {
     // Right-click a bot answer > Apps > Correct this answer
     name: CORRECT_MESSAGE_COMMAND,
     type: 3, // MESSAGE
@@ -82,6 +107,8 @@ export const Ids = {
   verify: (correctionId: number) => `ok:${correctionId}`,
   reject: (correctionId: number) => `no:${correctionId}`,
   rosterForget: (userId: string) => `rforget:${userId}`,
+  verifyTerm: (termId: number) => `gok:${termId}`,
+  rejectTerm: (termId: number) => `gno:${termId}`,
 };
 
 export function parseId(customId: string): { kind: string; arg: string } {

@@ -1,6 +1,7 @@
 // Finds the rules text and community notes relevant to a question.
 
 import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind } from "./authority";
+import { Glossary, type TermHit } from "./glossary";
 import type { ChunkRow, CorrectionRow, Store } from "./store";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
@@ -46,6 +47,8 @@ export interface Note {
 export interface Context {
   sources: Source[];
   notes: Note[];
+  /** Shorthand in the question and what the bot read it as. */
+  terms?: TermHit[];
 }
 
 /** Closest rules chunks used per answer. */
@@ -79,11 +82,16 @@ export function isOutdated(c: Pick<CorrectionRow, "doc_versions">, current: Reco
   return Object.entries(then).some(([docId, file]) => current[docId] !== file);
 }
 
-export async function retrieve(question: string, search: Search, store: Store): Promise<Context> {
-  const vector = await search.embed(question);
+export async function retrieve(question: string, search: Search, store: Store, glossary: Glossary = Glossary.builtin): Promise<Context> {
+  // "Can PBs..." is searched as "Can PBs (Plaguebearers)...", so slang finds the right datasheets and notes.
+  const { text, hits: terms } = glossary.expand(question);
+  // Notes are embedded from the question as members wrote it, so they are searched the same way.
+  const [vector, noteVector] = text === question
+    ? await search.embed(text).then((v) => [v, v] as const)
+    : await Promise.all([search.embed(text), search.embed(question)]);
   const [ruleHits, noteHits] = await Promise.all([
     search.queryRules(vector, RULES_QUERY_K),
-    search.queryNotes(vector, NOTES_QUERY_K),
+    search.queryNotes(noteVector, NOTES_QUERY_K),
   ]);
 
   const chunks = await rulesWithAmendments(ruleHits, store);
@@ -108,7 +116,7 @@ export async function retrieve(question: string, search: Search, store: Store): 
       outdated: isOutdated(r, current),
     }));
 
-  return { sources, notes };
+  return { sources, notes, terms };
 }
 
 function toSource(c: ChunkRow, i: number): Source {

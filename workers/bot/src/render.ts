@@ -169,12 +169,19 @@ export function withQuestion(body: DiscordMessageBody, userId: string, question:
   return { ...body, content: truncate(body.content ? `${header}\n\n${body.content}` : header, CONTENT_LIMIT) };
 }
 
+/** "Read PB as Plaguebearers · ", so members can see (and fix with /glossary add) how their shorthand was read. */
+export function readAs(ctx: Context): string {
+  if (!ctx.terms?.length) return "";
+  const parts = ctx.terms.map((t) => `${t.text} = ${t.meanings.map((m) => m.meaning).join(" or ")}`);
+  return `${truncate(`Read ${parts.join(", ")}`, 300)} · `;
+}
+
 export function renderAnswer(answerId: string, answer: Answer, ctx: Context): DiscordMessageBody {
   const cited = ctx.sources.filter((s) => answer.sourceKeys.includes(s.key));
   const notes = ctx.notes.filter((n) => answer.noteKeys.includes(n.key));
   // The question itself is quoted above the embed (withQuestion), so the title is just a label.
   const title = "Ruling";
-  const footer = `${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn.`;
+  const footer = `${readAs(ctx)}${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn.`;
   const embedFields = [
     ...fields("References", cited.map(referenceLine)),
     ...fields("Community corrections used", notes.map(noteLine)),
@@ -235,6 +242,28 @@ export function renderCorrectionPosted(
         components: [
           { type: 2, style: 3, label: "Verify", custom_id: Ids.verify(correctionId) },
           { type: 2, style: 4, label: "Reject", custom_id: Ids.reject(correctionId) },
+        ],
+      },
+    ],
+  };
+}
+
+export function renderTermAdded(termId: number, authorName: string, term: string, meaning: string, army: string | null): DiscordMessageBody {
+  return {
+    embeds: [
+      {
+        title: "📖 New shorthand",
+        description: truncate(`**${escapeMarkdown(term)}** = ${escapeMarkdown(meaning)}${army ? ` (${escapeMarkdown(army)})` : ""}`, 500),
+        color: 0x5865f2,
+        footer: { text: truncate(`From ${authorName} · Used to read questions once a moderator verifies it.`, 300) },
+      },
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 3, label: "Verify", custom_id: Ids.verifyTerm(termId) },
+          { type: 2, style: 4, label: "Reject", custom_id: Ids.rejectTerm(termId) },
         ],
       },
     ],

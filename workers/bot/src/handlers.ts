@@ -22,6 +22,9 @@ import { RefusedError } from "./answer";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
 import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed, withQuestion } from "./render";
 import type { MemberStore } from "./members";
+import { Glossary } from "./glossary";
+import { glossaryInteraction, isGlossaryInteraction } from "./glossaryCommand";
+import { toEntry, type GlossaryStore } from "./glossaryStore";
 import { isRosterInteraction, rosterInteraction } from "./roster";
 import type { SourceRef, Store } from "./store";
 
@@ -57,6 +60,8 @@ export interface Deps {
   /** When set, the bot only works in this server, so outside moderators can't verify notes. */
   allowedGuildId?: string;
   members: MemberStore;
+  /** Shorthand members taught the bot with /glossary add. */
+  glossary: GlossaryStore;
   /** Pulls the server's member list into the roster; undefined when DISCORD_BOT_TOKEN isn't set. */
   syncMembers?: () => Promise<number>;
 }
@@ -76,6 +81,7 @@ export async function handle(i: Interaction, deps: Deps): Promise<Response> {
     if (!deps.allowedGuildId) return ephemeral("The roster needs ALLOWED_GUILD_ID set to this server.");
     return rosterInteraction(i, deps);
   }
+  if (isGlossaryInteraction(i)) return glossaryInteraction(i, deps);
   switch (i.type) {
     case InteractionType.PING:
       return json({ type: ResponseType.PONG });
@@ -127,7 +133,14 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
       id, guildId: job.guildId, channelId: job.channelId, userId: job.userId, question, isPrivate: job.isPrivate,
       createdAt: deps.now(),
     });
-    const ctx = await retrieve(question, deps.search, deps.store);
+    // Members' shorthand is a nice-to-have: if it can't be loaded, read the question with the built-in terms.
+    // Only verified terms: one no moderator has looked at never changes how a question is read.
+    const memberTerms = await deps.glossary.activeTerms().catch((err) => {
+      console.error(JSON.stringify({ event: "glossary_load_failed", interaction: id, error: String(err) }));
+      return [];
+    });
+    const verified = memberTerms.filter((t) => t.status === "verified").map(toEntry);
+    const ctx = await retrieve(question, deps.search, deps.store, Glossary.withMemberTerms(verified));
     if (!ctx.sources.length && !ctx.notes.length) {
       body = renderNothingIndexed();
     } else {

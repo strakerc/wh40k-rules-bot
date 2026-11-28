@@ -4,6 +4,7 @@ import { answerJob, type Deps } from "../src/handlers";
 import type { Context, Search } from "../src/retrieve";
 import type { AnswerRow, ChunkRow, CorrectionRow, Store } from "../src/store";
 import { d1MemberStore } from "../src/members";
+import { d1GlossaryStore } from "../src/glossaryStore";
 import { sqliteD1 } from "./d1-sqlite";
 
 export const APP_ID = "app1";
@@ -71,8 +72,9 @@ export class FakeSearch implements Search {
   ruleHits: { id: string; score: number }[] = [];
   noteHits: { id: string; score: number }[] = [];
   upserted: number[] = [];
+  embedded: string[] = [];
   deleted: number[] = [];
-  async embed() { return [0.1, 0.2]; }
+  async embed(text: string) { this.embedded.push(text); return [0.1, 0.2]; }
   async queryRules() { return this.ruleHits; }
   async queryNotes() { return this.noteHits; }
   async upsertNote(id: number) { this.upserted.push(id); }
@@ -89,7 +91,7 @@ export function fakeDeps(over: Partial<Deps> = {}) {
   const { d1, raw } = sqliteD1();
   const members = d1MemberStore(d1);
   const deps: Deps = {
-    store, search, members,
+    store, search, members, glossary: d1GlossaryStore(d1),
     ask: async (question, ctx) => { asked.push({ question, ctx }); return answer; },
     editOriginal: async (_a, _t, body) => { edits.push(body); return { id: `msg-${edits.length}` }; },
     // Stands in for the queue: the job runs after the interaction response, like the real consumer.
