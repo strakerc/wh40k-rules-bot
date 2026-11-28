@@ -8,7 +8,7 @@ CREATE TABLE bot_members (
   display_name  TEXT,                     -- name shown in the server, last seen
   real_name     TEXT,
   real_name_source TEXT,                  -- discord (from brackets) | sheet | admin | self; the sheet never overwrites self
-  forgotten     INTEGER NOT NULL DEFAULT 0, -- 1 after /forget-me: nothing is kept or added until the member adds it themselves
+  forgotten     INTEGER NOT NULL DEFAULT 0, -- 1 after a wipe (/roster forget; once /forget-me): nothing is kept or added until the member adds it themselves
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL
 );
@@ -24,7 +24,7 @@ CREATE TABLE bot_member_tidbits (
 );
 CREATE INDEX bot_member_tidbits_member ON bot_member_tidbits (member_id);
 
--- Tidbits removed with /me remove, /roster remove or /forget-me, so the admin's sheet can't bring them back.
+-- Tidbits removed with /me remove, /roster remove or a wipe, so the admin's sheet can't bring them back.
 -- Only a fingerprint is kept (tidbitKey in src/members.ts), never the text.
 CREATE TABLE bot_member_tidbit_removals (
   member_id     INTEGER NOT NULL REFERENCES bot_members (id) ON DELETE CASCADE,
