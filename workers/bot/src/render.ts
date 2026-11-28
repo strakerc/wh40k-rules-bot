@@ -15,9 +15,16 @@ function linkText(s: string, max: number): string {
   return plain.replace(/[\\`*_~|]/g, "\\$&");
 }
 
-/** "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one. */
+/**
+ * "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one.
+ * A community summary is a web page, so it has no page number and always says it is a summary.
+ */
 export function citationLabel(s: Source, docMax = 60, headingMax = 60): string {
   const section = s.heading ? `, ${linkText(s.heading, headingMax)}` : "";
+  if (s.unofficial) {
+    const title = /summary/i.test(s.docTitle) ? s.docTitle : `Rapid Ingress summary: ${s.docTitle}`;
+    return `${linkText(title, docMax)}${section}`;
+  }
   return `${linkText(s.docTitle, docMax)}, p. ${s.page}${section}`;
 }
 

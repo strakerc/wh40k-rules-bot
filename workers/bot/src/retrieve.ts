@@ -21,7 +21,9 @@ export interface Source {
   page: number;
   heading: string | null;
   text: string;
-  url: string; // official PDF link, opened at the page
+  url: string; // official PDF link opened at the page, or the summary's web page
+  /** A community summary (Rapid Ingress), not Games Workshop text: it has no pages and official text beats it. */
+  unofficial?: boolean;
 }
 
 export interface Note {
@@ -52,6 +54,9 @@ export function noteEmbeddingText(question: string, correction: string): string 
   return `Question: ${question}\nRuling: ${correction}`;
 }
 
+/** Document categories that are community summaries rather than official Games Workshop downloads. */
+export const UNOFFICIAL_CATEGORIES = new Set(["rapid-ingress"]);
+
 export function pageUrl(url: string, page: number): string {
   return `${url.split("#")[0]}#page=${page}`;
 }
@@ -73,17 +78,22 @@ export async function retrieve(question: string, search: Search, store: Store): 
   const chunks = (await store.getChunks(ruleHits.map((h) => h.id))).sort(
     (a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
   );
-  const sources: Source[] = chunks.map((c, i) => ({
-    key: `S${i + 1}`,
-    chunkId: c.id,
-    docId: c.doc_id,
-    docTitle: c.title,
-    docVersion: c.doc_version,
-    page: c.page,
-    heading: c.heading,
-    text: c.text,
-    url: pageUrl(c.url, c.page),
-  }));
+  const sources: Source[] = chunks.map((c, i) => {
+    const unofficial = UNOFFICIAL_CATEGORIES.has(c.category);
+    return {
+      key: `S${i + 1}`,
+      chunkId: c.id,
+      docId: c.doc_id,
+      docTitle: c.title,
+      docVersion: c.doc_version,
+      page: c.page,
+      heading: c.heading,
+      text: c.text,
+      // Summaries are web pages: link the page itself, not a PDF page anchor.
+      url: unofficial ? c.url : pageUrl(c.url, c.page),
+      ...(unofficial ? { unofficial: true } : {}),
+    };
+  });
 
   const noteIds = noteHits.filter((h) => h.score >= NOTE_MIN_SCORE).map((h) => Number(h.id.replace(/^c:/, "")));
   const rows = await store.getCorrections(noteIds.filter(Number.isFinite));

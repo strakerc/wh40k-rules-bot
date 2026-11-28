@@ -57,9 +57,23 @@ describe("prompt", () => {
       sources: [{ key: "S1", chunkId: "d:1:0", docId: "d", docTitle: "Core Rules", docVersion: "v", page: 1, heading: "Cover", text: "T", url: "u" }],
       notes: [{ key: "N1", id: 1, question: "q", correction: "c", reference: null, verified: true, authorName: "A", outdated: true }],
     });
-    expect(msg).toContain('<source id="S1">\nCore Rules | page 1 | Cover\nT\n</source>');
+    expect(msg).toContain('<source id="S1" kind="official">\nCore Rules | page 1 | Cover\nT\n</source>');
     expect(msg).toContain('<note id="N1" status="verified, outdated">');
     expect(msg.endsWith("<question>\nQ?\n</question>")).toBe(true);
+  });
+
+  it("marks Rapid Ingress summaries as unofficial, without a page", () => {
+    const msg = buildUserMessage("Q?", {
+      sources: [{
+        key: "S1", chunkId: "ri::bd:1:0", docId: "ri::bd", docTitle: "Rapid Ingress summary: Battlefield Dominance", docVersion: "v",
+        page: 1, heading: "How to play it: Game plan", text: "T", url: "https://rapidingress.com/40k-missions/bd", unofficial: true,
+      }],
+      notes: [],
+    });
+    expect(msg).toContain(
+      '<source id="S1" kind="unofficial-summary">\nUnofficial community summary (Rapid Ingress) | Rapid Ingress summary: Battlefield Dominance | How to play it: Game plan\nT\n</source>',
+    );
+    expect(msg).not.toContain("page 1");
   });
 });
 
@@ -157,5 +171,14 @@ describe("readable citations", () => {
 
   it("lists references without codes", () => {
     expect(referenceLine(ctx.sources[0]!)).toBe("[Core Rules, p. 12, 3.2 Lone Operative](https://assets.warhammer-community.com/core.pdf#page=12)");
+  });
+
+  it("cites a Rapid Ingress summary as a summary, with its link and no page", () => {
+    const ri = { ...ctx.sources[0]!, page: 1, heading: "Layouts for this mission: Layout A", url: "https://rapidingress.com/40k-missions/bd", unofficial: true };
+    expect(referenceLine({ ...ri, docTitle: "Rapid Ingress summary: Battlefield Dominance (vs Take and Hold)" })).toBe(
+      "[Rapid Ingress summary: Battlefield Dominance vs Take and Hold, Layouts for this mission: Layout A](https://rapidingress.com/40k-missions/bd)",
+    );
+    expect(referenceLine({ ...ri, docTitle: "Battlefield Dominance" })).toContain("[Rapid Ingress summary: Battlefield Dominance, Layouts");
+    expect(readableCitations("Hold the centre [S1].", { sources: [{ ...ri, key: "S1" }], notes: [] })).not.toContain("p. 1");
   });
 });

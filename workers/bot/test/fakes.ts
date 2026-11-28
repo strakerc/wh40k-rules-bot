@@ -12,7 +12,8 @@ export function chunk(id: string, over: Partial<ChunkRow> = {}): ChunkRow {
   const [doc_id = "doc1", page = "1"] = id.split(":");
   return {
     id, doc_id, page: Number(page), heading: "Lone Operative", text: `text of ${id}`, doc_version: "core_v1.pdf",
-    title: "Core Rules", url: "https://assets.warhammer-community.com/core_v1.pdf", current_file: "core_v1.pdf", ...over,
+    title: "Core Rules", url: "https://assets.warhammer-community.com/core_v1.pdf", current_file: "core_v1.pdf",
+    category: "core-rules-and-key-downloads", ...over,
   };
 }
 
