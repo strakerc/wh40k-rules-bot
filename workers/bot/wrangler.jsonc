@@ -38,4 +38,7 @@
   // Secrets (set with `wrangler secret put <NAME> --config workers/bot/wrangler.jsonc`):
   //   DISCORD_PUBLIC_KEY  - from the Discord developer portal, General Information
   //   ANTHROPIC_API_KEY   - from console.anthropic.com
+  // Optional, for POST /admin/announce (posting status updates as the bot):
+  //   DISCORD_BOT_TOKEN   - from the Discord developer portal, Bot
+  //   ADMIN_TOKEN         - any random string of 32+ characters
 }

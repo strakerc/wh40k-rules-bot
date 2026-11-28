@@ -80,6 +80,23 @@ With `DISCORD_GUILD_ID` the commands show up in that server immediately. (Right-
 - `JUDGE_ROLE_ID` in `wrangler.jsonc`: a role whose members can verify and reject corrections.
 - `CLAUDE_MODEL`: another Claude model id, e.g. `claude-sonnet-5-5` for lower cost.
 
+### Posting as the bot (status updates)
+
+`POST /admin/announce` posts a message in a channel of `ALLOWED_GUILD_ID` as the bot. It is off until both secrets are set:
+
+```sh
+npx wrangler secret put DISCORD_BOT_TOKEN --config workers/bot/wrangler.jsonc   # the bot token, from the Bot page
+npx wrangler secret put ADMIN_TOKEN --config workers/bot/wrangler.jsonc         # a random string of 32+ characters
+```
+
+Save the same admin token in `workers/bot/.admin-token` (gitignored), write the message in a text file, then:
+
+```sh
+npm run announce:bot -- rulez-chat message.txt
+```
+
+Only text and announcement channels of your server can be used, messages are at most 2000 characters, and they can't ping anyone. The bot needs *Send Messages* in that channel.
+
 ## Development
 
 ```sh

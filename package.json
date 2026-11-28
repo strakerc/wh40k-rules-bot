@@ -10,7 +10,8 @@
     "db:migrate": "wrangler d1 migrations apply wh40k-rules --remote --config workers/ingest/wrangler.jsonc",
     "dev:bot": "wrangler dev --config workers/bot/wrangler.jsonc",
     "deploy:bot": "wrangler deploy --config workers/bot/wrangler.jsonc",
-    "register:bot": "node workers/bot/scripts/register-commands.ts"
+    "register:bot": "node workers/bot/scripts/register-commands.ts",
+    "announce:bot": "node workers/bot/scripts/announce.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261127.1",
