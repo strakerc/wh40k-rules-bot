@@ -56,10 +56,21 @@ export function politeFetcher(get: typeof fetch = fetch, sleep: (ms: number) => 
     const wait = last + 1000 - Date.now();
     if (last && wait > 0) await sleep(wait);
     last = Date.now();
-    const res = await get(url, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(60_000) });
-    if (!res.ok) throw new Error(`${url} returned HTTP ${res.status}`);
-    if (res.url && !res.url.startsWith(`${BASE}/`)) throw new Error(`${url} redirected off Wahapedia`);
-    return res.text();
+    // Redirects are followed by hand, so nothing is ever requested from another site.
+    let target = url;
+    for (let hop = 0; ; hop++) {
+      const res = await get(target, { headers: { "user-agent": USER_AGENT }, redirect: "manual", signal: AbortSignal.timeout(60_000) });
+      if (res.status >= 300 && res.status < 400) {
+        const next = new URL(res.headers.get("location") ?? "", target).toString();
+        if (!next.startsWith(`${BASE}/`)) throw new Error(`${url} redirected off Wahapedia`);
+        if (hop >= 3) throw new Error(`${url} redirected too many times`);
+        target = next;
+        continue;
+      }
+      if (!res.ok) throw new Error(`${url} returned HTTP ${res.status}`);
+      if (res.url && !res.url.startsWith(`${BASE}/`)) throw new Error(`${url} redirected off Wahapedia`);
+      return res.text();
+    }
   };
 }
 
@@ -113,17 +124,28 @@ const isMission = (id: string) => id.startsWith("wp::mission::");
  */
 async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) => boolean, docs: WahaDoc[], today: string, report: SyncReport) {
   const seen = new Set<string>();
+  const oldPaths = new Set<string>();
+  const usedPaths = new Set<string>();
   for (const doc of docs) {
     if (seen.has(doc.objectId)) continue;
+    // Two documents can't share a file: the second would overwrite the first.
+    if (usedPaths.has(doc.path)) {
+      report.warnings.push(`Two Wahapedia documents map to ${doc.path}; skipped ${doc.title}`);
+      continue;
+    }
     seen.add(doc.objectId);
+    usedPaths.add(doc.path);
     const md = toMarkdown(doc);
     const file = versionFor(md);
     const prev = m.docs[doc.objectId];
-    if (prev?.file === file && prev.path === doc.path && prev.title === doc.title && prev.url === doc.url && prev.errataDate === doc.errataDate) continue;
+    if (prev && prev.path !== doc.path) oldPaths.add(prev.path);
     const full = docPath(dataDir, doc.path);
-    if (prev && prev.path !== doc.path) await rm(docPath(dataDir, prev.path), { force: true });
-    await mkdir(dirname(full), { recursive: true });
-    await writeFile(full, md);
+    const onDisk = await readFile(full, "utf8").then((t) => t === md, () => false);
+    if (onDisk && prev?.file === file && prev.path === doc.path && prev.title === doc.title && prev.url === doc.url && prev.errataDate === doc.errataDate) continue;
+    if (!onDisk) {
+      await mkdir(dirname(full), { recursive: true });
+      await writeFile(full, md);
+    }
     m.docs[doc.objectId] = {
       title: doc.title, url: doc.url, path: doc.path, file, sha256: sha256(md),
       firstSeen: prev?.file === file ? prev.firstSeen : today, errataDate: doc.errataDate,
@@ -133,10 +155,13 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
   }
   for (const [id, prev] of Object.entries(m.docs)) {
     if (!inGroup(id) || seen.has(id)) continue;
-    await rm(docPath(dataDir, prev.path), { force: true });
+    oldPaths.add(prev.path);
     delete m.docs[id];
     report.removed.push(prev.title);
   }
+  // Only once every document is written: a file one document left may be another's now.
+  const live = new Set(Object.values(m.docs).map((d) => d.path));
+  for (const p of oldPaths) if (!live.has(p)) await rm(docPath(dataDir, p), { force: true });
 }
 
 /**
@@ -226,8 +251,11 @@ export function rowFor(id: string, d: ManifestDoc): DocRow {
   return { objectId: id, title: d.title, slug, file: d.file, url: d.url, createdAt: d.firstSeen, lastUpdated: d.errataDate ?? d.firstSeen, sha256: d.sha256 };
 }
 
-/** Makes D1's Wahapedia rows match the manifest. Returns how many rows were written and removed. */
-export async function reconcile(m: Manifest, store: WahaStore, at: string, force = false): Promise<{ upserted: number; removed: number }> {
+/**
+ * Makes D1's Wahapedia rows match the manifest. New and changed rows are always written; a removal of
+ * more than MAX_REMOVED_SHARE of the live rows is held back (and reported) unless forced.
+ */
+export async function reconcile(m: Manifest, store: WahaStore, at: string, force = false): Promise<{ upserted: number; removed: number; heldBack: number }> {
   const rows = new Map((await store.rows()).map((r) => [r.object_id, r]));
   const want = Object.entries(m.docs).map(([id, d]) => rowFor(id, d));
   const stale = want.filter((w) => {
@@ -236,12 +264,10 @@ export async function reconcile(m: Manifest, store: WahaStore, at: string, force
   });
   const live = [...rows.values()].filter((r) => r.removed_at === null);
   const gone = live.filter((r) => !m.docs[r.object_id]).map((r) => r.object_id);
-  if (!force && gone.length > Math.max(3, live.length * MAX_REMOVED_SHARE)) {
-    throw new Error(`Would remove ${gone.length} of ${live.length} Wahapedia documents; not removing any (run with FORCE=sync to allow it)`);
-  }
   if (stale.length) await store.upsert(stale, at);
+  if (!force && gone.length > Math.max(3, live.length * MAX_REMOVED_SHARE)) return { upserted: stale.length, removed: 0, heldBack: gone.length };
   if (gone.length) await store.remove(gone, at);
-  return { upserted: stale.length, removed: gone.length };
+  return { upserted: stale.length, removed: gone.length, heldBack: 0 };
 }
 
 /** Opens a document for the indexer from the data repository, only if it is the version D1 describes. */

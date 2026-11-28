@@ -60,6 +60,9 @@ export interface WahaDoc {
  * Parses one export file: a header row, then one row per line, fields separated by "|" with a
  * trailing "|". A row with too few fields continues on the next line (a field with a line break).
  */
+/** Most lines one export row may span; fields with line breaks are rare and short. */
+const MAX_JOINED_LINES = 20;
+
 export function parseCsv(text: string): Row[] {
   const lines = text.replace(/^﻿/, "").split(/\r?\n/);
   const header = (lines.shift() ?? "").split("|").map((h) => h.trim());
@@ -69,10 +72,16 @@ export function parseCsv(text: string): Row[] {
   if (!header.length) return [];
   const rows: Row[] = [];
   let pending = "";
+  let joined = 0;
   for (const line of lines) {
     pending = pending ? `${pending}\n${line}` : line;
     const fields = pending.split("|");
-    if (fields.length < header.length + (trailing ? 1 : 0)) continue;
+    if (fields.length < header.length + (trailing ? 1 : 0)) {
+      // A short row that never completes would swallow the rows after it: drop it instead.
+      if (++joined > MAX_JOINED_LINES) [pending, joined] = ["", 0];
+      continue;
+    }
+    joined = 0;
     const row: Row = {};
     header.forEach((h, i) => (row[h] = (fields[i] ?? "").trim()));
     rows.push(row);
@@ -169,7 +178,12 @@ export function buildFactionDocs(exp: Export): WahaDoc[] {
     const link = factions.get(id)?.link ?? "";
     return link.startsWith(`${ROOT}/`) ? link : ROOT;
   };
-  const factionSlug = (id: string) => slugify(factionUrl(id).split("/").pop() ?? id);
+  // The faction's folder: its page name on Wahapedia, or its name and id if the link looks odd.
+  const factionSlug = (id: string) => {
+    const link = factions.get(id)?.link ?? "";
+    const m = new RegExp(`^${ROOT.replace(/\./g, "\\.")}/factions/([^/?#]+)/?$`).exec(link);
+    return m ? slugify(m[1]!) : `${slugify(factions.get(id)?.name ?? "")}-${slugify(id)}`;
+  };
   const docs: WahaDoc[] = [];
 
   // Army rules: the faction abilities (Oath of Moment, Waaagh! and the like).
@@ -390,7 +404,7 @@ export function toMarkdown(doc: WahaDoc): string {
     if (p) return p + l.text;
     return /^(#|<!--|\\)/.test(l.text) ? `\\${l.text}` : l.text;
   });
-  return [`<!-- ${doc.title.replace(/--/g, "-")} | ${doc.url} -->`, ...body].join("\n") + "\n";
+  return [`<!-- ${doc.title.replace(/-{2,}/g, "-")} | ${doc.url} -->`, ...body].join("\n") + "\n";
 }
 
 /** The lines of a document read back from its Markdown (toMarkdown's inverse). */

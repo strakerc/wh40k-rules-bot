@@ -53,6 +53,7 @@ let rows = "";
 try {
   const r = await reconcile(manifest, restWahaStore(cf), new Date().toISOString(), force === "sync" || force === "reindex");
   rows = `- D1 document rows written: ${r.upserted}, removed: ${r.removed}\n`;
+  if (r.heldBack) warn(`Held back the removal of ${r.heldBack} Wahapedia documents (too many at once); run the workflow with force "sync" if Wahapedia really dropped them`);
 } catch (err) {
   warn(`Could not update Wahapedia document rows: ${err instanceof Error ? err.message : String(err)}`);
 }

@@ -84,6 +84,13 @@ describe("errataIso and slugify", () => {
     expect(errataIso("01.01.0001 0:00:00")).toBeNull();
   });
 
+  it("gives factions with odd links their own folders", () => {
+    const odd = { ...files, Factions: csv("id|name|link", [["XX", "Test Marines", "http://elsewhere/x/"], ["YY", "Other Folk", ""]]),
+      Abilities: files.Abilities + "F2||Other rule||YY|Text.|\r\n".replace("F2||Other rule||YY", "F2|Other rule||YY") };
+    const paths = buildFactionDocs(exportOf(odd)).filter((d) => d.objectId.startsWith("wp::army::")).map((d) => d.path).sort();
+    expect(paths).toEqual(["other-folk-yy/army-rules.md", "test-marines-xx/army-rules.md"]);
+  });
+
   it("makes safe file names", () => {
     expect(slugify("Ûthar the Destined")).toBe("uthar-the-destined");
     expect(slugify("../../etc")).toBe("etc");
@@ -240,6 +247,33 @@ describe("syncWahapedia", () => {
     expect((await readdir(join(dir, "docs", "test-marines", "units"))).length).toBe(220);
   });
 
+  it("follows redirects within Wahapedia only, without requesting the other site", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const asked: string[] = [];
+    const get = (async (url: string, init?: RequestInit) => {
+      asked.push(url);
+      expect(init?.redirect).toBe("manual");
+      return { ok: false, status: 302, url, headers: new Headers({ location: "https://evil.example/x" }), text: async () => "" } as unknown as Response;
+    }) as typeof fetch;
+    const res = await syncWahapedia(dir, { fetch: get, sleep: async () => {} });
+    expect(res.report.warnings.join(" ")).toMatch(/redirected off Wahapedia/);
+    expect(asked.every((u) => u.startsWith("https://wahapedia.ru/"))).toBe(true);
+  });
+
+  it("keeps every file when documents swap paths", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const big = bigExport();
+    await syncWahapedia(dir, { fetch: fakeSite(big).get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    // Units 1 and 2 swap names, so each takes the other's file name stem (paths keep their ids, so they move).
+    const swapped = { ...big, Datasheets: big.Datasheets!.replace("U1|Unit 1|", "U1|Unit 2|").replace("U2|Unit 2|", "U2|Unit 1|") };
+    const res = await syncWahapedia(dir, { fetch: fakeSite(swapped, "2026-11-29 00:00:00").get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
+    for (const id of ["wp::unit::U1", "wp::unit::U2"]) {
+      const e = res.manifest.docs[id]!;
+      expect(versionFor(await readFile(docPath(dir, e.path), "utf8"))).toBe(e.file);
+    }
+    expect((await readdir(join(dir, "docs", "test-marines", "units"))).length).toBe(220);
+  });
+
   it("only talks to wahapedia.ru", async () => {
     const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
     const get = (async (url: string) => ({ ok: true, status: 200, url: "https://evil.example/x", text: async () => "" }) as Response) as typeof fetch;
@@ -276,16 +310,17 @@ describe("reconcile", () => {
   it("writes new, changed and revived rows, and removes rows no longer in the manifest", async () => {
     const { store, calls } = memoryStore([row("a"), row("b", "old"), row("c", "f-c", "2026-11-01"), row("x"), ...["p", "q", "r", "s", "t", "u", "v", "w", "y", "z", "zz", "zzz"].map((id) => row(id))]);
     const m = manifest(["a", "b", "c", "d", "p", "q", "r", "s", "t", "u", "v", "w", "y", "z", "zz", "zzz"]);
-    expect(await reconcile(m, store, "now")).toEqual({ upserted: 3, removed: 1 });
+    expect(await reconcile(m, store, "now")).toEqual({ upserted: 3, removed: 1, heldBack: 0 });
     expect(calls.upserted.sort()).toEqual(["b", "c", "d"]);
     expect(calls.removed).toEqual(["x"]);
   });
 
-  it("refuses to remove a large share of documents unless forced", async () => {
+  it("holds back removing a large share of documents unless forced, but still writes new ones", async () => {
     const { store, calls } = memoryStore(["a", "b", "c", "d", "e"].map((id) => row(id)));
-    await expect(reconcile(manifest(["a"]), store, "now")).rejects.toThrow(/not removing any/);
+    expect(await reconcile(manifest(["a", "n"]), store, "now")).toEqual({ upserted: 1, removed: 0, heldBack: 4 });
+    expect(calls.upserted).toEqual(["n"]);
     expect(calls.removed).toEqual([]);
-    expect(await reconcile(manifest(["a"]), store, "now", true)).toEqual({ upserted: 0, removed: 4 });
+    expect(await reconcile(manifest(["a"]), store, "now", true)).toEqual({ upserted: 0, removed: 4, heldBack: 0 });
   });
 });
 
