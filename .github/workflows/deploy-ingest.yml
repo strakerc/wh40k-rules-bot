@@ -1,19 +1,11 @@
-# Deploys the ingest Worker (the 6-hourly check of the downloads page) after every merge to main that
-# changes it, then checks it and rolls back if the new version is unhealthy. Same approval and checks as
-# deploy-bot.yml: every merge has already passed code review, security review and CI.
+# Deploys the ingest Worker (the 6-hourly check of the downloads page) when started by hand from the Actions
+# tab (Run workflow), then checks it and rolls back if the new version is unhealthy. Unlike the bot, it doesn't
+# deploy on merge: the user approved automatic deploys for the bot only.
 #
 # Needs the repo secret CLOUDFLARE_API_TOKEN (account 7a560783eb547bf830dbcb92eb07a7aa). Without it the
 # job only warns and deploys nothing.
 name: Deploy ingest
 on:
-  push:
-    branches: [main]
-    paths:
-      - "workers/ingest/**"
-      - "migrations/**"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/deploy-ingest.yml"
   workflow_dispatch:
 concurrency:
   group: deploy-ingest
