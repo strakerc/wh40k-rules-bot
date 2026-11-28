@@ -328,15 +328,19 @@ async function showCard(
 }
 
 /**
- * Marks the card shown, then lets answers use the note. If marking fails the reply stays correction_unshown,
- * and a later run finds the card and indexes the note then. If the reply is gone, its author asked to be
- * forgotten meanwhile, and the note is rejected instead (rejected notes are never used). Up to two queries.
+ * The card is up: lets answers use the note, then marks the reply done. Until both have worked the reply stays
+ * correction_unshown, and a later run finds the card and tries again (a failed index counts as an attempt).
+ * If the reply is gone, its author asked to be forgotten meanwhile: the note is rejected and taken out of the
+ * index again (rejected notes are never used). Up to two queries.
  */
 async function cardShown(d: FeedbackDeps, r: ReplyToSort, id: number, correction: string): Promise<void> {
-  if (await d.feedback.markReply(r.message_id, "correction", d.now(), id)) {
-    await indexNote(d, id, r.question, correction);
-  } else {
+  if (!(await indexNote(d, id, r.question, correction))) {
+    await cardFailed(d, r.message_id, id);
+    return;
+  }
+  if (!(await d.feedback.markReply(r.message_id, "correction", d.now(), id))) {
     await d.store.reviewCorrection(id, "rejected", "forgotten", d.now());
+    await d.search.deleteNote(id).catch((err) => log("note_delete_failed", { id, error: String(err) }));
   }
 }
 
@@ -386,10 +390,12 @@ async function cardFailed(d: FeedbackDeps, replyId: string, id: number): Promise
   if ((await d.feedback.replySortFailed(replyId)) >= MAX_SORT_ATTEMPTS) log("correction_card_given_up", { id, reply: replyId });
 }
 
-async function indexNote(d: FeedbackDeps, id: number, question: string, correction: string): Promise<void> {
+async function indexNote(d: FeedbackDeps, id: number, question: string, correction: string): Promise<boolean> {
   try {
     await d.search.upsertNote(id, await d.search.embed(noteEmbeddingText(question, correction)));
+    return true;
   } catch (err) {
     log("note_index_failed", { id, error: String(err) });
+    return false;
   }
 }

@@ -9,7 +9,7 @@
 // if GitHub can't be read it writes an empty list, and the changes are announced on a later deploy.
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { extractNote, type ReleaseNotesFile } from "../src/releaseNotes.ts";
+import { extractNote, undone, type ReleaseNotesFile } from "../src/releaseNotes.ts";
 
 const OUT = "workers/bot/src/release-notes.json";
 const MAX_ITEMS = 20;
@@ -55,34 +55,18 @@ function touchesBot(commit: string): boolean {
   }
 }
 
-/**
- * Commits whose change is undone at head: reverted by a later commit ("This reverts commit <sha>", as GitHub's
- * Revert button writes), unless that revert was itself reverted (the change landed again).
- */
-function revertedCommits(head: string, sinceIso: string): string[] {
+/** Commits up to head since the cutoff, with their messages. */
+function commitsSince(head: string, sinceIso: string): { sha: string; body: string }[] {
   let log: string;
   try {
     log = git(["log", `--since=${sinceIso}`, "--format=%H%x00%B%x1e", head]);
   } catch {
     return [];
   }
-  const reverts = new Map<string, string[]>(); // commit -> the commits it reverts
-  for (const entry of log.split("\x1e")) {
+  return log.split("\x1e").flatMap((entry) => {
     const [sha, body = ""] = entry.trim().split("\x00");
-    if (!sha) continue;
-    reverts.set(sha.toLowerCase(), [...body.matchAll(/This reverts commit ([0-9a-f]{7,40})/gi)].map((m) => m[1]!.toLowerCase()));
-  }
-  const same = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
-  const memo = new Map<string, boolean>();
-  // Undone if some revert of it is itself still in effect. Reverts always come later, so this ends.
-  const undone = (target: string): boolean => {
-    if (memo.has(target)) return memo.get(target)!;
-    memo.set(target, false);
-    const result = [...reverts].some(([sha, targets]) => targets.some((t) => same(t, target)) && !undone(sha));
-    memo.set(target, result);
-    return result;
-  };
-  return [...new Set([...reverts.values()].flat())].filter(undone);
+    return sha ? [{ sha: sha.toLowerCase(), body }] : [];
+  });
 }
 
 async function collect(): Promise<ReleaseNotesFile> {
@@ -102,9 +86,21 @@ async function collect(): Promise<ReleaseNotesFile> {
     if (batch.length < 100 || Date.parse(batch.at(-1)!.updated_at) < cutoff) break;
   }
   const head = process.env.GITHUB_SHA || "HEAD";
-  const reverted = revertedCommits(head, new Date(cutoff).toISOString());
-  const isReverted = (p: Pull) => reverted.some((r) => p.merge_commit_sha!.toLowerCase().startsWith(r));
   const merged = pulls.filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head));
+  // Who reverts what, among changes in this deploy: GitHub's Revert writes "This reverts commit <sha>" in the
+  // commit and "Reverts owner/repo#N" in the PR. Commits are named by their PR where there is one.
+  const node = (sha: string) => {
+    const p = merged.find((m) => m.merge_commit_sha!.toLowerCase().startsWith(sha) || sha.startsWith(m.merge_commit_sha!.toLowerCase()));
+    return p ? `pr:${p.number}` : `c:${sha}`;
+  };
+  const reverts = new Map<string, string[]>();
+  const add = (by: string, targets: string[]) => reverts.set(by, [...(reverts.get(by) ?? []), ...targets]);
+  for (const c of commitsSince(head, new Date(cutoff).toISOString())) {
+    add(node(c.sha), [...c.body.matchAll(/This reverts commit ([0-9a-f]{7,40})/gi)].map((m) => node(m[1]!.toLowerCase())));
+  }
+  for (const p of merged) add(`pr:${p.number}`, [...(p.body ?? "").matchAll(/^Reverts [\w.-]+\/[\w.-]+#(\d+)/gim)].map((m) => `pr:${m[1]}`));
+  const gone = undone(reverts);
+  const isReverted = (p: Pull) => gone.has(`pr:${p.number}`);
   const silent: number[] = [];
   const all = merged
     .filter((p) => touchesBot(p.merge_commit_sha!))

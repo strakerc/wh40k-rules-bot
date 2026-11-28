@@ -344,6 +344,28 @@ describe("collectFeedback", () => {
     expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
   });
 
+  it("keeps the card waiting when the note can't be indexed, and finishes once it can", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
+    let fail = true;
+    const upsert = f.search.upsertNote.bind(f.search);
+    f.search.upsertNote = async (...a: Parameters<typeof upsert>) => { if (fail) throw new Error("AI busy"); return upsert(...a); };
+    const post = f.api.postMessage.bind(f.api);
+    f.api.postMessage = async (c, b: any) => {
+      const res = await post(c, b);
+      f.api.channel.push(msg("102", { author: { id: "app1", username: "40k Rules", bot: true }, type: 19, components: b.components }));
+      return res;
+    };
+    f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction_unshown", attempts: 1 });
+    f.feedback.notes.set(1, { correction: "Lone Operative only works beyond 12 inches.", reference: null, author_name: "Bob" });
+    fail = false;
+    await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(f.api.posted).toHaveLength(1);
+    expect(f.search.upserted).toEqual([1]);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
+  });
+
   it("stops trying a review card after three failures", async () => {
     const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
     f.api.postMessage = async () => { throw new DiscordHttpError(403, "Missing Permissions"); };

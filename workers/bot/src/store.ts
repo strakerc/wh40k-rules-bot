@@ -159,7 +159,11 @@ export function d1Store(db: D1Database): Store {
 
     async reviewCorrection(id, status, reviewerId, at) {
       await db
-        .prepare("UPDATE bot_corrections SET status = ?2, reviewed_by = ?3, reviewed_at = ?4 WHERE id = ?1")
+        // A note its author withdrew (they asked to be forgotten) stays rejected.
+        .prepare(
+          `UPDATE bot_corrections SET status = ?2, reviewed_by = ?3, reviewed_at = ?4
+           WHERE id = ?1 AND NOT (status = 'rejected' AND COALESCE(reviewed_by, '') = 'forgotten')`,
+        )
         .bind(id, status, reviewerId, at)
         .run();
     },

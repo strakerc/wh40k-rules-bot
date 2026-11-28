@@ -45,3 +45,21 @@ export function extractNote(body: string | null | undefined): string | null {
 export function isSilent(note: string): boolean {
   return SILENT.has(note.replace(/[*_`~>.!\s]/g, "").toLowerCase());
 }
+
+/**
+ * What is undone at head, given who reverts what (node -> the nodes it reverts; nodes are PRs or commits).
+ * A change is undone when a revert of it is itself still in effect, so a revert that was reverted
+ * (the change landed again) doesn't count.
+ */
+export function undone(reverts: Map<string, string[]>): Set<string> {
+  const memo = new Map<string, boolean>();
+  const isUndone = (target: string): boolean => {
+    const known = memo.get(target);
+    if (known !== undefined) return known;
+    memo.set(target, false); // a cycle can't happen in history, but never loop
+    const result = [...reverts].some(([by, targets]) => by !== target && targets.includes(target) && !isUndone(by));
+    memo.set(target, result);
+    return result;
+  };
+  return new Set([...new Set([...reverts.values()].flat())].filter(isUndone));
+}

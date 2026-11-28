@@ -255,6 +255,20 @@ describe("corrections", () => {
     expect(f.store.corrections.get(id)!.status).toBe("verified");
   });
 
+  it("keeps a note withdrawn by its forgotten author rejected, and retires its buttons", async () => {
+    const f = fakeDeps({ judgeRoleId: "judges" });
+    const id = await f.store.addCorrection({
+      answerId: null, question: "q", correction: "fix", reference: null, authorId: "u1", authorName: "A",
+      docVersions: {}, createdAt: "x",
+    });
+    Object.assign(f.store.corrections.get(id)!, { status: "rejected", reviewed_by: "forgotten" });
+    const res = await body(await handle(interaction({ type: 3, data: { custom_id: Ids.verify(id) },
+      member: { user: { id: "j", username: "j" }, roles: ["judges"], permissions: "0" } }), f.deps));
+    expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
+    expect(res.data.components[0].components[0]).toMatchObject({ label: "Withdrawn by its author", disabled: true });
+    expect(f.store.corrections.get(id)!.status).toBe("rejected");
+  });
+
   it("records votes, one per member", async () => {
     const f = await answered();
     await handle(interaction({ type: 3, data: { custom_id: Ids.voteUp("int1") } }), f.deps);

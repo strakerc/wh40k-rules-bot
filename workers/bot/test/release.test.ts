@@ -4,7 +4,7 @@ import {
   announceReleases, bannedWordsIn, buildReleasePrompt, checkPost, MAX_ATTEMPTS, mentionedIds, noteForPrompt, parsePost, NotSentError,
   type CastMember, type ReleaseDeps,
 } from "../src/release";
-import { extractNote, isSilent, type ReleaseItem } from "../src/releaseNotes";
+import { extractNote, isSilent, undone, type ReleaseItem } from "../src/releaseNotes";
 import { liveLongEnough, rosterCast } from "../src/scheduled";
 
 const GOOD = [
@@ -253,6 +253,18 @@ describe("announceReleases", () => {
     expect((await announceReleases(f.d)).status).toBe("dry_run");
     expect(f.store.rows.get(8)?.status).toBe("dry_run");
     expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
+  });
+});
+
+describe("undone", () => {
+  it("counts a reverted change as undone unless the revert was itself reverted", () => {
+    const reverts = new Map([
+      ["pr:11", ["pr:10"]], // #11 reverts #10
+      ["pr:12", ["pr:11"]], // #12 reverts #11: #10 is live again
+      ["c:abc", ["pr:20"]], // a direct revert of #20
+      ["pr:30", []],
+    ]);
+    expect(undone(reverts)).toEqual(new Set(["pr:11", "pr:20"]));
   });
 });
 
