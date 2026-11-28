@@ -57,10 +57,15 @@ function pickedWho(i: Interaction): Who | "bot" | null {
   return { id: u.id, username: u.username, globalName: u.global_name, nick: i.data?.resolved?.members?.[u.id]?.nick };
 }
 
+/** Names are typed by members, so Markdown in them must not restyle the rest of the message. */
+function escapeMd(s: string): string {
+  return s.replace(/([\\*_~`|>#\[\]()-])/g, "\\$1");
+}
+
 function nameLine(p: MemberProfile): string {
-  const real = p.realName ?? "real name not set";
+  const real = p.realName ? escapeMd(p.realName) : "real name not set";
   const discord = p.displayName ?? p.username;
-  return `**${real}**${discord ? ` · Discord: ${discord}` : ""}`;
+  return `**${real}**${discord ? ` · Discord: ${escapeMd(discord)}` : ""}`;
 }
 
 /** Tidbits per page of /me show and /roster show, so every # always fits in one message. */
@@ -88,24 +93,23 @@ export function renderProfile(p: MemberProfile | null, viewer: "self" | "admin",
   return truncate([head, ...(lines.length ? lines : ["No tidbits yet."])].join("\n"), MESSAGE_LIMIT - footer.length) + footer;
 }
 
-export function renderList(all: MemberProfile[]): string {
+const LIST_PAGE = 30;
+
+export function renderList(all: MemberProfile[], page = 1): string {
   if (!all.length) return "The roster is empty. Use `/roster sync` to add everyone in the server.";
-  const lines = all.map((p) => `${nameLine(p)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`);
-  let out = `**Roster (${all.length})**`;
-  for (const [n, line] of lines.entries()) {
-    const last = n === lines.length - 1;
-    const more = last ? "" : `\n…and ${lines.length - n} more`;
-    if (out.length + 1 + line.length + more.length > MESSAGE_LIMIT) return out + `\n…and ${lines.length - n} more`;
-    out += `\n${line}`;
-  }
-  return out;
+  const pages = Math.ceil(all.length / LIST_PAGE);
+  const n = Math.min(Math.max(1, Math.floor(page) || 1), pages);
+  const lines = all.slice((n - 1) * LIST_PAGE, n * LIST_PAGE)
+    .map((p) => truncate(`${nameLine(p)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`, 60));
+  const footer = pages > 1 ? `\nPage ${n} of ${pages}. Add \`page:\` to see the others.` : "";
+  return truncate(`**Roster (${all.length})**\n${lines.join("\n")}`, MESSAGE_LIMIT - footer.length) + footer;
 }
 
 function writeReply(res: WriteResult, done: string): Response {
   if (res.ok) return ephemeral(done);
   switch (res.reason) {
     case "forgotten": return ephemeral("They asked the bot to forget them, so nothing can be added unless they add it themselves with `/me`.");
-    case "full": return ephemeral(`That's already ${LIMITS.tidbitsPerMember} tidbits. Remove one first.`);
+    case "full": return ephemeral(`That's already ${LIMITS.tidbitsPerMember} tidbits added this way for them. Remove one first.`);
     case "duplicate": return ephemeral("That tidbit is already on record.");
   }
 }
@@ -123,7 +127,7 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
   if (!canManageServer(i)) return ephemeral("Only server admins (Manage Server) can edit the roster.");
   const sub = subcommand(i);
   const now = deps.now();
-  if (sub === "list") return ephemeral(renderList(await deps.members.list()));
+  if (sub === "list") return ephemeral(renderList(await deps.members.list(), Number(option(i, "page") ?? 1)));
   if (sub === "sync") return syncCommand(i, deps);
 
   const who = pickedWho(i);
@@ -153,7 +157,7 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
 
 function syncCommand(i: Interaction, deps: RosterDeps): Response {
   const sync = deps.syncMembers;
-  if (!sync) return ephemeral("The bot token isn't set up, so the bot can't read the member list.");
+  if (!sync) return ephemeral("The bot can't read the member list: DISCORD_BOT_TOKEN and ALLOWED_GUILD_ID both need to be set.");
   // Reading the member list can outlast Discord's 3-second reply window, so answer "thinking…" first.
   deps.defer(
     sync()
@@ -197,7 +201,7 @@ function forgetPrompt(i: Interaction): Response {
   return json({
     type: ResponseType.CHANNEL_MESSAGE,
     data: {
-      content: "This wipes your real name and every tidbit about you, and stops admins and the bot from adding more. You can still add things yourself later with `/me`. Go ahead?",
+      content: "This wipes your real name and every tidbit about you, and stops admins and the bot from adding more. The bot keeps only a scrambled fingerprint of each wiped tidbit, so the admin's list can't add it back. You can still add things yourself later with `/me`. Go ahead?",
       flags: MessageFlags.EPHEMERAL,
       allowed_mentions: NO_MENTIONS,
       components: [{ type: 1, components: [{ type: 2, style: 4, label: "Yes, forget me", custom_id: Ids.forgetConfirm(invoker(i).id) }] }],

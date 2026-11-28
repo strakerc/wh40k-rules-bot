@@ -3,7 +3,7 @@ import { Ids } from "../src/commands";
 import { ADMINISTRATOR, listGuildMembers, MANAGE_GUILD, ResponseType, type Interaction } from "../src/discord";
 import { handle } from "../src/handlers";
 import { realNameFrom, type Who } from "../src/members";
-import { parseCsv, SHEET_SYNC_SQL, SHEET_UNMATCHED_SQL, sheetRows } from "../src/sheet";
+import { parseCsv, SHEET_SYNC_SQL, SHEET_UNMATCHED_SQL, sheetRows, withKeys } from "../src/sheet";
 import { syncCommands, syncMembers } from "../src/sync";
 import { body, fakeDeps, interaction } from "./fakes";
 
@@ -199,7 +199,7 @@ describe("/roster", () => {
 
   it("sync says so when there is no bot token", async () => {
     const f = fakeDeps();
-    expect(await content(await handle(asAdmin(command("roster", "sync")), f.deps))).toContain("bot token isn't set up");
+    expect(await content(await handle(asAdmin(command("roster", "sync")), f.deps))).toContain("DISCORD_BOT_TOKEN and ALLOWED_GUILD_ID");
   });
 });
 
@@ -314,8 +314,8 @@ describe("the admin's Google Sheet", () => {
     expect(errors).toEqual(['Row 4: "1.00E+17" isn\'t a Discord user id.']);
   });
 
-  function applySheet(f: ReturnType<typeof fakeDeps>, csv: string, at: string) {
-    const json = JSON.stringify(sheetRows(csv).rows);
+  async function applySheet(f: ReturnType<typeof fakeDeps>, csv: string, at: string) {
+    const json = JSON.stringify(await withKeys(sheetRows(csv).rows));
     for (const sql of SHEET_SYNC_SQL) f.raw.prepare(sql).run(json, at);
   }
 
@@ -331,7 +331,7 @@ describe("the admin's Google Sheet", () => {
     const unmatched = f.raw.prepare(SHEET_UNMATCHED_SQL).all(JSON.stringify(sheetRows(sheet).rows));
     expect(unmatched).toEqual([{ id: "100000000000000099" }]);
 
-    applySheet(f, sheet, "2026-11-28T01:00:00.000Z");
+    await applySheet(f, sheet, "2026-11-28T01:00:00.000Z");
     expect(await f.members.get("100000000000000099")).toBeNull();
     let alex = await f.members.get(ALEX.id);
     expect(alex?.tidbits.map((t) => [t.text, t.source])).toEqual([
@@ -342,7 +342,7 @@ describe("the admin's Google Sheet", () => {
     expect(await f.members.get(GONE.id)).toMatchObject({ forgotten: true, realName: null, tidbits: [] });
 
     // Editing the sheet and syncing again replaces, rather than adds to, the sheet's tidbits.
-    applySheet(f, `Discord ID,Real name,Tidbit 1,Tidbit 2\r\n${ALEX.id},Alexander,only this one,MY OWN WORDS`, "2026-11-28T02:00:00.000Z");
+    await applySheet(f, `Discord ID,Real name,Tidbit 1,Tidbit 2\r\n${ALEX.id},Alexander,only this one,MY OWN WORDS`, "2026-11-28T02:00:00.000Z");
     alex = await f.members.get(ALEX.id);
     expect(alex?.realName).toBe("Alexander");
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["my own words", "only this one"]);
@@ -352,10 +352,10 @@ describe("the admin's Google Sheet", () => {
     const f = fakeDeps();
     await f.members.syncServer([ALEX], NOW);
     const csv = `Discord ID,Tidbit 1,Tidbit 2\r\n${ALEX.id},one,two`;
-    applySheet(f, csv, "2026-11-28T01:00:00.000Z");
+    await applySheet(f, csv, "2026-11-28T01:00:00.000Z");
     const before = (await f.members.get(ALEX.id))!.tidbits.map((t) => t.id);
-    applySheet(f, csv, "2026-11-28T01:00:00.000Z");
-    applySheet(f, `Discord ID,Tidbit 1,Tidbit 2\r\n${ALEX.id},two,three`, "2026-11-28T02:00:00.000Z");
+    await applySheet(f, csv, "2026-11-28T01:00:00.000Z");
+    await applySheet(f, `Discord ID,Tidbit 1,Tidbit 2\r\n${ALEX.id},two,three`, "2026-11-28T02:00:00.000Z");
     const after = (await f.members.get(ALEX.id))!.tidbits;
     expect(after.map((t) => t.text)).toEqual(["two", "three"]);
     expect(after[0]!.id).toBe(before[1]);
@@ -365,7 +365,7 @@ describe("the admin's Google Sheet", () => {
     const f = fakeDeps();
     await f.members.syncServer([ALEX], NOW);
     const cells = Array.from({ length: 30 }, (_, n) => `s${n}`);
-    applySheet(f, `Discord ID,${cells.map((_, n) => `Tidbit ${n}`).join(",")}\r\n${ALEX.id},${cells.join(",")}`, NOW);
+    await applySheet(f, `Discord ID,${cells.map((_, n) => `Tidbit ${n}`).join(",")}\r\n${ALEX.id},${cells.join(",")}`, NOW);
     expect((await f.members.addTidbit(ALEX, "from roster", "admin", "a", NOW)).ok).toBe(true);
   });
 
@@ -373,10 +373,10 @@ describe("the admin's Google Sheet", () => {
     const f = fakeDeps();
     await f.members.syncServer([ALEX], NOW);
     const csv = `Discord ID,Real name,Tidbit 1\r\n${ALEX.id},Alexander,embarrassing`;
-    applySheet(f, csv, "2026-11-28T01:00:00.000Z");
+    await applySheet(f, csv, "2026-11-28T01:00:00.000Z");
     await f.members.forget(ALEX.id, NOW);
     await f.members.addTidbit(ALEX, "paints Ultramarines", "self", ALEX.id, NOW);
-    applySheet(f, csv, "2026-11-28T02:00:00.000Z");
+    await applySheet(f, csv, "2026-11-28T02:00:00.000Z");
     const alex = await f.members.get(ALEX.id);
     expect(alex?.realName).toBeNull();
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["paints Ultramarines"]);
@@ -388,7 +388,7 @@ describe("the admin's Google Sheet", () => {
     await f.members.forget(ALEX.id, NOW);
     await f.members.addTidbit(ALEX, "back again", "self", ALEX.id, NOW);
     await f.members.syncServer([ALEX], NOW);
-    applySheet(f, `Discord ID,Real name\r\n${ALEX.id},Alexander`, NOW);
+    await applySheet(f, `Discord ID,Real name\r\n${ALEX.id},Alexander`, NOW);
     expect((await f.members.get(ALEX.id))?.realName).toBeNull();
   });
 
@@ -398,12 +398,14 @@ describe("the admin's Google Sheet", () => {
     const own = await f.members.addTidbit(ALEX, "paints badly", "self", ALEX.id, NOW);
     await f.members.setRealName(ALEX, "Alexandra", "admin", NOW);
     const csv = `Discord ID,Real name,Tidbit 1\r\n${ALEX.id},Alex,Paints Badly`;
-    applySheet(f, csv, NOW);
+    await applySheet(f, csv, NOW);
     await f.members.removeTidbit(ALEX.id, own.ok ? own.id : 0, NOW);
-    applySheet(f, csv, NOW);
+    await applySheet(f, csv, NOW);
     const alex = await f.members.get(ALEX.id);
     expect(alex?.tidbits).toEqual([]);
     expect(alex?.realName).toBe("Alexandra");
+    // Only a fingerprint of the removed text is kept.
+    expect(JSON.stringify(f.raw.prepare("SELECT * FROM bot_member_tidbit_removals").all())).not.toMatch(/paints/i);
   });
 
   it("keeps a name the member set themselves, and a sheet tidbit removed in Discord stays removed", async () => {
@@ -411,13 +413,13 @@ describe("the admin's Google Sheet", () => {
     await f.members.syncServer([ALEX], NOW);
     await f.members.setRealName(ALEX, "Al", "self", NOW);
     const csv = `Discord ID,Real name,Tidbit 1,Tidbit 2,Tidbit 3\r\n${ALEX.id},Alexander,keep,drop me,Drop Me`;
-    applySheet(f, csv, "2026-11-28T01:00:00.000Z");
+    await applySheet(f, csv, "2026-11-28T01:00:00.000Z");
     let alex = await f.members.get(ALEX.id);
     expect(alex?.realName).toBe("Al");
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["keep", "drop me"]);
 
     await f.members.removeTidbit(ALEX.id, alex!.tidbits[1]!.id, NOW);
-    applySheet(f, csv, "2026-11-28T02:00:00.000Z");
+    await applySheet(f, csv, "2026-11-28T02:00:00.000Z");
     alex = await f.members.get(ALEX.id);
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["keep"]);
   });

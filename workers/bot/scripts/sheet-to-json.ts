@@ -1,7 +1,7 @@
 // Turns the roster sheet's CSV export into the rows SHEET_SYNC_SQL takes as ?1.
 // Usage: node workers/bot/scripts/sheet-to-json.ts roster.csv > rows.json   (problems are printed to stderr)
 import { readFileSync } from "node:fs";
-import { sheetRows } from "../src/sheet.ts";
+import { sheetRows, withKeys } from "../src/sheet.ts";
 
 const path = process.argv[2];
 if (!path) {
@@ -20,4 +20,4 @@ if (!rows.length) {
   process.exit(1);
 }
 console.error(`${rows.length} members, ${rows.reduce((n, r) => n + r.tidbits.length, 0)} tidbits.`);
-console.log(JSON.stringify(rows));
+console.log(JSON.stringify(await withKeys(rows)));

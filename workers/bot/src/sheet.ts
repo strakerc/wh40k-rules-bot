@@ -1,17 +1,24 @@
 // Sync from the admin's private Google Sheet into the roster.
 //
 // The sheet lives only in the admin's Google Drive. Claude exports it as CSV, turns it into rows with
-// scripts/sheet-to-json.ts, then against D1, with ?1 = the rows as JSON and ?2 = now:
+// scripts/sheet-to-json.ts (sheetRows + withKeys), then against D1, with ?1 = the rows as JSON and ?2 = now:
 //   1. SHEET_UNMATCHED_SQL lists sheet ids that aren't on the roster (a mistyped or number-mangled id). Report them.
 //   2. SHEET_SYNC_SQL, in order.
 // The sheet is the source of truth for the real names it fills in and for every tidbit it added (source_ref 'sheet').
 
-import { LIMITS } from "./members.ts";
+import { LIMITS, tidbitKey } from "./members.ts";
 
 export interface SheetRow {
   id: string;
   name: string | null;
   tidbits: string[];
+  /** tidbitKey() of each tidbit, in the same order, to match against removals. Filled by withKeys(). */
+  keys?: string[];
+}
+
+/** Adds each tidbit's fingerprint, which SHEET_SYNC_SQL needs to skip tidbits removed in Discord. */
+export async function withKeys(rows: SheetRow[]): Promise<SheetRow[]> {
+  return Promise.all(rows.map(async (r) => ({ ...r, keys: await Promise.all(r.tidbits.map(tidbitKey)) })));
 }
 
 const DISCORD_ID = /^\d{17,20}$/;
@@ -116,6 +123,8 @@ export const SHEET_SYNC_SQL = [
    JOIN bot_members m ON m.user_id = json_extract(j.value, '$.id') AND m.forgotten = 0
    JOIN json_each(j.value, '$.tidbits') t
    WHERE NOT EXISTS (SELECT 1 FROM bot_member_tidbits x WHERE x.member_id = m.id AND lower(x.text) = lower(t.value))
-     AND NOT EXISTS (SELECT 1 FROM bot_member_tidbit_removals r WHERE r.member_id = m.id AND r.text_lower = lower(t.value))
+     AND NOT EXISTS (
+       SELECT 1 FROM bot_member_tidbit_removals r
+       WHERE r.member_id = m.id AND r.text_key = json_extract(j.value, '$.keys[' || t.key || ']'))
    ORDER BY j.key, t.key`,
 ] as const;

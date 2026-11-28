@@ -24,12 +24,13 @@ CREATE TABLE bot_member_tidbits (
 );
 CREATE INDEX bot_member_tidbits_member ON bot_member_tidbits (member_id);
 
--- Sheet tidbits someone removed with /me remove or /roster remove, so the next sheet sync doesn't bring them back.
+-- Tidbits removed with /me remove, /roster remove or /forget-me, so the admin's sheet can't bring them back.
+-- Only a fingerprint is kept (tidbitKey in src/members.ts), never the text.
 CREATE TABLE bot_member_tidbit_removals (
   member_id     INTEGER NOT NULL REFERENCES bot_members (id) ON DELETE CASCADE,
-  text_lower    TEXT NOT NULL,
+  text_key      TEXT NOT NULL,
   removed_at    TEXT NOT NULL,
-  PRIMARY KEY (member_id, text_lower)
+  PRIMARY KEY (member_id, text_key)
 );
 
 -- What the Worker last registered as slash commands, so the scheduled sync only calls Discord when commands.ts changes.

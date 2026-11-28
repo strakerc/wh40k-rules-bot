@@ -47,7 +47,7 @@ export const commands = [
       { name: "add", description: "Add a tidbit about a member", type: SUB, options: [member, tidbit("Something the bot can tease them about")] },
       { name: "remove", description: "Remove one of a member's tidbits", type: SUB, options: [member, position] },
       { name: "show", description: "Show what the bot knows about a member", type: SUB, options: [member, page] },
-      { name: "list", description: "List everyone on the roster", type: SUB },
+      { name: "list", description: "List everyone on the roster", type: SUB, options: [page] },
       { name: "sync", description: "Add everyone in the server to the roster and refresh their names", type: SUB },
     ],
   },

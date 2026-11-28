@@ -69,6 +69,15 @@ export interface MemberStore {
   forget(userId: string, now: string): Promise<void>;
 }
 
+/**
+ * Fingerprint of a tidbit's text (SHA-256 of it trimmed and lowercased), kept after a removal so the admin's sheet
+ * can't re-add it, without keeping the words themselves.
+ */
+export async function tidbitKey(text: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text.trim().toLowerCase()));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export function displayOf(who: Who): string {
   return who.nick || who.globalName || who.username;
 }
@@ -278,22 +287,26 @@ export function d1MemberStore(db: D1Database): MemberStore {
       const del = db.prepare("DELETE FROM bot_member_tidbits WHERE id = ?1").bind(t.id);
       // Remember the removal, whatever the source, so the admin's sheet can't bring the same text back.
       await db.batch([
-        db.prepare("INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_lower, removed_at) VALUES (?1, lower(?2), ?3)")
-          .bind(t.member_id, t.text, now),
+        db.prepare("INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_key, removed_at) VALUES (?1, ?2, ?3)")
+          .bind(t.member_id, await tidbitKey(t.text), now),
         del,
       ]);
       return true;
     },
 
     async forget(userId, now) {
+      const { results: wiped } = await db
+        .prepare("SELECT t.member_id, t.text FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id WHERE m.user_id = ?1")
+        .bind(userId)
+        .all<{ member_id: number; text: string }>();
+      // If they come back with /me later, the admin's sheet must not refill what they wiped: keep fingerprints only.
+      const keys = await Promise.all(wiped.map(async (t) => ({ m: t.member_id, k: await tidbitKey(t.text) })));
       // Keep a bare row with the opt-out so a later server sync or the sheet can't bring them back.
       await db.batch([
-        // If they come back with /me later, the admin's sheet must not refill what they wiped.
         db.prepare(
-          `INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_lower, removed_at)
-           SELECT t.member_id, lower(t.text), ?2 FROM bot_member_tidbits t JOIN bot_members m ON m.id = t.member_id
-           WHERE m.user_id = ?1`,
-        ).bind(userId, now),
+          `INSERT OR REPLACE INTO bot_member_tidbit_removals (member_id, text_key, removed_at)
+           SELECT json_extract(value, '$.m'), json_extract(value, '$.k'), ?2 FROM json_each(?1)`,
+        ).bind(JSON.stringify(keys), now),
         db.prepare("DELETE FROM bot_member_tidbits WHERE member_id IN (SELECT id FROM bot_members WHERE user_id = ?1)").bind(userId),
         db.prepare(
           // real_name_source 'self' with no name: only the member can set a name again, never the sheet.
