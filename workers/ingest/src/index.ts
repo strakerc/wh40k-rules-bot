@@ -186,8 +186,17 @@ export default {
   async fetch(req, env) {
     const { pathname } = new URL(req.url);
     if (pathname === "/health") {
-      // One constant-cost query, so a version that can't reach its database doesn't pass the deploy's check.
-      const ok = await env.DB.prepare("SELECT 1 AS one").first<{ one: number }>().then((r) => r?.one === 1, () => false);
+      // One constant-cost query that names the Worker's own tables, so a version that can't reach its database, or
+      // whose migrations didn't land, doesn't pass the deploy's check.
+      let ok = false;
+      try {
+        const row = await env.DB.prepare(
+          "SELECT 1 AS one, (SELECT 1 FROM documents LIMIT 1) AS d, (SELECT 1 FROM index_jobs LIMIT 1) AS j, (SELECT 1 FROM sync_runs LIMIT 1) AS s",
+        ).first<{ one: number }>();
+        ok = row?.one === 1;
+      } catch {
+        ok = false;
+      }
       return Response.json({ ok, version: env.CF_VERSION_METADATA?.id ?? null }, { status: ok ? 200 : 503 });
     }
     if (!["/check", "/sync", "/index-status"].includes(pathname)) return new Response("Not found", { status: 404 });
