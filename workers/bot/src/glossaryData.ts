@@ -209,13 +209,13 @@ export const GROUPS: Group[] = [
   ]),
   characters("space-marines", [
     ["Lt", "Lieutenant"], ["Lieut", "Lieutenant"], ["Cpt", "Captain"], ["Capt", "Captain"], ["Libby", "Librarian"], ["Libbies", "Librarians"],
-    ["Chappy", "Chaplain"], ["Chappie", "Chaplain"], ["Apoth", "Apothecary"], ["Bobby G", "Roboute Guilliman"], ["Guilliman", "Roboute Guilliman"],
+    ["Chappy", "Chaplain"], ["Smash Captain", "Captain with a jump pack and a thunder hammer"], ["Chappie", "Chaplain"], ["Apoth", "Apothecary"], ["Bobby G", "Roboute Guilliman"], ["Guilliman", "Roboute Guilliman"],
   ]),
   units("space-wolves", [["TWC", "Thunderwolf Cavalry"], ["WGT", "Wolf Guard Terminators"]]),
   units("blood-angels", [["DC", "Death Company"], ["Sang Guard", "Sanguinary Guard"]]),
   units("dark-angels", [["DWK", "Deathwing Knights"], ["DWT", "Deathwing Terminators"], ["RWBK", "Ravenwing Black Knights"], ["ICC", "Inner Circle Companions"]]),
   units("black-templars", [["Crusaders", "Crusader Squad"], ["Sword Bros", "Sword Brethren"]]),
-  units("grey-knights", [["NDK", "Nemesis Dreadknight"], ["Dreadknight", "Nemesis Dreadknight"], ["GMNDK", "Grand Master in Nemesis Dreadknight"]]),
+  units("grey-knights", [["PAGK", "power-armoured Grey Knights (Strike Squads, Interceptors, Purifiers, Purgators)"], ["NDK", "Nemesis Dreadknight"], ["Dreadknight", "Nemesis Dreadknight"], ["GMNDK", "Grand Master in Nemesis Dreadknight"]]),
   units("adepta-sororitas", [
     ["BSS", "Battle Sister Squad"], ["Doms", "Dominion Squad"],
     ["Arcos", "Arco-flagellants"], ["PE", "Penitent Engines"], ["Vahl", "Morvenn Vahl"],
@@ -230,7 +230,7 @@ export const GROUPS: Group[] = [
     ["Cawl", "Belisarius Cawl"],
   ]),
   units("astra-militarum", [
-    ["LRBT", "Leman Russ Battle Tank"], ["Russ", "Leman Russ"], ["Russes", "Leman Russ tanks"], ["TC", "Tank Commander"],
+    ["LRBT", "Leman Russ Battle Tank"], ["Lemons", "Leman Russ tanks"], ["Russ", "Leman Russ"], ["Russes", "Leman Russ tanks"], ["TC", "Tank Commander"],
     ["Dorn", "Rogal Dorn Battle Tank"], ["Scions", "Tempestus Scions"], ["DKoK", "Death Korps of Krieg"], ["Cadians", "Cadian Shock Troops"],
     ["Catachans", "Catachan Jungle Fighters"], ["HWT", "Heavy Weapons Team"], ["Valk", "Valkyrie"], ["Lord Solar", "Lord Solar Leontus"],
     ["FRFSRF", "First Rank, Fire! Second Rank, Fire! (order)"],
@@ -244,7 +244,7 @@ export const GROUPS: Group[] = [
     ["Oblits", "Obliterators"], ["Mauler", "Maulerfiend"], ["MoP", "Master of Possession"],
     ["Zerkers", "Khorne Berzerkers"],
   ]),
-  units("death-guard", [
+  units("death-guard", [["DST", "Deathshroud Terminators"], 
     ["PM", "Plague Marines"], ["PBC", "Plagueburst Crawler"], ["MBH", "Myphitic Blight-hauler"], ["FBD", "Foetid Bloat-drone"],
     ["Blightlords", "Blightlord Terminators"], ["Pox", "Poxwalkers"], ["Poxies", "Poxwalkers"], ["Morty", "Mortarion"], ["LoC", "Lord of Contagion"],
   ]),
@@ -281,7 +281,7 @@ export const GROUPS: Group[] = [
   units("tyranids", [
     ["Gaunts", "Termagants or Hormagaunts"], ["Gants", "Termagants"], ["Termas", "Termagants"], ["Hormas", "Hormagaunts"],
     ["Stealers", "Genestealers"], ["Tfex", "Tyrannofex"], ["Tervi", "Tervigon"], ["Exo", "Exocrine"], ["Zoans", "Zoanthropes"], ["Neuro", "Neurothrope"], ["Fex", "Carnifex"], ["Fexes", "Carnifexes"], ["Swarmy", "The Swarmlord"],
-    ["Tyrant", "Hive Tyrant"], ["OOE", "Old One Eye"], ["Norn", "Norn Emissary or Norn Assimilator"], ["Von Ryans", "Von Ryan's Leapers"],
+    ["Tyrant", "Hive Tyrant"], ["Flyrant", "Winged Hive Tyrant"], ["Devilgants", "Termagants with devourers"], ["OOE", "Old One Eye"], ["Norn", "Norn Emissary or Norn Assimilator"], ["Von Ryans", "Von Ryan's Leapers"],
   ]),
   units("genestealer-cults", [
     ["Neos", "Neophyte Hybrids"], ["Purestrains", "Purestrain Genestealers"], ["Stealers", "Purestrain Genestealers"],
@@ -333,6 +333,24 @@ export const GROUPS: Group[] = [
       ["counts-as", "a model used to represent a different unit"], ["WYSIWYG", "what you see is what you get (models show their wargear)"],
       ["T1", "battle round 1"], ["T2", "battle round 2"], ["BR1", "battle round 1"], ["BR2", "battle round 2"],
       ["dakka", "shooting (lots of it)"], ["More Dakka", "More Dakka (shooting)"],
+      // From a research pass on 11th-edition coverage and community glossaries (2026-11-28).
+      ["beta strike", "holding back, then hitting hard on the second turn"], ["chaff", "cheap, expendable units"],
+      ["mulch", "cheap, expendable units"], ["bad touch", "charging a unit just to lock it in Engagement Range"],
+      ["wrapping", "surrounding a unit in Engagement Range so it can't Fall Back"], ["tarpit", "durable unit that ties enemies up in melee"],
+      ["daisy chain", "stretching a unit's models out in coherency to reach an aura or objective"],
+      ["daisy chaining", "stretching a unit's models out in coherency to reach an aura or objective"],
+      ["conga line", "stretching a unit's models out in coherency to reach an aura or objective"],
+      ["deathstar", "one very tough, heavily buffed unit or stack of units"], ["deathbrick", "one very tough, heavily buffed unit"],
+      ["slingshot", "using pile-in and consolidation moves to travel further"], ["slingshotting", "using pile-in and consolidation moves to travel further"],
+      ["zone control", "denying the enemy space on the board"], ["parking lot", "a deployment zone jammed with vehicles"],
+      ["walk-on", "arriving from Strategic Reserves at a battlefield edge"], ["toe-in", "a model touching terrain so it can draw line of sight through it"],
+      ["herohammer", "army built around characters"], ["fight on death", "an ability that lets models fight as they are destroyed"],
+      ["fight-on-death", "an ability that lets models fight as they are destroyed"], ["tabling", "destroying every enemy unit"],
+      ["tabled", "lost every unit"], ["bullet hell", "a very shooting-heavy game"], ["Lone Op", "Lone Operative"],
+      ["Dex", "codex"], ["RAW", "rules as written"], ["RAI", "rules as intended"], ["FLGS", "friendly local game store"],
+      ["RTT", "one-day tournament"], ["GT", "Grand Tournament"], ["TO", "tournament organiser"],
+      ["Tank Shock", "Crushing Impact (called Tank Shock in 10th edition)"], ["Grenade strat", "Explosives Stratagem (called Grenade in 10th edition)"],
+      ["Oath", "Oath of Moment (the 10th edition Space Marine army rule)"],
     ],
   },
   {
@@ -359,7 +377,7 @@ export const COMMON_WORDS = new Set([
   "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to", "too", "two", "up", "us", "use", "vs",
   "was", "way", "we", "well", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "yes", "you", "your",
   // Chat shorthand that looks like a term: "um", "ik" (I know), "ig" (I guess), "bs", "sm" (so much), "tc" (take care).
-  "um", "ik", "ig", "bs", "sm", "tc", "dw", "rp", "sh", "ss", "lol", "ty", "np", "gg", "ya", "ye", "oh", "ah", "eh",
+  "raw", "um", "ik", "ig", "bs", "sm", "tc", "dw", "rp", "sh", "ss", "lol", "ty", "np", "gg", "ya", "ye", "oh", "ah", "eh",
   // Everyday rules words: a member's term must never change how these read.
   "ability", "abilities", "advance", "army", "attack", "attacks", "battle", "charge", "command", "damage", "fight", "fights",
   "hit", "hits", "infantry", "leader", "model", "models", "monster", "move", "objective", "phase", "roll", "rule", "rules",
