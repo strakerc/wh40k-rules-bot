@@ -96,7 +96,7 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
       row.armies = /^\s*none\s*$/i.test(typed.replace(/,/g, "")) ? null : normalizeArmies(typed);
       const kept = row.armies?.split(", ").length ?? 0;
       const given = new Set(typed.split(/[,;\n\r]+/).map((a) => a.trim().replace(/\s+/g, " ").toLowerCase()).filter(Boolean)).size;
-      if (kept < given) errors.push(`Row ${line}: armies past ${LIMITS.armies} characters were left off.`);
+      if (row.armies && kept < given) errors.push(`Row ${line}: armies past ${LIMITS.armies} characters were left off.`);
     }
     rows.push(row);
   });

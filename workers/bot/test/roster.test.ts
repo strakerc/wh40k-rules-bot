@@ -525,7 +525,7 @@ describe("armies", () => {
       ]);
       expect(sheetRows(`Discord ID,Army 1,Army 2\r\n${ALEX.id},Orks,Necrons`).rows[0]?.armies).toBe("Orks, Necrons");
       expect(sheetRows(`Discord ID,Army,Armies list link\r\n${ALEX.id},Orks,https://x`).rows[0]?.armies).toBe("Orks");
-      expect(sheetRows(`Discord ID,Armies\r\n${ALEX.id},None`).rows[0]?.armies).toBeNull();
+      expect(sheetRows(`Discord ID,Armies\r\n${ALEX.id},None`)).toEqual({ rows: [{ id: ALEX.id, name: null, tidbits: [], armies: null }], errors: [] });
       expect(sheetRows(`Discord ID,Armies played,Army notes\r\n${ALEX.id},Orks,"loses a lot, https://x"`).rows[0]?.armies).toBe("Orks");
       expect(sheetRows(`Discord ID,Tidbit 1\r\n${ALEX.id},x`).rows[0]).not.toHaveProperty("armies");
     });
