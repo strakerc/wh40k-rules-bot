@@ -56,7 +56,7 @@ export function parseCsv(text: string): string[][] {
 
 /**
  * Reads the sheet's CSV export. Columns are found by header: "Discord ID", "Real name", any column whose header
- * starts with "Tidbit", and "Armies" (or "Army 1", "Army 2", ...). Other columns (username,
+ * starts with "Tidbit", and "Armies" (or "Army", "Armies played", "Army 1", "Army 2", ...). Other columns (username,
  * server name, notes) are for the admin and are ignored.
  */
 export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
@@ -67,8 +67,8 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
   const idCol = h.findIndex((s) => s === "discord id");
   const nameCol = h.findIndex((s) => s === "real name");
   const tidbitCols = h.flatMap((s, i) => (s.startsWith("tidbit") ? [i] : []));
-  // "Armies", "Armies played", "Army 1", "Army 2"; not "Army notes" or "Army list link".
-  const armyCols = h.flatMap((s, i) => (/^armies\b|^army\s*\d+$/.test(s) ? [i] : []));
+  // "Armies", "Army", "Armies played", "Army 1", "Army 2"; not "Army notes" or "Armies list link".
+  const armyCols = h.flatMap((s, i) => (/^arm(y|ies)(\s*\d+| played)?$/.test(s) ? [i] : []));
   if (idCol < 0) return { rows: [], errors: ['No "Discord ID" column.'] };
 
   const rows: SheetRow[] = [];
@@ -112,7 +112,7 @@ export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id F
  * Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone,
  * and so does a name set with /me or /roster name (only names from the sheet or from Discord brackets are replaced). A sheet tidbit someone removed in Discord stays removed.
  * Armies follow the same rule (only armies the sheet set are replaced), except that an empty Armies cell clears
- * armies the sheet set. A sheet with no Armies column leaves everyone's armies alone.
+ * armies the sheet set, and so does deleting the member's row. A sheet with no Armies column leaves everyone's armies alone.
  * Sheet tidbits are capped at 30 per member by sheetRows and don't count toward the /roster add limit.
  */
 export const SHEET_SYNC_SQL = [
@@ -133,6 +133,11 @@ export const SHEET_SYNC_SQL = [
    WHERE forgotten = 0 AND (armies_source IS NULL OR armies_source = 'sheet')
      AND user_id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_type(value, '$.armies') IS NOT NULL)
      AND armies IS NOT (SELECT json_extract(j.value, '$.armies') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id)`,
+  // Rows deleted from a sheet that has an Armies column take the armies the sheet gave them along.
+  `UPDATE bot_members SET armies = NULL, armies_source = NULL, updated_at = ?2
+   WHERE armies_source = 'sheet' AND forgotten = 0 AND ?2 IS NOT NULL
+     AND EXISTS (SELECT 1 FROM json_each(?1) WHERE json_type(value, '$.armies') IS NOT NULL)
+     AND user_id NOT IN (SELECT json_extract(value, '$.id') FROM json_each(?1))`,
   // Drop sheet tidbits that are no longer in the sheet (a cell or a whole row deleted).
   `DELETE FROM bot_member_tidbits
    WHERE source_ref = 'sheet' AND json_array_length(?1) > 0 AND ?2 IS NOT NULL

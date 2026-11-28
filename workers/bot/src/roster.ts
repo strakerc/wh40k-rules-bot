@@ -75,10 +75,11 @@ function nameLine(p: MemberProfile, max = 80): string {
   return `**${real}**${discord ? ` · Discord: ${safe(discord, max)}` : ""}`;
 }
 
-/** The typed armies option: "none" (or nothing) clears them. */
-function typedArmies(i: Interaction): string | null {
+/** The typed armies option: null for "none", which clears them; undefined when nothing usable was typed. */
+function typedArmies(i: Interaction): string | null | undefined {
   const text = option(i, "armies")?.trim() ?? "";
-  return /^(none|-)?$/i.test(text) ? null : normalizeArmies(text);
+  if (/^none$/i.test(text)) return null;
+  return normalizeArmies(text) ?? undefined;
 }
 
 function armiesLine(p: MemberProfile): string {
@@ -132,7 +133,9 @@ function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "
   switch (res.reason) {
     case "forgotten": return ephemeral("They asked the bot to forget them, so nothing can be added unless they add it themselves with `/me`.");
     case "self-set": return ephemeral(`They set their ${what} themselves, so only they can change ${what === "armies" ? "them" : "it"}.`);
-    case "opted-out": return ephemeral(`They cleared their ${what} themselves, so only they can set ${what === "armies" ? "them" : "it"} again.`);
+    case "opted-out": return ephemeral(what === "armies"
+      ? "They cleared their armies themselves (or used /forget-me), so only they can set them again."
+      : "They wiped their real name with /forget-me, so only they can set it again.");
     case "full": return ephemeral(viewer === "self"
       ? `You've already added ${LIMITS.tidbitsPerMember} tidbits. Remove one first with \`/me remove\`.`
       : `That's already ${LIMITS.tidbitsPerMember} tidbits added this way for them. Remove one first.`);
@@ -171,6 +174,7 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
     }
     case "armies": {
       const armies = typedArmies(i);
+      if (armies === undefined) return ephemeral('Give at least one army, or "none" to clear them.');
       return writeReply(await deps.members.setArmies(who, armies, "admin", now), armies ? `Saved: ${escapeMd(armies)}.` : "Cleared their armies.", "admin", "armies");
     }
     case "add": {
@@ -217,6 +221,7 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
     }
     case "armies": {
       const armies = typedArmies(i);
+      if (armies === undefined) return ephemeral('Give at least one army, or "none" to clear them.');
       return writeReply(
         await deps.members.setArmies(who, armies, "self", now),
         armies ? `Saved: ${escapeMd(armies)}. Expect jokes about your dice.` : "Cleared. Admins and the sheet can't fill them back in; set them again any time with `/me armies`.",

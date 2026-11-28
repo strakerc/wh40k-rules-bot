@@ -139,7 +139,7 @@ export function buildReleasePrompt(items: ReleaseItem[], cast: CastMember[], bui
       const bits = c.tidbits.slice(0, MAX_TIDBITS).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
       const armies = c.armies?.replace(/\s+/g, " ").trim();
       const about = [armies ? `plays: ${armies}` : "", bits.length ? `bits: ${bits.join("; ")}` : ""].filter(Boolean);
-      return `- ${c.name}${about.length ? ` (${about.join("; ")})` : ""}`;
+      return `- ${c.name}${about.length ? ` (${about.join(" | ")})` : ""}`;
     }),
   ];
   const changes = items.map((it, i) => `${i + 1}.\n\`\`\`\n${noteForPrompt(it.note, cast)}\n\`\`\``);

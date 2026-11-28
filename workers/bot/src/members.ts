@@ -308,7 +308,12 @@ export function d1MemberStore(db: D1Database): MemberStore {
         )
         .bind(m.id, armies, source, now, by)
         .run();
-      if (!res.meta.changes) return { ok: false, reason: "forgotten" };
+      if (!res.meta.changes) {
+        // Something changed since the check above: say what.
+        const cur = await db.prepare("SELECT forgotten AS f, armies AS a, armies_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ f: number; a: string | null; s: string | null }>();
+        if (cur?.f || cur?.s !== "self") return { ok: false, reason: "forgotten" };
+        return { ok: false, reason: cur.a ? "self-set" : "opted-out" };
+      }
       return { ok: true, id: m.id };
     },
 

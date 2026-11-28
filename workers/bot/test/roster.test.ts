@@ -483,6 +483,8 @@ describe("armies", () => {
     expect(await content(await handle(me("show"), f.deps))).toContain("Armies: Orks, Necrons");
     expect(await content(await handle(rosterOn("armies", armiesOpt("Tau"), ALICE), f.deps))).toContain("set their armies themselves");
 
+    expect(await content(await handle(me("armies", armiesOpt(" , ;")), f.deps))).toContain("Give at least one army");
+    expect((await f.members.get(ALICE.id))?.armies).toBe("Orks, Necrons");
     await handle(me("armies", armiesOpt("none")), f.deps);
     expect((await f.members.get(ALICE.id))?.armies).toBeNull();
     expect(await content(await handle(rosterOn("armies", armiesOpt("Tau"), ALICE), f.deps))).toContain("cleared their armies themselves");
@@ -523,6 +525,7 @@ describe("armies", () => {
         { id: OPPS.id, name: null, tidbits: [], armies: null },
       ]);
       expect(sheetRows(`Discord ID,Army 1,Army 2\r\n${ALEX.id},Orks,Necrons`).rows[0]?.armies).toBe("Orks, Necrons");
+      expect(sheetRows(`Discord ID,Army,Armies list link\r\n${ALEX.id},Orks,https://x`).rows[0]?.armies).toBe("Orks");
       expect(sheetRows(`Discord ID,Armies played,Army notes\r\n${ALEX.id},Orks,"loses a lot, https://x"`).rows[0]?.armies).toBe("Orks");
       expect(sheetRows(`Discord ID,Tidbit 1\r\n${ALEX.id},x`).rows[0]).not.toHaveProperty("armies");
     });
@@ -544,6 +547,11 @@ describe("armies", () => {
       // Filling the cell again sets them again.
       await applySheet(f, `Discord ID,Armies\r\n${ALEX.id},Votann`);
       expect((await f.members.get(ALEX.id))?.armies).toBe("Votann");
+      // Deleting the row clears what the sheet set.
+      await applySheet(f, `Discord ID,Armies\r\n${OPPS.id},Tau`);
+      expect((await f.members.get(ALEX.id))?.armies).toBeNull();
+      expect((await f.members.get(OPPS.id))?.armies).toBe("Custodes");
+      await applySheet(f, `Discord ID,Armies\r\n${ALEX.id},Votann`);
       // An admin clearing them in Discord sticks: the sheet doesn't put them back.
       await handle(rosterOn("armies", [{ name: "armies", type: 3, value: "none" }], { id: ALEX.id, username: "standish", global_name: "Standish" }), f.deps);
       await applySheet(f, `Discord ID,Armies\r\n${ALEX.id},Votann`);
