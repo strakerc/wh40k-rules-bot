@@ -57,7 +57,7 @@ npx wrangler secret put DISCORD_WEBHOOK_URL --config workers/ingest/wrangler.jso
 npm run deploy:ingest
 ```
 
-For indexing, create a Cloudflare API token at <https://dash.cloudflare.com/profile/api-tokens> for this account with D1 Edit, Vectorize Edit, Workers R2 Storage Edit and Workers AI Read, and save it as the `CLOUDFLARE_API_TOKEN` secret at <https://github.com/strakerc/wh40k-rules-bot/settings/secrets/actions>. Then start the first run from the Actions tab (Index rules PDFs, Run workflow).
+For indexing, create a Cloudflare API token at <https://dash.cloudflare.com/profile/api-tokens> for this account with D1 Edit, Vectorize Edit, Workers R2 Storage Edit and Workers AI Read (the bot's auto-deploy shares this token and also needs Workers Scripts Edit, Queues Edit and Account Settings Read), and save it as the `CLOUDFLARE_API_TOKEN` secret at <https://github.com/strakerc/wh40k-rules-bot/settings/secrets/actions>. Then start the first run from the Actions tab (Index rules PDFs, Run workflow).
 
 Check that Cloudflare can reach the site (read-only), and run the first sync without waiting for the cron:
 
