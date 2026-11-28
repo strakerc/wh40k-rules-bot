@@ -75,6 +75,12 @@ function nameLine(p: MemberProfile, max = 80): string {
   return `**${real}**${discord ? ` · Discord: ${safe(discord, max)}` : ""}`;
 }
 
+/** The typed armies option: "none" (or nothing) clears them. */
+function typedArmies(i: Interaction): string | null {
+  const text = option(i, "armies")?.trim() ?? "";
+  return /^(none|-)?$/i.test(text) ? null : normalizeArmies(text);
+}
+
 function armiesLine(p: MemberProfile): string {
   return p.armies ? `Armies: ${safe(p.armies, LIMITS.armies)}` : "Armies: not set";
 }
@@ -118,7 +124,7 @@ export function renderList(all: MemberProfile[], page = 1): string {
   let max = 30;
   let out = render(max);
   while (max > 6 && out.length + footer.length > MESSAGE_LIMIT) out = render(--max);
-  return out + footer;
+  return truncate(out, MESSAGE_LIMIT - footer.length) + footer;
 }
 
 function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "admin", what: "real name" | "armies" = "real name"): Response {
@@ -164,7 +170,7 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
       return writeReply(await deps.members.setRealName(who, realName, "admin", now), `Saved: ${escapeMd(realName)}.`);
     }
     case "armies": {
-      const armies = normalizeArmies(option(i, "armies") ?? "");
+      const armies = typedArmies(i);
       return writeReply(await deps.members.setArmies(who, armies, "admin", now), armies ? `Saved: ${escapeMd(armies)}.` : "Cleared their armies.", "admin", "armies");
     }
     case "add": {
@@ -210,7 +216,7 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
       return writeReply(await deps.members.setRealName(who, realName, "self", now), `Got it, ${escapeMd(realName)}.`, "self");
     }
     case "armies": {
-      const armies = normalizeArmies(option(i, "armies") ?? "");
+      const armies = typedArmies(i);
       return writeReply(
         await deps.members.setArmies(who, armies, "self", now),
         armies ? `Saved: ${escapeMd(armies)}. Expect jokes about your dice.` : "Cleared. Admins and the sheet can't fill them back in; set them again any time with `/me armies`.",

@@ -56,7 +56,7 @@ export function parseCsv(text: string): string[][] {
 
 /**
  * Reads the sheet's CSV export. Columns are found by header: "Discord ID", "Real name", any column whose header
- * starts with "Tidbit", and "Armies" (or columns starting with "Army": "Army 1", "Army 2"). Other columns (username,
+ * starts with "Tidbit", and "Armies" (or "Army 1", "Army 2", ...). Other columns (username,
  * server name, notes) are for the admin and are ignored.
  */
 export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
@@ -67,7 +67,8 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
   const idCol = h.findIndex((s) => s === "discord id");
   const nameCol = h.findIndex((s) => s === "real name");
   const tidbitCols = h.flatMap((s, i) => (s.startsWith("tidbit") ? [i] : []));
-  const armyCols = h.flatMap((s, i) => (s === "armies" || s.startsWith("army") ? [i] : []));
+  // "Armies", "Armies played", "Army 1", "Army 2"; not "Army notes" or "Army list link".
+  const armyCols = h.flatMap((s, i) => (/^armies\b|^army\s*\d+$/.test(s) ? [i] : []));
   if (idCol < 0) return { rows: [], errors: ['No "Discord ID" column.'] };
 
   const rows: SheetRow[] = [];

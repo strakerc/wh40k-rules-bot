@@ -84,7 +84,8 @@ export interface MemberStore {
   setRealName(who: Who, name: string, by: "admin" | "self", now: string): Promise<WriteResult>;
   /**
    * Sets the armies a member plays (already through normalizeArmies), or clears them with null. Same rules as
-   * setRealName: an admin can't change armies the member set or cleared themselves.
+   * setRealName: an admin can't change armies the member set or cleared themselves, and the sheet can't change
+   * armies an admin or the member set or cleared.
    */
   setArmies(who: Who, armies: string | null, by: "admin" | "self", now: string): Promise<WriteResult>;
   addTidbit(
@@ -298,8 +299,8 @@ export function d1MemberStore(db: D1Database): MemberStore {
       }
       // Clearing them isn't adding anything, so it leaves a forgotten member forgotten.
       if (armies) await unforget(m, who, now);
-      // A member who clears their own keeps 'self', so the sheet and admins can't fill them back in.
-      const source = by === "self" ? "self" : armies ? "admin" : null;
+      // Whoever clears them keeps them: a member's 'self' locks out admins and the sheet, an admin's locks out the sheet.
+      const source = by;
       const res = await db
         .prepare(
           `UPDATE bot_members SET armies = ?2, armies_source = ?3, updated_at = ?4

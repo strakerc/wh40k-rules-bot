@@ -10,7 +10,7 @@ const SUB = 1, STRING = 3, INTEGER = 4, USER = 6;
 const member = { name: "member", description: "The server member", type: USER, required: true };
 const realName = (description: string) => ({ name: "name", description, type: STRING, required: true, max_length: 80 });
 const tidbit = (description: string) => ({ name: "tidbit", description, type: STRING, required: true, max_length: 300 });
-const armies = (description: string) => ({ name: "armies", description, type: STRING, required: false, max_length: 200 });
+const armies = (description: string) => ({ name: "armies", description, type: STRING, required: true, max_length: 200 });
 const position = { name: "number", description: "The tidbit's # number, as /me show or /roster show lists it", type: INTEGER, required: true, min_value: 1 };
 const page = { name: "page", description: "Which page, when there are many tidbits", type: INTEGER, required: false, min_value: 1 };
 /** Manage Server. Hides /roster from everyone else; the Worker checks it again. */
@@ -46,7 +46,7 @@ export const commands = [
     options: [
       { name: "name", description: "Set a member's real name", type: SUB, options: [member, realName("Their real name")] },
       { name: "add", description: "Add a tidbit about a member", type: SUB, options: [member, tidbit("Something the bot can tease them about")] },
-      { name: "armies", description: "Set the armies a member plays", type: SUB, options: [member, armies("Comma-separated, e.g. Orks, Necrons. Leave out to clear")] },
+      { name: "armies", description: "Set the armies a member plays", type: SUB, options: [member, armies('Comma-separated, e.g. Orks, Necrons. Type "none" to clear')] },
       { name: "remove", description: "Remove one of a member's tidbits", type: SUB, options: [member, position] },
       { name: "show", description: "Show what the bot knows about a member", type: SUB, options: [member, page] },
       { name: "list", description: "List everyone on the roster", type: SUB, options: [page] },
@@ -61,7 +61,7 @@ export const commands = [
     options: [
       { name: "show", description: "Show what the bot knows about you", type: SUB, options: [page] },
       { name: "name", description: "Tell the bot your real name", type: SUB, options: [realName("Your real name")] },
-      { name: "armies", description: "Tell the bot which armies you play", type: SUB, options: [armies("Comma-separated, e.g. Orks, Necrons. Leave out to clear")] },
+      { name: "armies", description: "Tell the bot which armies you play", type: SUB, options: [armies('Comma-separated, e.g. Orks, Necrons. Type "none" to clear')] },
       { name: "add", description: "Add a tidbit about yourself", type: SUB, options: [tidbit("Something about you the bot can joke about")] },
       { name: "remove", description: "Remove one of your tidbits", type: SUB, options: [position] },
     ],
