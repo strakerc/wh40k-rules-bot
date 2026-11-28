@@ -1,0 +1,304 @@
+import { describe, expect, it } from "vitest";
+import { Ids } from "../src/commands";
+import { ADMINISTRATOR, listGuildMembers, MANAGE_GUILD, ResponseType, type Interaction } from "../src/discord";
+import { handle } from "../src/handlers";
+import { realNameFrom, type Who } from "../src/members";
+import { parseCsv, SHEET_SYNC_SQL, sheetRows } from "../src/sheet";
+import { syncCommands, syncMembers } from "../src/sync";
+import { body, fakeDeps, interaction } from "./fakes";
+
+const ADMIN_PERMS = String(MANAGE_GUILD);
+const DAVE = { id: "100000000000000001", username: "grimdave", global_name: "Dave G" };
+const ALEX: Who = { id: "100000000000000002", username: "standish", globalName: null, nick: "Standish (Alex): Fascist 2" };
+const NOW = "2026-11-28T00:00:00.000Z";
+
+type Opt = { name: string; type: number; value?: string | number | boolean };
+
+function command(name: string, sub: string | null, opts: Opt[] = [], over: Partial<Interaction> = {}): Interaction {
+  const options = sub ? [{ name: sub, type: 1, options: opts }] : opts;
+  return interaction({ data: { name, options }, ...over });
+}
+
+function asAdmin(i: Interaction, perms = ADMIN_PERMS): Interaction {
+  return { ...i, member: { ...i.member!, permissions: perms } };
+}
+
+/** `/roster <sub> member:@Dave ...` */
+function rosterOn(sub: string, extra: Opt[] = [], who = DAVE): Interaction {
+  const i = command("roster", sub, [{ name: "member", type: 6, value: who.id }, ...extra]);
+  i.data!.resolved = { users: { [who.id]: who }, members: { [who.id]: { nick: null } } };
+  return asAdmin(i);
+}
+
+async function content(res: Response): Promise<string> {
+  return (await body(res)).data.content;
+}
+
+describe("realNameFrom", () => {
+  it.each([
+    ["Standish (Alex): Fascist 2", "Alex"],
+    ["Opps (Keegan): Dumdum 4", "Keegan"],
+    ["( Sam ) the painter", "Sam"],
+    ["NoBrackets", null],
+    ["Weird (42)", null],
+    ["Empty ()", null],
+  ])("%s -> %s", (display, name) => expect(realNameFrom(display)).toBe(name));
+});
+
+describe("server sync", () => {
+  it("adds every human, takes real names from brackets, and never overwrites a name", async () => {
+    const f = fakeDeps();
+    const pages = [[
+      { user: { id: ALEX.id, username: "standish" }, nick: ALEX.nick },
+      { user: { id: "100000000000000003", username: "opps", global_name: "Opps (Keegan): Dumdum 4" }, nick: null },
+      { user: { id: "100000000000000009", username: "somebot", bot: true } },
+    ]];
+    const fetcher = (async () => new Response(JSON.stringify(pages.shift() ?? []))) as unknown as typeof fetch;
+    const d = { db: f.d1, members: f.members, botToken: "t", guildId: "g1", now: () => NOW, fetcher };
+
+    expect(await syncMembers(d)).toBe(2);
+    const all = await f.members.list();
+    expect(all.map((m) => [m.realName, m.username, m.displayName])).toEqual([
+      ["Alex", "standish", "Standish (Alex): Fascist 2"],
+      ["Keegan", "opps", "Opps (Keegan): Dumdum 4"],
+    ]);
+
+    await f.members.setRealName(ALEX, "Alexander", "admin", NOW);
+    await f.members.syncServer([{ ...ALEX, nick: "Standish (Al): Fascist 3" }], NOW);
+    const alex = await f.members.get(ALEX.id);
+    expect(alex?.realName).toBe("Alexander");
+    expect(alex?.displayName).toBe("Standish (Al): Fascist 3");
+  });
+
+  it("reports a missing Server Members intent plainly", async () => {
+    const fetcher = (async () => new Response("", { status: 403 })) as unknown as typeof fetch;
+    await expect(listGuildMembers("t", "g1", fetcher)).rejects.toThrow("Server Members Intent");
+  });
+
+  it("pages through large servers", async () => {
+    const page = (start: number, n: number) => Array.from({ length: n }, (_, k) => ({ user: { id: String(start + k), username: `u${start + k}` } }));
+    const urls: string[] = [];
+    const pages = [page(1, 1000), page(1001, 3)];
+    const fetcher = (async (url: string) => { urls.push(url); return new Response(JSON.stringify(pages.shift())); }) as unknown as typeof fetch;
+    expect(await listGuildMembers("t", "g1", fetcher)).toHaveLength(1003);
+    expect(urls[1]).toContain("after=1000");
+  });
+});
+
+describe("command registration from the cron", () => {
+  it("registers once, then only when commands change", async () => {
+    const f = fakeDeps();
+    const calls: { url: string; method?: string }[] = [];
+    const fetcher = (async (url: string, init?: RequestInit) => { calls.push({ url, method: init?.method }); return new Response("[]"); }) as unknown as typeof fetch;
+    const d = { db: f.d1, members: f.members, botToken: "t", applicationId: "app1", guildId: "g1", now: () => NOW, fetcher };
+    expect(await syncCommands(d)).toBe(true);
+    expect(await syncCommands(d)).toBe(false);
+    expect(calls).toEqual([{ url: "https://discord.com/api/v10/applications/app1/guilds/g1/commands", method: "PUT" }]);
+  });
+
+  it("does nothing without a bot token", async () => {
+    const f = fakeDeps();
+    expect(await syncCommands({ db: f.d1, members: f.members, applicationId: "app1", guildId: "g1", now: () => NOW })).toBe(false);
+  });
+});
+
+describe("/roster", () => {
+  it("is refused without Manage Server, even if Discord shows it", async () => {
+    const f = fakeDeps();
+    const i = asAdmin(rosterOn("add", [{ name: "tidbit", type: 3, value: "x" }]), "0");
+    expect(await content(await handle(i, f.deps))).toContain("Only server admins");
+    expect(await f.members.get(DAVE.id)).toBeNull();
+  });
+
+  it("Administrator counts as admin", async () => {
+    const f = fakeDeps();
+    const i = asAdmin(rosterOn("name", [{ name: "name", type: 3, value: "Dave" }]), String(ADMINISTRATOR));
+    expect(await content(await handle(i, f.deps))).toBe("Saved: Dave.");
+  });
+
+  it("adds, shows and removes tidbits, tagged with who added them", async () => {
+    const f = fakeDeps();
+    await handle(rosterOn("name", [{ name: "name", type: 3, value: "Dave" }]), f.deps);
+    await handle(rosterOn("add", [{ name: "tidbit", type: 3, value: "has two skulls" }]), f.deps);
+    await handle(rosterOn("add", [{ name: "tidbit", type: 3, value: "paints everything purple" }]), f.deps);
+    expect(await content(await handle(rosterOn("add", [{ name: "tidbit", type: 3, value: "Has two skulls" }]), f.deps))).toContain("already on record");
+
+    const shown = await content(await handle(rosterOn("show"), f.deps));
+    expect(shown).toContain("**Dave** · Discord: Dave G");
+    expect(shown).toContain("1. has two skulls (added by an admin)");
+    expect((await body(await handle(rosterOn("show"), f.deps))).data.flags).toBe(64);
+
+    await handle(rosterOn("remove", [{ name: "number", type: 4, value: 1 }]), f.deps);
+    const p = await f.members.get(DAVE.id);
+    expect(p?.tidbits.map((t) => t.text)).toEqual(["paints everything purple"]);
+    expect(await content(await handle(rosterOn("remove", [{ name: "number", type: 4, value: 5 }]), f.deps))).toContain("No tidbit");
+  });
+
+  it("won't put bots on the roster", async () => {
+    const f = fakeDeps();
+    expect(await content(await handle(rosterOn("show", [], { ...DAVE, bot: true } as typeof DAVE), f.deps))).toContain("Bots");
+  });
+
+  it("sync answers 'thinking' and then reports the count", async () => {
+    let synced = false;
+    const f = fakeDeps({ syncMembers: async () => { synced = true; return 12; } });
+    const res = await body(await handle(asAdmin(command("roster", "sync")), f.deps));
+    expect(res).toEqual({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: { flags: 64 } });
+    await f.settle();
+    expect(synced).toBe(true);
+    expect(f.edits.at(-1)?.content).toContain("Synced 12 members");
+  });
+
+  it("sync explains a missing intent", async () => {
+    const f = fakeDeps({ syncMembers: async () => { throw new Error("Discord refused the member list: turn on Server Members Intent for the app."); } });
+    await handle(asAdmin(command("roster", "sync")), f.deps);
+    await f.settle();
+    expect(f.edits.at(-1)?.content).toContain("Turn on Server Members Intent");
+  });
+
+  it("sync says so when there is no bot token", async () => {
+    const f = fakeDeps();
+    expect(await content(await handle(asAdmin(command("roster", "sync")), f.deps))).toContain("bot token isn't set up");
+  });
+});
+
+describe("/me and /forget-me", () => {
+  const me = (sub: string, opts: Opt[] = []) => command("me", sub, opts);
+
+  it("shows an empty profile with the ground rules", async () => {
+    const f = fakeDeps();
+    const text = await content(await handle(me("show"), f.deps));
+    expect(text).toContain("I don't know anything about you yet");
+    expect(text).toContain("/forget-me");
+  });
+
+  it("members add their own name and tidbits", async () => {
+    const f = fakeDeps();
+    await handle(me("name", [{ name: "name", type: 3, value: "Alice" }]), f.deps);
+    await handle(me("add", [{ name: "tidbit", type: 3, value: "rolls ones on command" }]), f.deps);
+    const text = await content(await handle(me("show"), f.deps));
+    expect(text).toContain("**Alice**");
+    expect(text).toContain("1. rolls ones on command (added by you)");
+  });
+
+  it("forget-me asks first, only the member can confirm, and it wipes everything", async () => {
+    const f = fakeDeps();
+    await handle(me("add", [{ name: "tidbit", type: 3, value: "x" }]), f.deps);
+    const prompt = await body(await handle(command("forget-me", null), f.deps));
+    expect(prompt.data.flags).toBe(64);
+    const button = prompt.data.components[0].components[0].custom_id;
+    expect(button).toBe(Ids.forgetConfirm("u1"));
+
+    const other = interaction({ type: 3, data: { custom_id: button }, member: { user: { id: "u2", username: "bob" }, roles: [] } });
+    expect(await content(await handle(other, f.deps))).toContain("isn't for you");
+    expect((await f.members.get("u1"))?.tidbits).toHaveLength(1);
+
+    const res = await body(await handle(interaction({ type: 3, data: { custom_id: button } }), f.deps));
+    expect(res.type).toBe(ResponseType.UPDATE_MESSAGE);
+    const p = await f.members.get("u1");
+    expect(p).toMatchObject({ forgotten: true, realName: null, displayName: null, tidbits: [] });
+  });
+
+  it("after forget-me, admins, server syncs and announcements can't bring them back, but the member can", async () => {
+    const f = fakeDeps();
+    await f.members.syncServer([ALEX], NOW);
+    await f.members.addTidbit(ALEX, "x", "admin", "admin1", NOW);
+    await f.members.forget(ALEX.id, NOW);
+
+    expect(await f.members.addTidbit(ALEX, "y", "admin", "admin1", NOW)).toEqual({ ok: false, reason: "forgotten" });
+    expect(await f.members.addTidbit(ALEX, "y", "learned", null, NOW, "msg1")).toEqual({ ok: false, reason: "forgotten" });
+    expect(await f.members.setRealName(ALEX, "Alex", "admin", NOW)).toEqual({ ok: false, reason: "forgotten" });
+    await f.members.syncServer([ALEX], NOW);
+    await f.members.seen(ALEX, NOW);
+    expect(await f.members.get(ALEX.id)).toMatchObject({ forgotten: true, realName: null, displayName: null });
+    expect(await f.members.getMembers([ALEX.id])).toEqual([]);
+    expect(await f.members.list()).toEqual([]);
+
+    expect((await f.members.addTidbit(ALEX, "my own words", "self", ALEX.id, NOW)).ok).toBe(true);
+    expect(await f.members.get(ALEX.id)).toMatchObject({ forgotten: false, tidbits: [{ text: "my own words", source: "self" }] });
+  });
+
+  it("forget-me works for someone the bot never knew, and blocks a later sync", async () => {
+    const f = fakeDeps();
+    await f.members.forget(ALEX.id, NOW);
+    await f.members.syncServer([ALEX], NOW);
+    expect(await f.members.getMembers([ALEX.id])).toEqual([]);
+  });
+});
+
+describe("names stay current", () => {
+  it("using the bot refreshes a known member's display name but never creates a row", async () => {
+    const f = fakeDeps();
+    await handle(command("me", "show"), f.deps);
+    await f.settle();
+    expect(await f.members.get("u1")).toBeNull();
+
+    await f.members.syncServer([{ id: "u1", username: "alice", nick: "old" }], NOW);
+    await handle(command("me", "show"), f.deps);
+    await f.settle();
+    expect((await f.members.get("u1"))?.displayName).toBe("Alice");
+  });
+});
+
+describe("getMembers", () => {
+  it("returns names and tagged tidbits for the ids asked about", async () => {
+    const f = fakeDeps();
+    await f.members.syncServer([ALEX, { id: "100000000000000003", username: "opps" }], NOW);
+    await f.members.addTidbit(ALEX, "has two skulls", "admin", "a", NOW);
+    expect(await f.members.getMembers([ALEX.id, "nobody"])).toEqual([
+      { discordId: ALEX.id, humanName: "Alex", displayName: "Standish (Alex): Fascist 2", tidbits: [{ text: "has two skulls", source: "admin" }] },
+    ]);
+  });
+});
+
+describe("the admin's Google Sheet", () => {
+  const CSV = [
+    "Discord ID,Username,Server name,Real name,Tidbit 1,Tidbit 2,Notes (not used by the bot)",
+    `${ALEX.id},standish,"Standish (Alex): Fascist 2",Alex,"has two skulls, allegedly","says ""trust me"" a lot",ignore me`,
+    "100000000000000003,opps,Opps,,,,",
+    "1.00E+17,broken,Broken,Bob,x,,",
+    "",
+  ].join("\r\n");
+
+  it("parses quoted CSV cells", () => {
+    expect(parseCsv('a,"b,c","d ""e""",\n"multi\nline",x')).toEqual([["a", "b,c", 'd "e"', ""], ["multi\nline", "x"]]);
+  });
+
+  it("reads ids, names and tidbit columns and flags rows it can't use", () => {
+    const { rows, errors } = sheetRows(CSV);
+    expect(rows).toEqual([
+      { id: ALEX.id, name: "Alex", tidbits: ["has two skulls, allegedly", 'says "trust me" a lot'] },
+      { id: "100000000000000003", name: null, tidbits: [] },
+    ]);
+    expect(errors).toEqual(['Row 4: "1.00E+17" isn\'t a Discord user id.']);
+  });
+
+  function applySheet(f: ReturnType<typeof fakeDeps>, csv: string) {
+    const json = JSON.stringify(sheetRows(csv).rows);
+    for (const sql of SHEET_SYNC_SQL) f.raw.prepare(sql).run(json, NOW);
+  }
+
+  it("syncs names and replaces sheet tidbits, leaving other tidbits and forgotten members alone", async () => {
+    const f = fakeDeps();
+    const OPPS: Who = { id: "100000000000000003", username: "opps", nick: "Opps (Keegan)" };
+    const GONE: Who = { id: "100000000000000004", username: "gone" };
+    await f.members.syncServer([ALEX, OPPS, GONE], NOW);
+    await f.members.addTidbit(ALEX, "my own words", "self", ALEX.id, NOW);
+    await f.members.forget(GONE.id, NOW);
+
+    applySheet(f, CSV + `\r\n${GONE.id},gone,Gone,Ghost,boo`);
+    let alex = await f.members.get(ALEX.id);
+    expect(alex?.tidbits.map((t) => [t.text, t.source])).toEqual([
+      ["my own words", "self"], ["has two skulls, allegedly", "admin"], ['says "trust me" a lot', "admin"],
+    ]);
+    // An empty real-name cell leaves the stored name alone.
+    expect((await f.members.get(OPPS.id))?.realName).toBe("Keegan");
+    expect(await f.members.get(GONE.id)).toMatchObject({ forgotten: true, realName: null, tidbits: [] });
+
+    // Editing the sheet and syncing again replaces, rather than adds to, the sheet's tidbits.
+    applySheet(f, `Discord ID,Real name,Tidbit 1\r\n${ALEX.id},Alexander,only this one`);
+    alex = await f.members.get(ALEX.id);
+    expect(alex?.realName).toBe("Alexander");
+    expect(alex?.tidbits.map((t) => t.text)).toEqual(["my own words", "only this one"]);
+  });
+});

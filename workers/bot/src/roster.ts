@@ -1,0 +1,200 @@
+// /roster (admins), /me and /forget-me. Every reply is ephemeral: only the person who asked sees it.
+
+import { FORGET_ME_COMMAND, Ids, ME_COMMAND, parseId, ROSTER_COMMAND } from "./commands";
+import {
+  canManageServer,
+  ephemeral,
+  invoker,
+  json,
+  MessageFlags,
+  NO_MENTIONS,
+  option,
+  ResponseType,
+  subcommand,
+  truncate,
+  type DiscordMessageBody,
+  type Interaction,
+} from "./discord";
+import { LIMITS, type MemberProfile, type MemberStore, type Tidbit, type Who, type WriteResult } from "./members";
+
+export interface RosterDeps {
+  members: MemberStore;
+  now(): string;
+  /** Pulls the server's member list into the roster; undefined when DISCORD_BOT_TOKEN isn't set. */
+  syncMembers?: () => Promise<number>;
+  editOriginal(applicationId: string, token: string, body: DiscordMessageBody): Promise<{ id: string }>;
+  defer(work: Promise<unknown>): void;
+}
+
+const MESSAGE_LIMIT = 2000;
+
+const SOURCE_LABEL: Record<Tidbit["source"], { self: string; admin: string }> = {
+  admin: { self: "added by an admin", admin: "added by an admin" },
+  self: { self: "added by you", admin: "added by them" },
+  learned: { self: "picked up from chat", admin: "picked up from chat" },
+};
+
+export const GROUND_RULES =
+  "The bot uses this for light-hearted jokes in its announcements. Tidbits come from you, a server admin, or light things you've said in chat (never health, family, money, sexuality, politics or religion). Use `/me remove` to drop one, or `/forget-me` to wipe it all.";
+
+export function isRosterInteraction(i: Interaction): boolean {
+  const name = i.data?.name;
+  if (name === ROSTER_COMMAND || name === ME_COMMAND || name === FORGET_ME_COMMAND) return true;
+  return i.type === 3 && parseId(i.data?.custom_id ?? "").kind === "forget";
+}
+
+function invokerWho(i: Interaction): Who {
+  const u = invoker(i);
+  return { id: u.id, username: u.username, globalName: u.global_name, nick: i.member?.nick };
+}
+
+/** The member picked in a command's `member` option. */
+function pickedWho(i: Interaction): Who | "bot" | null {
+  const id = option(i, "member");
+  const u = id ? i.data?.resolved?.users?.[id] : undefined;
+  if (!u) return null;
+  if (u.bot) return "bot";
+  return { id: u.id, username: u.username, globalName: u.global_name, nick: i.data?.resolved?.members?.[u.id]?.nick };
+}
+
+function nameLine(p: MemberProfile): string {
+  const real = p.realName ?? "real name not set";
+  const discord = p.displayName ?? p.username;
+  return `**${real}**${discord ? ` · Discord: ${discord}` : ""}`;
+}
+
+export function renderProfile(p: MemberProfile | null, viewer: "self" | "admin"): string {
+  if (!p || p.forgotten || (!p.realName && !p.tidbits.length)) {
+    return viewer === "self" ? `I don't know anything about you yet.\n\n${GROUND_RULES}` : "Nothing on record for that member.";
+  }
+  const lines = p.tidbits.map((t, n) => `${n + 1}. ${t.text} (${SOURCE_LABEL[t.source][viewer]})`);
+  const body = [nameLine(p), ...(lines.length ? lines : ["No tidbits yet."])].join("\n");
+  return truncate(viewer === "self" ? `${body}\n\n${GROUND_RULES}` : body, MESSAGE_LIMIT);
+}
+
+export function renderList(all: MemberProfile[]): string {
+  if (!all.length) return "The roster is empty. Use `/roster sync` to add everyone in the server.";
+  const lines = all.map((p) => `${nameLine(p)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`);
+  let out = `**Roster (${all.length})**`;
+  for (const [n, line] of lines.entries()) {
+    const more = `\n…and ${lines.length - n} more`;
+    if (out.length + 1 + line.length + more.length > MESSAGE_LIMIT) return out + more;
+    out += `\n${line}`;
+  }
+  return out;
+}
+
+function writeReply(res: WriteResult, done: string): Response {
+  if (res.ok) return ephemeral(done);
+  switch (res.reason) {
+    case "forgotten": return ephemeral("They asked the bot to forget them, so nothing can be added unless they add it themselves with `/me`.");
+    case "full": return ephemeral(`That's already ${LIMITS.tidbitsPerMember} tidbits. Remove one first.`);
+    case "duplicate": return ephemeral("That tidbit is already on record.");
+  }
+}
+
+export async function rosterInteraction(i: Interaction, deps: RosterDeps): Promise<Response> {
+  const name = i.data?.name;
+  if (name === ROSTER_COMMAND) return roster(i, deps);
+  if (name === ME_COMMAND) return me(i, deps);
+  if (name === FORGET_ME_COMMAND) return forgetPrompt(i);
+  return forgetConfirm(i, deps);
+}
+
+async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
+  // Discord hides the command from non-admins, but a server can override that, so check again.
+  if (!canManageServer(i)) return ephemeral("Only server admins (Manage Server) can edit the roster.");
+  const sub = subcommand(i);
+  const now = deps.now();
+  if (sub === "list") return ephemeral(renderList(await deps.members.list()));
+  if (sub === "sync") return syncCommand(i, deps);
+
+  const who = pickedWho(i);
+  if (who === "bot") return ephemeral("Bots don't go on the roster.");
+  if (!who) return ephemeral("Pick a server member.");
+  switch (sub) {
+    case "show":
+      return ephemeral(renderProfile(await deps.members.get(who.id), "admin"));
+    case "name": {
+      const realName = option(i, "name")?.trim();
+      if (!realName) return ephemeral("Give a name.");
+      return writeReply(await deps.members.setRealName(who, truncate(realName, LIMITS.realName), "admin", now), `Saved: ${realName}.`);
+    }
+    case "add": {
+      const text = option(i, "tidbit")?.trim();
+      if (!text) return ephemeral("The tidbit was empty.");
+      return writeReply(await deps.members.addTidbit(who, truncate(text, LIMITS.tidbit), "admin", invoker(i).id, now), "Tidbit saved.");
+    }
+    case "remove": {
+      const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")));
+      return ephemeral(removed ? "Removed." : "No tidbit with that number. `/roster show` lists them.");
+    }
+    default:
+      return ephemeral("Unknown roster command.");
+  }
+}
+
+function syncCommand(i: Interaction, deps: RosterDeps): Response {
+  const sync = deps.syncMembers;
+  if (!sync) return ephemeral("The bot token isn't set up, so the bot can't read the member list.");
+  // Reading the member list can outlast Discord's 3-second reply window, so answer "thinking…" first.
+  deps.defer(
+    sync()
+      .then((n) => `Synced ${n} members. Real names in brackets in display names were filled in where none was set.`)
+      .catch((err) => {
+        console.error(JSON.stringify({ event: "roster_sync_failed", error: String(err) }));
+        return String(err).includes("Server Members Intent")
+          ? "Discord refused the member list. Turn on Server Members Intent on the app's Bot page, then try again."
+          : "The sync failed. Please try again in a minute.";
+      })
+      .then((content) => deps.editOriginal(i.application_id, i.token, { content }))
+      .catch((err) => console.error(JSON.stringify({ event: "roster_sync_reply_failed", error: String(err) }))),
+  );
+  return json({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: { flags: MessageFlags.EPHEMERAL } });
+}
+
+async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
+  const who = invokerWho(i);
+  const now = deps.now();
+  switch (subcommand(i)) {
+    case "name": {
+      const realName = option(i, "name")?.trim();
+      if (!realName) return ephemeral("Give a name.");
+      return writeReply(await deps.members.setRealName(who, truncate(realName, LIMITS.realName), "self", now), `Got it, ${realName}.`);
+    }
+    case "add": {
+      const text = option(i, "tidbit")?.trim();
+      if (!text) return ephemeral("The tidbit was empty.");
+      return writeReply(await deps.members.addTidbit(who, truncate(text, LIMITS.tidbit), "self", who.id, now), "Saved. The bot may joke about it.");
+    }
+    case "remove": {
+      const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")));
+      return ephemeral(removed ? "Removed." : "No tidbit with that number. `/me show` lists them.");
+    }
+    default:
+      return ephemeral(renderProfile(await deps.members.get(who.id), "self"));
+  }
+}
+
+function forgetPrompt(i: Interaction): Response {
+  return json({
+    type: ResponseType.CHANNEL_MESSAGE,
+    data: {
+      content: "This wipes your real name and every tidbit about you, and stops admins and the bot from adding more. You can still add things yourself later with `/me`. Go ahead?",
+      flags: MessageFlags.EPHEMERAL,
+      allowed_mentions: NO_MENTIONS,
+      components: [{ type: 1, components: [{ type: 2, style: 4, label: "Yes, forget me", custom_id: Ids.forgetConfirm(invoker(i).id) }] }],
+    },
+  });
+}
+
+async function forgetConfirm(i: Interaction, deps: RosterDeps): Promise<Response> {
+  const { arg } = parseId(i.data?.custom_id ?? "");
+  const user = invoker(i);
+  if (arg !== user.id) return ephemeral("That button isn't for you. Use `/forget-me` yourself.");
+  await deps.members.forget(user.id, deps.now());
+  return json({
+    type: ResponseType.UPDATE_MESSAGE,
+    data: { content: "Done. The bot has forgotten everything about you.", components: [], allowed_mentions: NO_MENTIONS },
+  });
+}
