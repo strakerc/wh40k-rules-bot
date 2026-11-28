@@ -7,7 +7,9 @@ export function r2KeyFor(entry: DownloadEntry): string {
 
 export async function loadDocuments(db: D1Database): Promise<StoredDocument[]> {
   const { results } = await db
-    .prepare("SELECT object_id, title, file, last_updated, removed_at FROM documents")
+    // Only the GW downloads. Other sources (Rapid Ingress mission summaries, written by
+    // indexing/) share the table but aren't in the feed, so they must never look "removed".
+    .prepare("SELECT object_id, title, file, last_updated, removed_at FROM documents WHERE category != 'rapid-ingress'")
     .all<{ object_id: string; title: string; file: string; last_updated: string | null; removed_at: string | null }>();
   return results.map((r) => ({
     objectId: r.object_id,

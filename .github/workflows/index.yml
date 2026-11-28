@@ -50,6 +50,9 @@ jobs:
           R2_BUCKET: wh40k-rules-pdfs
           CHUNK_BUDGET: ${{ inputs.chunk_budget }}
           FORCE: ${{ inputs.force }}
+          # Mission summaries from rapidingress.com (indexing/rapidIngress.ts). Switch on only once
+          # the ingest Worker that ignores them in the GW feed comparison is deployed.
+          RAPID_INGRESS: "off"
       # GitHub turns off scheduled workflows after 60 days without repo activity.
       # Re-enabling it on every run keeps the schedule alive.
       - name: Keep the schedule alive

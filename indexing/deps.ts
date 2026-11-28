@@ -6,6 +6,7 @@ import type { Chunk } from "../workers/ingest/src/chunk";
 import { openPdf, type PdfHandle } from "../workers/ingest/src/extract";
 import { EMBEDDING_MODEL, MAX_ATTEMPTS, type IndexDeps, type IndexDoc, type PlanAction, type PlanRow } from "../workers/ingest/src/indexer";
 import type { Cloudflare } from "./cloudflare";
+import { CATEGORY as RI_CATEGORY, objectIdFor as riObjectId, versionFor as riVersion, type CardStore } from "./rapidIngress";
 
 const now = () => new Date().toISOString();
 
@@ -178,8 +179,9 @@ export function restJobStore(cf: Cloudflare): JobStore {
                 COALESCE(j.next_page, 1) AS next_page, j.updated_at
          FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id
          WHERE d.removed_at IS NULL
-         -- Core Rules and the key downloads first: almost every question needs them. planIndexing keeps this order.
-         ORDER BY CASE d.category WHEN 'core-rules-and-key-downloads' THEN 0 ELSE 1 END, d.object_id`,
+         -- Core Rules and the key downloads first: almost every question needs them. Unofficial
+         -- mission summaries last. planIndexing keeps this order.
+         ORDER BY CASE d.category WHEN 'core-rules-and-key-downloads' THEN 0 WHEN 'rapid-ingress' THEN 2 ELSE 1 END, d.object_id`,
       );
       return rows.map((r) => ({ objectId: r.object_id, file: r.file, jobFile: r.job_file, status: r.status, attempts: r.attempts, nextPage: r.next_page, updatedAt: r.updated_at }));
     },
@@ -221,6 +223,40 @@ export function restJobStore(cf: Cloudflare): JobStore {
     async titles() {
       const rows = await cf.query<{ object_id: string; title: string }>("SELECT object_id, title FROM documents");
       return new Map(rows.map((r) => [r.object_id, r.title]));
+    },
+  };
+}
+
+/** Document rows for Rapid Ingress mission cards (see rapidIngress.ts). */
+export function restCardStore(cf: Cloudflare): CardStore {
+  return {
+    async lastChecked() {
+      const [r] = await cf.query<{ at: string | null }>("SELECT MAX(fetched_at) AS at FROM documents WHERE category = ?1", [RI_CATEGORY]);
+      return r?.at ?? null;
+    },
+
+    async save(card, at) {
+      const id = riObjectId(card.slug);
+      const file = riVersion(card);
+      const [prev] = await cf.query<{ file: string; removed_at: string | null }>("SELECT file, removed_at FROM documents WHERE object_id = ?1", [id]);
+      await cf.query(
+        `INSERT INTO documents (object_id, title, slug, category, file, url, file_size, created_at, last_updated, r2_key, sha256, fetched_at, removed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?7, '', ?8, ?9, NULL)
+         ON CONFLICT (object_id) DO UPDATE SET title = excluded.title, slug = excluded.slug, category = excluded.category,
+           url = excluded.url, sha256 = excluded.sha256, fetched_at = excluded.fetched_at, removed_at = NULL,
+           last_updated = CASE WHEN documents.file = excluded.file THEN documents.last_updated ELSE excluded.last_updated END,
+           file = excluded.file`,
+        [id, card.title, card.slug, RI_CATEGORY, file, card.url, at.slice(0, 10), card.hash, at],
+      );
+      return !prev || prev.file !== file || prev.removed_at !== null;
+    },
+
+    async removeOthers(keep, at, maxShare) {
+      const live = await cf.query<{ object_id: string }>("SELECT object_id FROM documents WHERE category = ?1 AND removed_at IS NULL", [RI_CATEGORY]);
+      const gone = live.map((r) => r.object_id).filter((id) => !keep.includes(id));
+      if (gone.length > Math.max(3, live.length * maxShare)) throw new Error(`Rapid Ingress check would remove ${gone.length} of ${live.length} cards; not removing any`);
+      for (const id of gone) await cf.query("UPDATE documents SET removed_at = ?1 WHERE object_id = ?2", [at, id]);
+      return gone.length;
     },
   };
 }

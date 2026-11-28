@@ -40,6 +40,10 @@ Workers AI's free allowance is 10,000 neurons a day, so each run embeds at most 
 
 The repo and its Actions logs are public, so the script logs only titles and counts, and the workflow uploads no artifacts.
 
+## Missions (Rapid Ingress)
+
+Games Workshop's mission deck isn't among the free downloads, so missions, matchups, layouts and secondaries come from the summaries at [Rapid Ingress](https://rapidingress.com/40k-missions) (not affiliated with GW; its pages say they are a summary, not the card text). The indexing workflow reads the missions page and each card page at most once a day, one request a second, as robots.txt allows. Each card becomes a `documents` row with category `rapid-ingress` (id `ri::<slug>`, `url` the card page) and is re-indexed only when its text changes. Answers cite it as "Rapid Ingress summary" with the link, and the bot should prefer official rules where both apply. The ingest Worker ignores these rows when it compares the GW feed.
+
 ## Copyright
 
 The rules PDFs belong to Games Workshop. This repo never contains them or text extracted from them: they live only in a private R2 bucket. Discord posts link to the official downloads rather than attaching files. Keep the bucket private.
