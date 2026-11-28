@@ -161,16 +161,18 @@ async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
   return markWithin(results);
 }
 
-/** Whether every document in the cached rows is still live at the same file: a few primary-key reads. */
+/**
+ * Whether every document in the cached rows is still live at the same file. Reads the documents table (one row per
+ * download, so small) rather than binding one parameter per document: D1 caps a statement at 100 parameters.
+ */
 async function stillLive(db: D1Database, rows: ChunkRow[]): Promise<boolean> {
   const docs = new Map(rows.map((r) => [r.doc_id, r.doc_version]));
   if (!docs.size) return true;
-  const ids = [...docs.keys()];
   const { results } = await db
-    .prepare(`SELECT object_id, file FROM documents WHERE object_id IN (${placeholders(ids.length)}) AND removed_at IS NULL`)
-    .bind(...ids)
+    .prepare("SELECT object_id, file FROM documents WHERE removed_at IS NULL")
     .all<{ object_id: string; file: string }>();
-  return results.length === docs.size && results.every((r) => docs.get(r.object_id) === r.file);
+  const live = new Map(results.map((r) => [r.object_id, r.file]));
+  return [...docs].every(([id, file]) => live.get(id) === file);
 }
 
 /** markUpdatePages for rows that already include their pages' section headings, as the candidate scan does. */
