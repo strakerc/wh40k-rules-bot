@@ -137,7 +137,10 @@ export class Cloudflare {
   }
 
   async putObject(key: string, data: Uint8Array<ArrayBuffer>, contentType: string): Promise<void> {
-    const path = key.split("/").map(encodeURIComponent).join("/");
+    const parts = key.split("/");
+    // "." and ".." survive encodeURIComponent and would be collapsed by the URL parser.
+    if (parts.some((p) => p === "" || p === "." || p === "..")) throw new CloudflareError("R2 upload: unsafe object key", 0);
+    const path = parts.map(encodeURIComponent).join("/");
     await this.request(
       "R2 upload",
       `${this.account}/r2/buckets/${this.config.bucket}/objects/${path}`,

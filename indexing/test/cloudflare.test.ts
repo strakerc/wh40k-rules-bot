@@ -73,4 +73,10 @@ describe("Cloudflare client", () => {
     expect(calls[0]!.url).toMatch(/\/r2\/buckets\/b\/objects\/pdfs\/entry__x\/a%26b\.pdf$/);
     expect(calls[0]!.init.method).toBe("PUT");
   });
+
+  it("refuses an R2 key that would walk out of its folder", async () => {
+    const { cf, calls } = client([]);
+    await expect(cf.putObject("pdfs/x/../../other", new Uint8Array([1]), "application/pdf")).rejects.toThrow(/unsafe/);
+    expect(calls).toHaveLength(0);
+  });
 });
