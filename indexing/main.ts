@@ -40,6 +40,7 @@ try {
   cards = checked.cards;
   const r = checked.report;
   missions = r.skipped ? "- Rapid Ingress missions: checked within the last day\n" : `- Rapid Ingress missions: ${r.checked} checked, ${r.changed.length} new or changed, ${r.removed} removed\n`;
+  for (const f of r.failed) warn(`Rapid Ingress page failed: ${f}`);
 } catch (err) {
   warn(`Rapid Ingress check failed: ${err instanceof Error ? err.message : String(err)}`);
 }

@@ -251,9 +251,10 @@ export function restCardStore(cf: Cloudflare): CardStore {
       return !prev || prev.file !== file || prev.removed_at !== null;
     },
 
-    async removeOthers(keep, at) {
+    async removeOthers(keep, at, maxShare) {
       const live = await cf.query<{ object_id: string }>("SELECT object_id FROM documents WHERE category = ?1 AND removed_at IS NULL", [RI_CATEGORY]);
       const gone = live.map((r) => r.object_id).filter((id) => !keep.includes(id));
+      if (gone.length > Math.max(3, live.length * maxShare)) throw new Error(`Rapid Ingress check would remove ${gone.length} of ${live.length} cards; not removing any`);
       for (const id of gone) await cf.query("UPDATE documents SET removed_at = ?1 WHERE object_id = ?2", [at, id]);
       return gone.length;
     },

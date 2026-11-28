@@ -67,20 +67,23 @@ function memoryStore(lastChecked: string | null = null) {
       rows.set(id, { file: versionFor(c), removed: false });
       return !prev || prev.file !== versionFor(c) || prev.removed;
     },
-    removeOthers: async (keep) => {
-      let n = 0;
-      for (const [id, r] of rows) if (!keep.includes(id) && !r.removed) (r.removed = true), n++;
-      return n;
+    removeOthers: async (keep, _at, maxShare) => {
+      const live = [...rows].filter(([, r]) => !r.removed);
+      const gone = live.filter(([id]) => !keep.includes(id));
+      if (gone.length > Math.max(3, live.length * maxShare)) throw new Error(`would remove ${gone.length}`);
+      for (const [, r] of gone) r.removed = true;
+      return gone.length;
     },
   };
   return { store, rows };
 }
 
-function site(slugs: string[], body: (slug: string) => string = (s) => card(s.toUpperCase(), "Beta")) {
+function site(slugs: string[], body: (slug: string) => string = (s) => card(s.toUpperCase(), "Beta"), broken = new Set<string>()) {
   const urls: string[] = [];
   const get = (async (url: string) => {
     urls.push(url);
     const slug = url.split("/40k-missions")[1]!.replace(/^\//, "");
+    if (broken.has(slug)) return new Response("no", { status: 500 });
     return new Response(slug ? (slug === "alpha-family" ? hub(slugs) : body(slug)) : hub(slugs));
   }) as unknown as typeof fetch;
   return { get, urls };
@@ -111,7 +114,22 @@ describe("checkRapidIngress", () => {
     expect(s.urls).toEqual([]);
     const waits: number[] = [];
     await checkRapidIngress(store, { fetch: s.get, now: () => now, force: true, sleep: async (ms) => void waits.push(ms) });
-    expect(waits.every((w) => w >= 1000)).toBe(true);
+    expect(waits.length).toBeGreaterThan(10);
+    expect(waits.every((w) => w > 900 && w <= 1000)).toBe(true);
+  });
+
+  it("carries on past a broken page, and removes nothing after a failed or implausible check", async () => {
+    const { store, rows } = memoryStore();
+    await checkRapidIngress(store, { fetch: site(many).get, sleep: async () => {} });
+    const r = await checkRapidIngress(store, { fetch: site(many.slice(1), undefined, new Set(["card-5"])).get, sleep: async () => {}, force: true });
+    expect(r.report.checked).toBe(10);
+    expect(r.report.failed).toEqual(["card-5: https://rapidingress.com/40k-missions/card-5 returned HTTP 500"]);
+    expect(r.report.removed).toBe(0);
+    expect(rows.get("ri::card-0")!.removed).toBe(false);
+
+    const half = await checkRapidIngress(store, { fetch: site(many.slice(0, 9)).get, sleep: async () => {}, force: true });
+    expect(half.report.failed).toEqual([]); // fewer than 10 parsed cards: no removal attempted
+    expect(half.report.removed).toBe(0);
   });
 
   it("refuses a hub that suddenly lists almost nothing", async () => {
@@ -124,8 +142,14 @@ describe("checkRapidIngress", () => {
 describe("cardLoader", () => {
   it("only fetches Rapid Ingress mission pages", async () => {
     const open = cardLoader(new Map(), site(many).get);
-    await expect(open({ objectId: "ri::x", url: "https://evil.example/40k-missions/x" })).rejects.toThrow(/Not a Rapid Ingress/);
-    const pdf = await open({ objectId: "ri::card-1", url: "https://rapidingress.com/40k-missions/card-1" });
+    await expect(open({ objectId: "ri::x", url: "https://evil.example/40k-missions/x", file: "f" })).rejects.toThrow(/Not a Rapid Ingress/);
+    const current = versionFor(parseCard("card-1", card("CARD-1", "Beta"))!);
+    const pdf = await open({ objectId: "ri::card-1", url: "https://rapidingress.com/40k-missions/card-1", file: current });
     expect((await pdf.page(1)).lines[0]!.text).toBe("CARD-1");
+  });
+
+  it("won't index text that changed since the version on record", async () => {
+    const open = cardLoader(new Map(), site(many).get);
+    await expect(open({ objectId: "ri::card-2", url: "https://rapidingress.com/40k-missions/card-2", file: "old" })).rejects.toThrow(/changed since/);
   });
 });

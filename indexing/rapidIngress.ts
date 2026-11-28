@@ -124,8 +124,8 @@ export interface CardStore {
   lastChecked(): Promise<string | null>;
   /** Inserts or updates a card's document row; returns true when its text changed. */
   save(card: Card, now: string): Promise<boolean>;
-  /** Marks cards no longer linked from the hub as removed. */
-  removeOthers(keepIds: string[], now: string): Promise<number>;
+  /** Marks cards no longer linked from the hub as removed, unless that would remove more than maxShare of them. */
+  removeOthers(keepIds: string[], now: string, maxShare: number): Promise<number>;
 }
 
 export interface CheckOptions {
@@ -139,21 +139,38 @@ export interface CheckOptions {
 export interface CheckReport {
   checked: number;
   changed: string[];
+  failed: string[];
   removed: number;
   skipped: boolean;
 }
 
+/** One polite request: our user agent, a timeout, and at least a second since the last one. */
+export function politeFetcher(get: typeof fetch = fetch, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  let last = 0;
+  return async (url: string): Promise<string> => {
+    const wait = last + 1000 - Date.now();
+    if (last && wait > 0) await sleep(wait);
+    last = Date.now();
+    const res = await get(url, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) throw new Error(`${url} returned HTTP ${res.status}`);
+    return res.text();
+  };
+}
+
+/** Removing more than this share of live cards at once looks like a site change, not a real update. */
+const MAX_REMOVED_SHARE = 0.2;
+
 /**
  * Reads the hub and every card page, and records new and changed cards. Returns the
- * cards it read, so the indexer can use them without fetching again.
+ * cards it read, so the indexer can use them without fetching again. A page that fails
+ * is reported and left as it was; removals only happen after a clean, plausible check.
  */
 export async function checkRapidIngress(store: CardStore, opts: CheckOptions = {}): Promise<{ report: CheckReport; cards: Map<string, Card> }> {
-  const get = opts.fetch ?? fetch;
-  const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const now = opts.now ?? (() => new Date());
   const log = opts.log ?? (() => {});
+  const page = politeFetcher(opts.fetch, opts.sleep);
   const cards = new Map<string, Card>();
-  const report: CheckReport = { checked: 0, changed: [], removed: 0, skipped: false };
+  const report: CheckReport = { checked: 0, changed: [], failed: [], removed: 0, skipped: false };
 
   const last = await store.lastChecked();
   if (!opts.force && last && now().getTime() - Date.parse(last) < CHECK_EVERY_MS) {
@@ -161,41 +178,48 @@ export async function checkRapidIngress(store: CardStore, opts: CheckOptions = {
     return { report, cards };
   }
 
-  const page = async (url: string) => {
-    const res = await get(url, { headers: { "user-agent": USER_AGENT } });
-    if (!res.ok) throw new Error(`${url} returned HTTP ${res.status}`);
-    return res.text();
-  };
-
   const slugs = cardSlugs(await page(HUB));
   // An empty or tiny hub means the site changed; don't take it as "every card was removed".
   if (slugs.length < 10) throw new Error(`Rapid Ingress hub lists only ${slugs.length} cards; skipping`);
   const at = now().toISOString();
   for (const slug of slugs) {
-    await sleep(1000);
-    const card = parseCard(slug, await page(`${HUB}/${slug}`));
-    if (!card) continue;
-    report.checked++;
-    cards.set(objectIdFor(slug), card);
-    if (await store.save(card, at)) report.changed.push(card.title);
+    try {
+      const card = parseCard(slug, await page(`${HUB}/${slug}`));
+      if (!card) continue;
+      report.checked++;
+      cards.set(objectIdFor(slug), card);
+      if (await store.save(card, at)) report.changed.push(card.title);
+    } catch (err) {
+      report.failed.push(`${slug}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
-  if (cards.size >= 10) report.removed = await store.removeOthers([...cards.keys()], at);
-  log(`Rapid Ingress: ${report.checked} cards checked, ${report.changed.length} new or changed, ${report.removed} removed`);
+  if (!report.failed.length && cards.size >= 10) {
+    try {
+      report.removed = await store.removeOthers([...cards.keys()], at, MAX_REMOVED_SHARE);
+    } catch (err) {
+      report.failed.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+  log(`Rapid Ingress: ${report.checked} cards checked, ${report.changed.length} new or changed, ${report.failed.length} failed, ${report.removed} removed`);
   return { report, cards };
 }
 
-/** Opens a card for the indexer: the copy read by this run's check, or a fresh fetch. */
-export function cardLoader(cards: Map<string, Card>, get: typeof fetch = fetch): (doc: { objectId: string; url: string }) => Promise<PdfHandle> {
+/**
+ * Opens a card for the indexer: the copy read by this run's check, or (to resume a card
+ * left from an earlier run) a polite fresh fetch, used only if its text is still the
+ * version on record. Otherwise the next check records the new version first.
+ */
+export function cardLoader(cards: Map<string, Card>, get?: typeof fetch): (doc: { objectId: string; url: string; file: string }) => Promise<PdfHandle> {
+  const page = politeFetcher(get);
   return async (doc) => {
     let card = cards.get(doc.objectId);
     if (!card) {
       if (!doc.url.startsWith(`${HUB}/`)) throw new Error("Not a Rapid Ingress mission page");
-      const res = await get(doc.url, { headers: { "user-agent": USER_AGENT } });
-      if (!res.ok) throw new Error(`Rapid Ingress page returned HTTP ${res.status}`);
-      card = parseCard(doc.url.slice(HUB.length + 1), await res.text()) ?? undefined;
+      card = parseCard(doc.url.slice(HUB.length + 1), await page(doc.url)) ?? undefined;
       if (!card) throw new Error("Rapid Ingress page has no mission card");
       cards.set(doc.objectId, card);
     }
+    if (versionFor(card) !== doc.file) throw new Error("Rapid Ingress page changed since it was last checked; it is picked up after the next check");
     return cardHandle(card);
   };
 }
