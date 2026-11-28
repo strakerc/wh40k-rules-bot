@@ -1,14 +1,14 @@
-// Temporary probe: parse real Rapid Ingress pages, print titles, headings and counts only.
-import { bodySize, chunkPages } from "../workers/ingest/src/chunk";
-import { cardSlugs, parseCard, versionFor } from "./rapidIngress";
-const get = async (u: string) => (await fetch(u, { headers: { "user-agent": "wh40k-rules-bot (+https://github.com/strakerc/wh40k-rules-bot)" } })).text();
-const slugs = cardSlugs(await get("https://rapidingress.com/40k-missions"));
-console.log("slugs", slugs.length, slugs.join(","));
-for (const slug of ["take-and-hold", "battlefield-dominance", "vital-link", "a-grievous-blow", "secure-no-mans-land"]) {
-  await new Promise((r) => setTimeout(r, 1000));
-  const c = parseCard(slug, await get(`https://rapidingress.com/40k-missions/${slug}`));
-  if (!c) { console.log(slug, "no card"); continue; }
-  const page = { page: 1, lines: c.lines };
-  const { chunks } = chunkPages(`ri::${slug}`, versionFor(c), [page], bodySize([page]), null);
-  console.log(c.title, "| lines", c.lines.length, "| chars", c.text.length, "| chunks", chunks.length, chunks.map((x) => `${x.heading} (${x.text.length})`).join(" ; "));
-}
+// Temporary read-only diagnostic: which feed entries are in D1, and their index status. Titles only.
+import { Cloudflare } from "./cloudflare";
+import { fetchFeed } from "../workers/ingest/src/feed";
+const cf = new Cloudflare({ apiToken: process.env.CLOUDFLARE_API_TOKEN!, accountId: process.env.CLOUDFLARE_ACCOUNT_ID!, databaseId: process.env.D1_DATABASE_ID!, vectorizeIndex: "", bucket: "" });
+const feed = await fetchFeed({ gameSystem: "warhammer-40000", locale: "en-gb", language: "english" });
+const rows = await cf.query<{ object_id: string; title: string; removed_at: string | null; sha: number; status: string | null; chunks: number | null; error: string | null }>(
+  `SELECT d.object_id, d.title, d.removed_at, length(d.sha256) AS sha, j.status, j.chunks, j.error FROM documents d LEFT JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file`);
+const byId = new Map(rows.map((r) => [r.object_id, r]));
+console.log(`feed ${feed.length}, documents ${rows.length}`);
+for (const e of feed.filter((x) => x.category === "core-rules-and-key-downloads")) { const r = byId.get(e.objectId); console.log([e.category, e.title, r ? `in D1 status=${r.status} chunks=${r.chunks} removed=${r.removed_at ?? "-"} ${r.error ?? ""}` : "NOT IN D1"].join(" | ")); }
+const runs = await cf.query<Record<string, unknown>>("SELECT id, started_at, finished_at, feed_count, added, changed, removed, error, length(errors) AS errlen FROM sync_runs ORDER BY id DESC LIMIT 8");
+for (const r of runs) console.log(JSON.stringify(r));
+const errs = await cf.query<{ errors: string }>("SELECT errors FROM sync_runs WHERE errors IS NOT NULL AND errors != '[]' ORDER BY id DESC LIMIT 2");
+for (const e of errs) console.log("errors:", e.errors.slice(0, 1500));
