@@ -14,7 +14,7 @@ import {
   truncate,
   type Interaction,
 } from "./discord";
-import { checkMemberTerm, factionName, Glossary, meaningKey, resolveFaction, type GlossaryEntry } from "./glossary";
+import { checkMemberTerm, factionName, Glossary, meaningKey, resolveFaction, termKey, type GlossaryEntry } from "./glossary";
 import { TERMS_PER_DAY, toEntry, type GlossaryStore } from "./glossaryStore";
 import { escapeMarkdown, renderTermAdded } from "./render";
 
@@ -60,9 +60,17 @@ async function lookup(i: Interaction, deps: GlossaryDeps): Promise<Response> {
     return [];
   });
   const glossary = Glossary.withMemberTerms(rows.map(toEntry));
-  const exact = glossary.lookup(term);
+  // "PB" and "PBs" both mean Plaguebearers: show each meaning once, under the spelling that was typed if it has one.
+  const typed = termKey(term);
+  const exact = glossary.lookup(term).sort((a, b) => Number(termKey(b.term) === typed) - Number(termKey(a.term) === typed));
   const reverse = exact.length ? [] : glossary.reverseLookup(term);
-  const found = [...exact, ...reverse];
+  const seen = new Set<string>();
+  const found = [...exact, ...reverse].filter((e) => {
+    const k = `${termKey(e.term).replace(/s$/, "")}|${meaningKey(e.meaning)}|${e.factions.join(",")}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
   if (!found.length) {
     return ephemeral(`I don't know "${escapeMarkdown(truncate(term, 40))}" yet. If you do, teach me with \`/glossary add\`.`);
   }

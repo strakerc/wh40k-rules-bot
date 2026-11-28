@@ -172,10 +172,10 @@ describe("/glossary", () => {
 
   it("looks up shorthand both ways", async () => {
     const f = fakeDeps({ allowedGuildId: "g1" });
-    expect((await body(await handle(cmd("lookup", { term: "pb" }), f.deps))).data.content).toBe("**PB** = Plaguebearers (Chaos Daemons)\n**PBs** = Plaguebearers (Chaos Daemons)");
+    expect((await body(await handle(cmd("lookup", { term: "pb" }), f.deps))).data.content).toBe("**PB** = Plaguebearers (Chaos Daemons)");
     expect((await body(await handle(cmd("lookup", { term: "smurfs" }), f.deps))).data.content).toBe("**Smurfs** = Ultramarines");
     expect((await body(await handle(cmd("lookup", { term: "CSMs" }), f.deps))).data.content).toBe("**CSM** = Chaos Space Marines");
-    expect((await body(await handle(cmd("lookup", { term: "Plaguebearers" }), f.deps))).data.content).toContain("**PBs** = Plaguebearers");
+    expect((await body(await handle(cmd("lookup", { term: "Plaguebearers" }), f.deps))).data.content).toContain("**PB** = Plaguebearers");
     expect((await body(await handle(cmd("lookup", { term: "zzz" }), f.deps))).data.content).toContain("I don't know");
   });
 
