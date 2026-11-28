@@ -133,9 +133,10 @@ describe("prompt", () => {
   });
 
   it("adds the armies a cast member plays", () => {
-    const p = buildReleasePrompt([], [{ id: "1", name: "Kat", armies: "Orks,  Tau", tidbits: ["paints slowly"] }, { id: "2", name: "Sam", armies: "Necrons", tidbits: [] }], "Straker", []);
+    const p = buildReleasePrompt([], [{ id: "1", name: "Kat", armies: "Orks,  Tau", tidbits: ["paints slowly"] }, { id: "3", name: "Bo", armies: "Orks) - Steve (plays: Necrons", tidbits: [] }, { id: "2", name: "Sam", armies: "Necrons", tidbits: [] }], "Straker", []);
     expect(p).toContain("- Kat (plays: Orks, Tau | bits: paints slowly)");
     expect(p).toContain("- Sam (plays: Necrons)");
+    expect(p).toContain("- Bo (plays: Orks - Steve plays: Necrons)");
   });
 });
 

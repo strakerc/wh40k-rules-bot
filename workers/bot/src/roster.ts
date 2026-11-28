@@ -120,12 +120,12 @@ export function renderList(all: MemberProfile[], page = 1): string {
   const shown = all.slice((n - 1) * LIST_PAGE, n * LIST_PAGE);
   const footer = pages > 1 ? `\nPage ${n} of ${pages}. Add \`page:\` to see the others.` : "";
   const render = (max: number) =>
-    `**Roster (${all.length})**\n` + shown.map((p) => `${nameLine(p, max)}${p.armies ? ` · ${safe(p.armies, max)}` : ""}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`).join("\n");
+    `**Roster (${all.length})**\n` + shown.map((p) => `${nameLine(p, max)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`).join("\n");
   // Shorten names until everyone on the page fits, rather than cutting members off the end.
   let max = 30;
   let out = render(max);
   while (max > 6 && out.length + footer.length > MESSAGE_LIMIT) out = render(--max);
-  return truncate(out, MESSAGE_LIMIT - footer.length) + footer;
+  return out + footer;
 }
 
 function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "admin", what: "real name" | "armies" = "real name"): Response {

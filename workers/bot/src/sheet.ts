@@ -92,7 +92,8 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
     };
     if (armyCols.length) {
       const typed = armyCols.map((i) => cells[i] ?? "").join(",");
-      row.armies = normalizeArmies(typed);
+      // "none" clears them, as it does in /me armies.
+      row.armies = /^\s*none\s*$/i.test(typed.replace(/,/g, "")) ? null : normalizeArmies(typed);
       const kept = row.armies?.split(", ").length ?? 0;
       const given = new Set(typed.split(/[,;\n\r]+/).map((a) => a.trim().replace(/\s+/g, " ").toLowerCase()).filter(Boolean)).size;
       if (kept < given) errors.push(`Row ${line}: armies past ${LIMITS.armies} characters were left off.`);
@@ -133,7 +134,9 @@ export const SHEET_SYNC_SQL = [
    WHERE forgotten = 0 AND (armies_source IS NULL OR armies_source = 'sheet')
      AND user_id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_type(value, '$.armies') IS NOT NULL)
      AND armies IS NOT (SELECT json_extract(j.value, '$.armies') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id)`,
-  // Rows deleted from a sheet that has an Armies column take the armies the sheet gave them along.
+  // Rows deleted from a sheet that has an Armies column take the armies the sheet gave them along. Like the tidbit
+  // DELETE below, this relies on scripts/sheet-to-json.ts refusing to output anything when a row was skipped for a
+  // bad or repeated id, so a skipped row can't look deleted.
   `UPDATE bot_members SET armies = NULL, armies_source = NULL, updated_at = ?2
    WHERE armies_source = 'sheet' AND forgotten = 0 AND ?2 IS NOT NULL
      AND EXISTS (SELECT 1 FROM json_each(?1) WHERE json_type(value, '$.armies') IS NOT NULL)

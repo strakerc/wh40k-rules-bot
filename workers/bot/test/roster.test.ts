@@ -490,11 +490,10 @@ describe("armies", () => {
     expect(await content(await handle(rosterOn("armies", armiesOpt("Tau"), ALICE), f.deps))).toContain("cleared their armies themselves");
   });
 
-  it("admins set them, they show in /roster show and list, and announcements get them", async () => {
+  it("admins set them, they show in /roster show, and announcements get them", async () => {
     const f = rosterDeps();
     expect(await content(await handle(rosterOn("armies", armiesOpt("Space Marines, Orks")), f.deps))).toContain("Saved");
     expect(await content(await handle(rosterOn("show"), f.deps))).toContain("Armies: Space Marines, Orks");
-    expect(await content(await handle(asAdmin(command("roster", "list")), f.deps))).toContain("Space Marines, Orks");
     expect((await f.members.getMembers([DAVE.id]))[0]?.armies).toBe("Space Marines, Orks");
   });
 
@@ -526,6 +525,7 @@ describe("armies", () => {
       ]);
       expect(sheetRows(`Discord ID,Army 1,Army 2\r\n${ALEX.id},Orks,Necrons`).rows[0]?.armies).toBe("Orks, Necrons");
       expect(sheetRows(`Discord ID,Army,Armies list link\r\n${ALEX.id},Orks,https://x`).rows[0]?.armies).toBe("Orks");
+      expect(sheetRows(`Discord ID,Armies\r\n${ALEX.id},None`).rows[0]?.armies).toBeNull();
       expect(sheetRows(`Discord ID,Armies played,Army notes\r\n${ALEX.id},Orks,"loses a lot, https://x"`).rows[0]?.armies).toBe("Orks");
       expect(sheetRows(`Discord ID,Tidbit 1\r\n${ALEX.id},x`).rows[0]).not.toHaveProperty("armies");
     });
