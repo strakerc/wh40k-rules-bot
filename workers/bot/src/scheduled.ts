@@ -1,9 +1,11 @@
-// The cron trigger (every 15 minutes): announce changes that just went live, then read feedback.
+// The cron trigger (every 15 minutes): announce changes that just went live, pick up callbacks from public chat
+// (on the runs without the roster sync), then read feedback.
 
 import Anthropic from "@anthropic-ai/sdk";
 import { DEFAULT_MODEL } from "./answer";
 import { botApi, DiscordHttpError, matchChannel, RateLimitedError, type BotApi } from "./botApi";
 import { classifyReply } from "./classify";
+import { d1ChatStore, learnFromChat, pickCallbacks } from "./callbacks";
 import { collectFeedback, type Budget } from "./feedback";
 import { d1FeedbackStore, type ReleaseStore } from "./feedbackStore";
 import { d1MemberStore, type MemberStore } from "./members";
@@ -36,22 +38,57 @@ const RELEASE_TIMEOUT_MS = 3 * 60 * 1000;
  * the lock expires and inside a cron run's 15 minutes.
  */
 const FEEDBACK_DEADLINE_MS = 10 * 60 * 1000;
+/**
+ * Learning callbacks from chat runs on the runs without the roster sync, with its own share of the invocation's
+ * limits: the room the sync would otherwise use (REQUEST_BUDGET + CHAT_BUDGET stays under 50, and so do queries).
+ * It is skipped when announcing took so long that it could push the feedback job past its deadline.
+ */
+const CHAT_BUDGET: Budget = { requests: 8, queries: 4 };
+const CHAT_START_BY_MS = 6 * 60 * 1000;
+const CHAT_CLAUDE_TIMEOUT_MS = 90 * 1000;
+
+/** A callback picked up from chat this recently can earn its member a cameo in an announcement. */
+export const CAMEO_DAYS = 14;
+
+function firstName(humanName: string | null, displayName: string | null): string | undefined {
+  // The first name reads best in a joke ("Dave", not "Dave Smith").
+  return humanName?.trim().split(/\s+/)[0] || displayName?.trim() || undefined;
+}
 
 /**
  * Names and tidbits for the members a release note mentions, from the member roster. The roster has every
  * member of the server except those who asked to be forgotten, so anyone missing is left out and called "a member".
+ * With `recentCallbacks`, one other member with something funny picked up from chat lately is added as a cameo.
  */
-export function rosterCast(members: Pick<MemberStore, "getMembers">, budget: Budget): (ids: string[]) => Promise<CastMember[]> {
+export function rosterCast(
+  members: Pick<MemberStore, "getMembers"> & Partial<Pick<MemberStore, "recentCallbacks">>,
+  budget: Budget,
+  nowMs: () => number = Date.now,
+): (ids: string[]) => Promise<CastMember[]> {
   return async (wanted) => {
     const ids = [...new Set(wanted)].slice(0, MAX_ITEMS_PER_POST * 2);
-    if (!ids.length) return [];
-    budget.queries -= 2; // the members and their tidbits
-    return (await members.getMembers(ids)).flatMap((m) => {
-      // The first name reads best in a joke ("Dave", not "Dave Smith").
-      const name = m.humanName?.trim().split(/\s+/)[0] || m.displayName?.trim();
-      // The post uses only a few tidbits, so shuffle them: every tidbit gets its turn, not just the oldest.
-      return name ? [{ id: m.discordId, name, armies: m.armies, tidbits: shuffled(m.tidbits.map((t) => t.text)) }] : [];
-    });
+    const cast: CastMember[] = [];
+    if (ids.length) {
+      budget.queries -= 2; // the members and their tidbits
+      for (const m of await members.getMembers(ids)) {
+        const name = firstName(m.humanName, m.displayName);
+        // The post uses only a few tidbits, so shuffle them: every tidbit gets its turn, not just the oldest.
+        if (name) cast.push({ id: m.discordId, name, armies: m.armies, tidbits: shuffled(m.tidbits.map((t) => t.text)) });
+      }
+    }
+    if (members.recentCallbacks) {
+      budget.queries -= 1;
+      const since = new Date(nowMs() - CAMEO_DAYS * 24 * 60 * 60 * 1000).toISOString();
+      const taken = new Set(cast.map((c) => c.name.toLowerCase()));
+      const pick = (await members.recentCallbacks(since, 5)).find((c) => {
+        const name = firstName(c.humanName, c.displayName);
+        return name && !ids.includes(c.discordId) && !taken.has(name.toLowerCase());
+      });
+      if (pick) {
+        cast.push({ id: pick.discordId, name: firstName(pick.humanName, pick.displayName)!, armies: pick.armies, tidbits: [pick.text], cameo: true });
+      }
+    }
+    return cast;
   };
 }
 
@@ -160,6 +197,20 @@ export async function runScheduled(env: Env, first?: () => Promise<void>): Promi
     } catch (err) {
       // Never let an announcement problem stop feedback collection.
       console.error(JSON.stringify({ event: "release_job_failed", error: String(err) }));
+    }
+
+    if (!first && Date.now() - started < CHAT_START_BY_MS) {
+      const chatClient = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CHAT_CLAUDE_TIMEOUT_MS, maxRetries: 0 });
+      // Never throws: its own failures are logged and it carries on next run.
+      await learnFromChat({
+        api,
+        store: d1ChatStore(env.DB),
+        classify: (transcript) => pickCallbacks(chatClient, model, transcript),
+        now,
+        nowMs: () => Date.now(),
+        guildId,
+        budget: { ...CHAT_BUDGET },
+      });
     }
 
     await collectFeedback({

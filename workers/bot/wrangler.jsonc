@@ -29,7 +29,8 @@
     "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 2 }]
   },
   // Every 15 minutes: announce changes that just went live and read reactions and replies on answers;
-  // every 30 minutes also register changed slash commands and sync the member roster (all need DISCORD_BOT_TOKEN).
+  // every 30 minutes also register changed slash commands and sync the member roster; on the other runs, pick up
+  // callbacks from public chat (all need DISCORD_BOT_TOKEN).
   "triggers": { "crons": ["*/15 * * * *"] },
   // Lets GET /health say which version answered, so the deploy workflow checks the new one.
   "version_metadata": { "binding": "CF_VERSION_METADATA" },

@@ -31,6 +31,16 @@ Every 15 minutes (cron trigger) the bot also reads what members did with its ans
 - emoji reactions are saved as counts per emoji (`bot_reactions`);
 - replies to an answer are saved (`bot_replies`) and sorted by Claude. A reply that says what the right ruling is becomes a correction, like one sent with **Correct this**. It is used in future answers and shown under the reply with **Verify / Reject**.
 
+### Callbacks from chat
+
+Every 30 minutes (the cron runs without the roster sync) the bot also reads new messages in the server's public channels and has Claude pick the funniest or most absurd moments, for the announcements to call back to (`src/callbacks.ts`):
+
+- **Where:** only text and announcement channels, and their public threads, that `@everyone` can see. Private or mod-only channels, private threads and NSFW channels are never read. Each run logs `chat_channels` with the channels it reads and the ones it skips, and why.
+- **How much:** up to four channels a run, one page (100 messages) each, the channel read longest ago first, all sorted in one Claude call. A channel is first read from three days back; its position is kept in `bot_chat_cursors` (`migrations/0106_bot_chat_callbacks.sql`). This uses its own small share of the free plan's per-run limits (8 requests, 4 queries).
+- **What is kept:** at most three moments a run, one per member a run and one per member a day, each saved as a tidbit on the member who said it (`source = 'learned'`, `source_ref` = the message id). The message text itself is never stored or logged. Claude skips health, bodies, family, relationships, sex, money, jobs, where people live, politics, religion, insults and anything mean. Tidbits with links or mentions are dropped.
+- **Members stay in charge:** learned tidbits show in `/me show` as "picked up from chat" and are removed with `/me remove`; removed text is never learned again, forgotten members are never learned about, and the sheet sync copies them like any other tidbit.
+- **Where they show up:** announcements use them like any other tidbit, and each announcement may give one member with a callback from the last 14 days a cameo (one passing jab, never blamed for a change).
+
 A weekly scheduled Claude session reads all of this feedback and ships one small, reviewed fix. Each new version is announced in #rulez-chat as a "New achievement!". See [docs/self-improvement.md](../../docs/self-improvement.md).
 
 ## How an answer is made
@@ -59,7 +69,7 @@ The bot keeps a roster for light-hearted jokes in its announcements: each member
   Every value goes in as text (with a leading apostrophe), so ids and tidbits can't turn into numbers or formulas. Only changed cells are written, so edits made in other cells meanwhile survive. `scripts/sheet-to-json.ts` with `SHEET_SYNC_SQL` (`src/sheet.ts`) is a one-way import from a CSV export, kept as a fallback.
 - **No tidbit cap:** members, admins and the sheet can add as many tidbits as they like (`LIMITS.tidbitsPerMember`, 1000, only stops spam or a runaway script). Announcements pick three at random each time, so every tidbit gets a turn.
 - **Members:** `/me show|name|armies|add|remove` to see or change their own entry, one thing at a time: `/me remove` drops a tidbit, and `none` in `/me name` or `/me armies` clears those. A name or armies a member set or cleared themselves can't be changed by admins or the sheet. Members have no one-step wipe (the server is small and it was too easy to hit by accident). A member who wants to be wiped, or wants their replies to the bot and the notes made from them dropped, asks an admin, who runs `/roster forget` (after a confirm button). It clears their name, armies and tidbits, even ones they set themselves, and their replies and notes, and stops admins, the sheet, syncs and chat learning from adding anything until the member adds something themselves. Their name and armies then stay theirs to set.
-- **Sources:** every tidbit records where it came from (`admin`, `self`, `learned`). Anything learned from chat must skip health, family, money, sexuality, politics and religion.
+- **Sources:** every tidbit records where it came from (`admin`, `self`, `learned`). Learned ones come from [Callbacks from chat](#callbacks-from-chat) and skip health, family, money, sexuality, politics and religion.
 - Other code reads it with `MemberStore.getMembers(discordIds)`, which never returns forgotten members.
 
 ### Slash commands register themselves

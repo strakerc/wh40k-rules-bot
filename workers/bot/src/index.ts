@@ -114,7 +114,8 @@ export default {
       msg.ack();
     }
   },
-  // Every 15 minutes: announce changes that just went live, then read reactions and replies.
+  // Every 15 minutes: announce changes that just went live, then read reactions and replies; on the runs without
+  // the roster sync, also pick up callbacks from public chat.
   // Every 30 minutes, first: keep the slash commands registered and the roster in step with the server.
   // Awaited rather than passed to waitUntil, so the run gets a cron trigger's full time limit.
   async scheduled(event, env): Promise<void> {
