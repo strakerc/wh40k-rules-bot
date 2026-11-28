@@ -30,6 +30,8 @@ export interface DiscordMessage {
   author: { id: string; username: string; global_name?: string | null; bot?: boolean };
   message_reference?: { message_id?: string };
   reactions?: { count: number; emoji: { id: string | null; name: string | null } }[];
+  attachments?: unknown[];
+  embeds?: unknown[];
   /** Action rows of buttons. */
   components?: { components?: { custom_id?: string }[] }[];
 }

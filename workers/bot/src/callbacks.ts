@@ -26,8 +26,13 @@ export const CHANNELS_PER_RUN = 4;
 export const MAX_MESSAGES = 200;
 export const MAX_TRANSCRIPT_CHARS = 30_000;
 const MAX_MESSAGE_CHARS = 500;
-/** Callbacks kept per run, and per member per day. */
+/** Moments Claude is asked to pick per run. */
 export const MAX_CALLBACKS_PER_RUN = 3;
+/**
+ * Picks passed on to be saved. A little more than asked for, since some are refused when saved (a member already
+ * given one today, not on the roster, forgotten), so a refused pick doesn't push out one that would have been kept.
+ */
+const MAX_PICKS_KEPT = 6;
 const LEARNED_PER_DAY_MS = 24 * 60 * 60 * 1000;
 /** After this many failed attempts to sort a stretch of chat, it is skipped so it can't block the channel. */
 export const MAX_FAILURES = 3;
@@ -75,13 +80,15 @@ export interface NewCallback {
 }
 
 export interface ChatStore {
-  cursors(): Promise<Map<string, ChatCursor>>;
+  /** Read positions saved since then; older ones are past the lookback and no use. */
+  cursors(sinceIso: string): Promise<Map<string, ChatCursor>>;
   /**
    * Saves the callbacks and the channels' new read positions in one batch. A callback is skipped when its member
    * isn't on the roster, is forgotten, already has it (or one from that message), removed the same text before,
    * was given a callback in the last day, or has LIMITS.tidbitsPerMember learned ones. Returns how many were added.
+   * Also drops read positions older than `staleBefore` (threads archived long ago). Three queries with callbacks, else two.
    */
-  save(updates: CursorUpdate[], callbacks: NewCallback[], now: string, dayAgo: string): Promise<number>;
+  save(updates: CursorUpdate[], callbacks: NewCallback[], now: string, dayAgo: string, staleBefore: string): Promise<number>;
 }
 
 /** What Claude picked: a message by its label in the transcript ("m12"), and the tidbit it wrote. */
@@ -215,7 +222,7 @@ function safe(s: string): string {
 }
 
 /** The chat as Claude reads it: grouped by channel, each message labelled m1, m2... so picks can't name a wrong id. */
-export function buildTranscript(groups: { label: string; lines: Line[] }[], names: Map<string, string>): string {
+export function buildTranscript(groups: { label: string; lines: Line[] }[]): string {
   const labelOf = new Map(groups.flatMap((g) => g.lines.map((l) => [l.message.id, l.label] as const)));
   const out: string[] = [];
   for (const g of groups) {
@@ -227,8 +234,8 @@ export function buildTranscript(groups: { label: string; lines: Line[] }[], name
       const text = safe(
         flat(m.content)
           .slice(0, MAX_MESSAGE_CHARS)
-          // Mentions read as names, so a tidbit never carries a raw id (and can never ping anyone).
-          .replace(/<@!?(\d{15,22})>/g, (_, id: string) => `@${names.get(id) ?? "someone"}`)
+          // Mentions read as "@someone": a tidbit never carries an id or another member's name (who may have opted out).
+          .replace(/<@!?\d{15,22}>/g, "@someone")
           .replace(/<@&\d+>|@everyone|@here/g, "@group"),
       );
       out.push(`[${l.label}] ${speaker(m)}${replyTo ? ` (replying to ${replyTo})` : ""}: ${text}`);
@@ -246,7 +253,8 @@ export function cleanTidbit(raw: string): string | null {
   const close = pairs[t[0] ?? ""];
   if (close && t.length > 1 && t.endsWith(close) && !t.slice(1, -1).includes(t[0]!) && !t.slice(1, -1).includes(close)) t = t.slice(1, -1).trim();
   if (t.length < MIN_TIDBIT_CHARS || t.length > MAX_TIDBIT_CHARS) return null;
-  if (/https?:|www\.|<[@#][!&]?\d|@everyone|@here|discord\.gg/i.test(t)) return null;
+  // No links, and no "@": a mention would name someone other than the member the tidbit is about.
+  if (/https?:|www\.|discord\.gg|@|<#/i.test(t)) return null;
   return t;
 }
 
@@ -272,7 +280,7 @@ export async function learnFromChat(d: ChatDeps): Promise<ChatSummary> {
 
 async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
   // Finding the channels (3 requests), the cursors (1 query), then at least one page, Claude and the save.
-  ensure(d, 3 + 1 + 1, 1 + 2);
+  ensure(d, 3 + 1 + 1, 1 + 3);
   take(d, 3, 1);
   const channels = await d.api.listChannels();
   const everyone = await d.api.everyonePermissions();
@@ -283,9 +291,9 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
   });
   const { readable, skipped } = publicChannels(channels, threads, everyone, d.guildId);
   log("chat_channels", { reading: readable.map((c) => c.label), skipped });
-  const cursors = await d.store.cursors();
-
   const now = d.now();
+  const lookbackIso = new Date(d.nowMs() - LOOKBACK_MS).toISOString();
+  const cursors = await d.store.cursors(lookbackIso);
   // Never further back than LOOKBACK_MS: on a first read, and after a long pause.
   const oldest = snowflakeAt(d.nowMs() - LOOKBACK_MS);
   const startOf = (state: ChatCursor | undefined) =>
@@ -305,12 +313,12 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
 
   const updates: (CursorUpdate & { from: string; read: number })[] = [];
   const groups: { label: string; lines: Line[] }[] = [];
-  const names = new Map<string, string>();
   let count = 0;
   let chars = 0;
   for (const { c, state } of due.slice(0, solo ? 1 : CHANNELS_PER_RUN)) {
-    if (count >= MAX_MESSAGES || chars >= MAX_TRANSCRIPT_CHARS) break;
-    if (!has(d, 1 + 1, 2)) break; // this page, then Claude and the save
+    // No room left for even a short message: the channel keeps its place for next run.
+    if (count >= MAX_MESSAGES || chars + 200 > MAX_TRANSCRIPT_CHARS) break;
+    if (!has(d, 1 + 1, 3)) break; // this page, then Claude and the save
     take(d, 1, 0);
     const from = startOf(state);
     let page: DiscordMessage[];
@@ -334,19 +342,29 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
     summary.channels++;
     const lines: Line[] = [];
     let cursor = from;
+    let blank = 0;
     for (const m of page) {
       const text = m.content?.trim() ?? "";
-      if (!m.author.bot && CHAT_MESSAGE_TYPES.has(m.type) && text) {
+      const human = !m.author.bot && CHAT_MESSAGE_TYPES.has(m.type);
+      if (human && !text && !m.attachments?.length && !m.embeds?.length) blank++;
+      if (human && text) {
         const size = Math.min(text.length, MAX_MESSAGE_CHARS) + 80;
         // Stop just before the first message that doesn't fit, so the next run starts there.
         if (count >= MAX_MESSAGES || chars + size > MAX_TRANSCRIPT_CHARS) break;
         count++;
         chars += size;
-        names.set(m.author.id, speaker(m));
         lines.push({ label: `m${count}`, message: m, channelId: c.id });
       }
       cursor = m.id;
     }
+    if (blank && blank === page.length) {
+      // Discord blanks other people's messages for bots without the Message Content intent.
+      log("chat_no_content", { channel: c.label, note: "every message came back empty: is the Message Content intent on?" });
+    }
+    // Its newest message was deleted: nothing more to read up to it.
+    if (!page.length && c.lastMessageId) cursor = c.lastMessageId;
+    // The first message didn't fit: nothing read, so it keeps its place in the queue.
+    if (cursor === from) continue;
     groups.push({ label: c.label, lines });
     updates.push({ channelId: c.id, cursor, from, read: lines.length, failures: state?.failures ?? 0, pausedUntil: null });
   }
@@ -358,7 +376,7 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
   if (all.length) {
     take(d, 1, 0);
     try {
-      picks = await d.classify(buildTranscript(groups, names));
+      picks = await d.classify(buildTranscript(groups));
     } catch (err) {
       // Claude may just be busy: read the same messages again next run, up to MAX_FAILURES times. A refusal is final.
       log("chat_callbacks_sort_failed", { error: String(err) });
@@ -371,8 +389,8 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
           if (u.failures < MAX_FAILURES) u.cursor = u.from;
           else u.failures = 0; // given up on: move past it
         }
-        take(d, 0, 1);
-        await d.store.save(updates, [], now, now);
+        take(d, 0, 2);
+        await d.store.save(updates, [], now, now, lookbackIso);
         summary.stoppedEarly ??= "error";
         return;
       }
@@ -384,29 +402,31 @@ async function run(d: ChatDeps, summary: ChatSummary): Promise<void> {
   const callbacks: NewCallback[] = [];
   const authors = new Set<string>();
   for (const p of picks) {
-    if (callbacks.length >= MAX_CALLBACKS_PER_RUN) break;
-    const line = byLabel.get(p.message.trim());
+    if (callbacks.length >= MAX_PICKS_KEPT) break;
+    const line = byLabel.get(p.message.trim().replace(/^\[|\]$/g, ""));
     const text = cleanTidbit(p.tidbit);
     if (!line || !text || authors.has(line.message.author.id)) continue; // one per member per run
     authors.add(line.message.author.id);
     callbacks.push({ userId: line.message.author.id, text, key: await tidbitKey(text), messageId: line.message.id });
   }
-  take(d, 0, callbacks.length ? 2 : 1);
-  summary.learned = await d.store.save(updates, callbacks, now, new Date(d.nowMs() - LEARNED_PER_DAY_MS).toISOString());
+  take(d, 0, callbacks.length ? 3 : 2);
+  summary.learned = await d.store.save(updates, callbacks, now, new Date(d.nowMs() - LEARNED_PER_DAY_MS).toISOString(), lookbackIso);
 }
 
 export function d1ChatStore(db: D1Database): ChatStore {
   return {
-    async cursors() {
+    async cursors(sinceIso) {
       const { results } = await db
-        .prepare("SELECT channel_id, last_message_id, paused_until, failures, updated_at FROM bot_chat_cursors")
+        .prepare("SELECT channel_id, last_message_id, paused_until, failures, updated_at FROM bot_chat_cursors WHERE updated_at >= ?1")
+        .bind(sinceIso)
         .all<{ channel_id: string; last_message_id: string; paused_until: string | null; failures: number; updated_at: string }>();
       return new Map(results.map((r) => [r.channel_id, {
         cursor: r.last_message_id, pausedUntil: r.paused_until, failures: r.failures, updatedAt: r.updated_at,
       }]));
     },
 
-    async save(updates, callbacks, now, dayAgo) {
+    async save(updates, callbacks, now, dayAgo, staleBefore) {
+      const prune = db.prepare("DELETE FROM bot_chat_cursors WHERE updated_at < ?1").bind(staleBefore);
       const cursorSql = db
         .prepare(
           `INSERT INTO bot_chat_cursors (channel_id, last_message_id, paused_until, failures, updated_at)
@@ -418,7 +438,7 @@ export function d1ChatStore(db: D1Database): ChatStore {
         )
         .bind(JSON.stringify(updates.map(({ channelId, cursor, pausedUntil, failures }) => ({ channelId, cursor, pausedUntil, failures }))), now);
       if (!callbacks.length) {
-        await cursorSql.run();
+        await db.batch([cursorSql, prune]);
         return 0;
       }
       // One statement for every callback; the caller keeps to one per member, since rows this statement inserts
@@ -437,7 +457,7 @@ export function d1ChatStore(db: D1Database): ChatStore {
              AND (SELECT COUNT(*) FROM bot_member_tidbits t WHERE t.member_id = m.id AND t.source = 'learned') < ?4`,
         )
         .bind(JSON.stringify(callbacks), now, dayAgo, LIMITS.tidbitsPerMember);
-      const [added] = await db.batch([insert, cursorSql]);
+      const [added] = await db.batch([insert, cursorSql, prune]);
       return added?.meta.changes ?? 0;
     },
   };
