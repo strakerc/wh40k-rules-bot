@@ -57,7 +57,6 @@ export const RULES_TOP_K = 10;
 export const RULES_QUERY_K = 30;
 /** Rules updates and FAQs added on top of RULES_TOP_K, from lower vector hits and from searching for rule names. */
 export const MAX_EXTRA_AMENDMENTS = 6;
-const AMENDMENT_CANDIDATES = 30;
 /** Notes used per answer. We fetch more hits than this so stale vectors can't crowd out good notes. */
 export const NOTES_TOP_K = 5;
 const NOTES_QUERY_K = 15;
@@ -155,8 +154,8 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
     // Same document as the rule first (a faction's own updates), then the Core Rules' and universal updates.
     const score = (c: ChunkRow) =>
       termMatches(c, terms) + (baseDocs.has(c.doc_id) ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0);
-    const found = (await store.findAmendmentCandidates(terms, AMENDMENT_CANDIDATES))
-      .filter((c) => !seen.has(c.id) && isAmendment(c))
+    const found = (await store.amendmentCandidates())
+      .filter((c) => !seen.has(c.id) && termMatches(c, terms) > 0 && isAmendment(c))
       .map((c, i) => ({ c, i, s: score(c) }))
       .sort((a, b) => b.s - a.s || a.i - b.i) // ties keep the store's order: newest documents first
       .slice(0, room)

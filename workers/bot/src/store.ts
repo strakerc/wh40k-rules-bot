@@ -1,6 +1,5 @@
 // Data access for the bot. Reads the ingest Worker's tables (documents, chunks) and owns bot_* tables.
 
-import { likePattern } from "./authority";
 
 export interface ChunkRow {
   id: string;
@@ -68,10 +67,10 @@ export interface NewCorrection {
 export interface Store {
   getChunks(ids: string[]): Promise<ChunkRow[]>;
   /**
-   * Live chunks that may be rules updates, errata or FAQs and mention any of the terms (rule names or section numbers),
-   * newest documents first. A superset: callers check each with classifyChunk.
+   * Every live chunk that may be a rules update, erratum or FAQ, newest documents first. A superset: callers check
+   * each with classifyChunk. Cached for a while, since it reads the whole chunks table.
    */
-  findAmendmentCandidates(terms: string[], limit: number): Promise<ChunkRow[]>;
+  amendmentCandidates(): Promise<ChunkRow[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
@@ -91,6 +90,8 @@ const CHUNK_COLUMNS = `c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version,
 
 /** Headings that open a "Rules updates" or "FAQs" section of a document. */
 export const UPDATE_SECTION_HEADING = /RULES UPDATES|PRODUCT UPDATES|^UPDATES\b|^FAQS?$/i;
+
+const isUpdateHeading = (h: string) => UPDATE_SECTION_HEADING.test(h.replace(/[\u0000-\u001f\ufffd]+/g, " ").trim());
 
 /** "doc:ver:7:3" → ["doc:ver:7:", 3]. Chunk ids end in ":<page>:<n>", in reading order. */
 function pageSlot(id: string): [string, number] {
@@ -113,7 +114,7 @@ async function markUpdatePages(db: D1Database, rows: Omit<ChunkRow, "on_update_p
       .bind(...prefixes.flatMap((p) => [p, `${p.slice(0, -1)};`]))
       .all<{ id: string; heading: string }>();
     for (const m of results) {
-      if (!UPDATE_SECTION_HEADING.test(m.heading.replace(/[\u0000-\u001f\ufffd]+/g, " ").trim())) continue;
+      if (!isUpdateHeading(m.heading)) continue;
       const [prefix, n] = pageSlot(m.id);
       markers.set(prefix, Math.min(markers.get(prefix) ?? Infinity, n));
     }
@@ -127,7 +128,7 @@ async function markUpdatePages(db: D1Database, rows: Omit<ChunkRow, "on_update_p
 /**
  * A LIKE superset of classifyChunk's amendment tests on title, heading and text (authority.ts): SQLite's LIKE ignores
  * ASCII case, so each line catches at least what its regex does. Keep the two in step. It leaves out the page test
- * (on_update_page), which needs a second query: a continuation chunk rarely names the rule it changes anyway.
+ * (on_update_page) for chunks with no other sign: a continuation chunk rarely names the rule it changes anyway.
  */
 const AMENDMENT_PREFILTER_SQL = `d.title LIKE '%update%' OR d.title LIKE '%dataslate%' OR d.title LIKE '%errata%'
   OR d.title LIKE '%faq%' OR d.title LIKE '%commentary%'
@@ -136,8 +137,28 @@ const AMENDMENT_PREFILTER_SQL = `d.title LIKE '%update%' OR d.title LIKE '%datas
   OR c.text LIKE '%Change to%' OR c.text LIKE '%Change the following%' OR c.text LIKE '%Q:%'
   OR c.text LIKE '%Add ''%' OR c.text LIKE '%Add ‘%' OR c.text LIKE '%Delete ''%' OR c.text LIKE '%Delete ‘%'`;
 
-/** D1 allows 100 bound parameters per query; terms are bound once each. */
-export const MAX_AMENDMENT_TERMS = 20;
+/** A safety cap: the live data has a few hundred such chunks. */
+const MAX_AMENDMENT_CANDIDATES = 3000;
+/**
+ * The candidate scan reads every chunk (LIKE can't use an index), a few thousand D1 rows. Caching it per isolate keeps
+ * that to a couple of scans an hour instead of one per question; a re-indexed document shows up within this time.
+ */
+export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
+const amendmentCache = new WeakMap<D1Database, { at: number; rows: ChunkRow[] }>();
+
+/** markUpdatePages for rows that already include their pages' section headings, as the candidate scan does. */
+function markWithin(rows: Omit<ChunkRow, "on_update_page">[]): ChunkRow[] {
+  const markers = new Map<string, number>();
+  for (const r of rows) {
+    if (!r.heading || !isUpdateHeading(r.heading)) continue;
+    const [prefix, n] = pageSlot(r.id);
+    markers.set(prefix, Math.min(markers.get(prefix) ?? Infinity, n));
+  }
+  return rows.map((r) => {
+    const [prefix, n] = pageSlot(r.id);
+    return { ...r, on_update_page: n >= (markers.get(prefix) ?? Infinity) ? 1 : 0 };
+  });
+}
 
 function placeholders(n: number): string {
   return Array.from({ length: n }, (_, i) => `?${i + 1}`).join(", ");
@@ -158,23 +179,23 @@ export function d1Store(db: D1Database): Store {
       return markUpdatePages(db, results);
     },
 
-    async findAmendmentCandidates(terms, limit) {
-      const patterns = terms.slice(0, MAX_AMENDMENT_TERMS).map(likePattern);
-      if (!patterns.length) return [];
-      const match = patterns.map((_, i) => `c.text LIKE ?${i + 2} ESCAPE '\\' OR c.heading LIKE ?${i + 2} ESCAPE '\\'`).join(" OR ");
+    async amendmentCandidates() {
+      const hit = amendmentCache.get(db);
+      if (hit && Date.now() - hit.at < AMENDMENT_CACHE_MS) return hit.rows;
       const { results } = await db
         .prepare(
           `SELECT ${CHUNK_COLUMNS}
            FROM chunks c JOIN documents d ON d.object_id = c.doc_id
            WHERE d.removed_at IS NULL AND c.doc_version = d.file
              AND d.category NOT IN ('rapid-ingress', 'event-companions', 'legends')
-             AND (${match}) AND (${AMENDMENT_PREFILTER_SQL})
+             AND (${AMENDMENT_PREFILTER_SQL})
            ORDER BY d.last_updated DESC, c.id
-           LIMIT ?1`,
+           LIMIT ${MAX_AMENDMENT_CANDIDATES}`,
         )
-        .bind(limit, ...patterns)
         .all<Omit<ChunkRow, "on_update_page">>();
-      return markUpdatePages(db, results);
+      const rows = markWithin(results);
+      amendmentCache.set(db, { at: Date.now(), rows });
+      return rows;
     },
 
     async currentFiles(docIds) {

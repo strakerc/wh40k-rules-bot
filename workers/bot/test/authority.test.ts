@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildUserMessage, SYSTEM_PROMPT } from "../src/answer";
-import { classifyChunk, likePattern, ruleTerms, termMatches } from "../src/authority";
+import { classifyChunk, ruleTerms, termMatches } from "../src/authority";
 import { MAX_EXTRA_AMENDMENTS, RULES_TOP_K, retrieve } from "../src/retrieve";
 import { d1Store, type ChunkRow } from "../src/store";
 import { sqliteD1 } from "./d1-sqlite";
@@ -40,6 +40,7 @@ describe("classifyChunk", () => {
     expect(classifyChunk(faq)).toBe("faq");
     expect(classifyChunk(universal)).toBe("rules-update");
     expect(classifyChunk(chunk("bc:1:0", { title: "Balance Dataslate", heading: "ADEPTUS ASTARTES", text: "Oath of Moment: re-roll hits." }))).toBe("rules-update");
+    expect(classifyChunk(chunk("mfm:1:0", { title: "Munitorum Field Manual", heading: "DEATH GUARD", text: "Plague Marines 90 pts" }))).toBe("other");
   });
 
   it("counts a chunk continued after a rules updates heading on its page as part of the update", () => {
@@ -74,7 +75,6 @@ describe("ruleTerms", () => {
   });
 
   it("matches across curly apostrophes and PDF hyphens", () => {
-    expect(likePattern("Mortarion's 50%_x")).toBe("%Mortarion_s 50\\%\\_x%");
     expect(termMatches(update, ["Mortarion's Hammer", "stinking mire", "Lone Operative"])).toBe(2);
     expect(termMatches(dg("7:9", { text: "FOETID BLOAT‑DRONE" }), ["Foetid Bloat-Drone"])).toBe(1);
   });
@@ -96,7 +96,6 @@ describe("retrieve with conflicting rules", () => {
       ["S1", baseStratagem.id, "faction-rules"],
       ["S2", update.id, "rules-update"],
     ]);
-    expect(store.amendmentSearches[0]).toContain("STINKING MIRE");
 
     const msg = buildUserMessage("What does Stinking Mire do?", ctx);
     expect(msg).toContain('<source id="S1" kind="faction-rules" updated="2026-09-30">\nFaction Pack: Death Guard | page 2 | STINKING MIRE 1CP');
@@ -175,13 +174,26 @@ describe("d1Store amendment lookups (real SQLite)", () => {
     return d1Store(d1);
   }
 
-  it("finds live update text by rule name across apostrophes, skipping old versions, removed docs and events", async () => {
+  it("lists live update and FAQ text only: no old versions, removed documents, events or plain rules", async () => {
     const store = db();
-    const found = await store.findAmendmentCandidates(["Mortarion's Hammer", "stinking mire"], 30);
-    expect(found.map((c) => c.id)).toEqual(["dg:h2:7:2"]);
-    expect(found[0]!.last_updated).toBe("2026-09-30");
-    expect(await store.findAmendmentCandidates([], 30)).toEqual([]);
-    expect(await store.findAmendmentCandidates(["100%"], 30)).toEqual([]);
+    const found = await store.amendmentCandidates();
+    expect(found.map((c) => c.id).sort()).toEqual(["core:c:88:2", "dg:h2:7:0", "dg:h2:7:2"]);
+    expect(found.find((c) => c.id === "dg:h2:7:2")).toMatchObject({ last_updated: "2026-09-30", on_update_page: 1 });
+    expect(found.map((c) => c.id)[0]).toMatch(/^dg:/); // newest document first
+    expect(found.every((c) => classifyChunk(c) === "rules-update" || classifyChunk(c) === "faq")).toBe(true);
+  });
+
+  it("scans the table once per cache period, not once per question", async () => {
+    const { d1, raw } = sqliteD1();
+    raw.exec(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at)
+              VALUES ('u', 'Universal Rules Updates', 'u', 'core-rules-and-key-downloads', 'u.pdf', 'x', '', '', 'now')`);
+    const add = (id: string) => raw.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, 'u', 1, 'X', 't', 'u.pdf')").run(id);
+    add("u:1:1:0");
+    const store = d1Store(d1);
+    expect(await store.amendmentCandidates()).toHaveLength(1);
+    add("u:1:1:1");
+    expect(await store.amendmentCandidates()).toHaveLength(1);
+    expect(await d1Store(sqliteD1().d1).amendmentCandidates()).toHaveLength(0); // the cache is per database
   });
 
   it("marks chunks after an update or FAQ heading on the same page, and nothing before it or on other pages", async () => {

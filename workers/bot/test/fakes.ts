@@ -26,15 +26,9 @@ export class MemoryStore implements Store {
   private nextId = 1;
 
   async getChunks(ids: string[]) { return ids.flatMap((id) => this.chunks.get(id) ?? []); }
-  amendmentSearches: string[][] = [];
-  /** Like the SQL: chunks that mention any term, newest documents first. Callers classify them. */
-  async findAmendmentCandidates(terms: string[], limit: number) {
-    this.amendmentSearches.push(terms);
-    const hay = (c: ChunkRow) => `${c.heading ?? ""} ${c.text}`.toLowerCase();
-    return [...this.chunks.values()]
-      .filter((c) => terms.some((t) => hay(c).includes(t.toLowerCase())))
-      .sort((a, b) => (b.last_updated ?? "").localeCompare(a.last_updated ?? ""))
-      .slice(0, limit);
+  /** Like the SQL: every chunk (callers classify them), newest documents first. */
+  async amendmentCandidates() {
+    return [...this.chunks.values()].sort((a, b) => (b.last_updated ?? "").localeCompare(a.last_updated ?? ""));
   }
   async currentFiles(docIds: string[]) {
     return Object.fromEntries(docIds.filter((d) => d in this.files).map((d) => [d, this.files[d]!]));

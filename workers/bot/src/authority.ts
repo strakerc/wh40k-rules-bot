@@ -45,7 +45,8 @@ export function classifyChunk(c: Classifiable): SourceKind {
     AMENDMENT_TITLE.test(c.title) || AMENDMENT_HEADING.test(heading) || CHANGE_TEXT.test(c.text) || !!c.on_update_page;
   if (amends || FAQ_TEXT.test(c.text)) return FAQ_TEXT.test(c.text) || /\bfaqs?\b/i.test(heading) ? "faq" : "rules-update";
   if (/^core rules\b/i.test(c.title)) return "core-rules";
-  if (c.category === "faction-packs" || c.category === "core-rules-and-key-downloads") return "faction-rules";
+  // Other key downloads (mission packs, points, Crusade) are official but not faction rules.
+  if (c.category === "faction-packs") return "faction-rules";
   return "other";
 }
 
@@ -87,16 +88,7 @@ export function ruleTerms(headings: (string | null)[]): string[] {
   return terms.slice(0, MAX_TERMS);
 }
 
-/**
- * A LIKE pattern that finds the term in any case, whatever apostrophe or hyphen the PDF used
- * ("Mortarion's" matches "MORTARION’S", "Bloat-drone" matches "BLOAT‑DRONE"). Use with ESCAPE '\'.
- */
-export function likePattern(term: string): string {
-  const escaped = term.replace(/[\\%_]/g, "\\$&").replace(/['‘’ʼ\-‐‑–—]/g, "_");
-  return `%${escaped}%`;
-}
-
-/** How many of the terms the chunk mentions, matched the same loose way as likePattern. */
+/** How many of the terms the chunk mentions, ignoring case and which apostrophe or hyphen the PDF used. */
 export function termMatches(c: Pick<ChunkRow, "heading" | "text">, terms: string[]): number {
   const norm = (s: string) => s.toLowerCase().replace(/['‘’ʼ\-‐‑–—]/g, "_");
   const hay = norm(`${c.heading ?? ""}\n${c.text}`);
