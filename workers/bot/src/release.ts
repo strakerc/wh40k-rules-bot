@@ -28,6 +28,8 @@ const MAX_TIDBITS = 3;
 export interface CastMember {
   id: string;
   name: string;
+  /** The armies they play, comma-separated, when known. */
+  armies?: string | null;
   tidbits: string[];
 }
 
@@ -135,7 +137,9 @@ export function buildReleasePrompt(items: ReleaseItem[], cast: CastMember[], bui
     `- ${builderName} (built the rules bot and wrote every change)`,
     ...cast.map((c) => {
       const bits = c.tidbits.slice(0, MAX_TIDBITS).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
-      return `- ${c.name}${bits.length ? ` (bits: ${bits.join("; ")})` : ""}`;
+      const armies = c.armies?.replace(/\s+/g, " ").trim();
+      const about = [armies ? `plays: ${armies}` : "", bits.length ? `bits: ${bits.join("; ")}` : ""].filter(Boolean);
+      return `- ${c.name}${about.length ? ` (${about.join("; ")})` : ""}`;
     }),
   ];
   const changes = items.map((it, i) => `${i + 1}.\n\`\`\`\n${noteForPrompt(it.note, cast)}\n\`\`\``);

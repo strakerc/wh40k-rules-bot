@@ -19,5 +19,5 @@ if (!rows.length) {
   console.error("No rows to sync; refusing, so an empty export can't wipe the sheet's tidbits.");
   process.exit(1);
 }
-console.error(`${rows.length} members, ${rows.reduce((n, r) => n + r.tidbits.length, 0)} tidbits.`);
+console.error(`${rows.length} members, ${rows.reduce((n, r) => n + r.tidbits.length, 0)} tidbits, ${rows.filter((r) => r.armies).length} with armies.`);
 console.log(JSON.stringify(await withKeys(rows)));

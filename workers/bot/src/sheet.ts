@@ -4,14 +4,16 @@
 // scripts/sheet-to-json.ts (sheetRows + withKeys), then against D1, with ?1 = the rows as JSON and ?2 = now:
 //   1. SHEET_UNMATCHED_SQL lists sheet ids that aren't on the roster (a mistyped or number-mangled id). Report them.
 //   2. SHEET_SYNC_SQL, in order.
-// The sheet is the source of truth for the real names it fills in and for every tidbit it added (source_ref 'sheet').
+// The sheet is the source of truth for the real names and armies it fills in and for every tidbit it added (source_ref 'sheet').
 
-import { LIMITS, tidbitKey } from "./members.ts";
+import { LIMITS, normalizeArmies, tidbitKey } from "./members.ts";
 
 export interface SheetRow {
   id: string;
   name: string | null;
   tidbits: string[];
+  /** Only there when the sheet has an Armies column: null for an empty cell, which clears armies the sheet set. */
+  armies?: string | null;
   /** tidbitKey() of each tidbit, in the same order, to match against removals. Filled by withKeys(). */
   keys?: string[];
 }
@@ -53,8 +55,9 @@ export function parseCsv(text: string): string[][] {
 }
 
 /**
- * Reads the sheet's CSV export. Columns are found by header: "Discord ID", "Real name", and any column whose
- * header starts with "Tidbit". Other columns (username, server name, notes) are for the admin and are ignored.
+ * Reads the sheet's CSV export. Columns are found by header: "Discord ID", "Real name", any column whose header
+ * starts with "Tidbit", and "Armies" (or columns starting with "Army": "Army 1", "Army 2"). Other columns (username,
+ * server name, notes) are for the admin and are ignored.
  */
 export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
   const [header, ...body] = parseCsv(csv.replace(/^﻿/, ""));
@@ -64,6 +67,7 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
   const idCol = h.findIndex((s) => s === "discord id");
   const nameCol = h.findIndex((s) => s === "real name");
   const tidbitCols = h.flatMap((s, i) => (s.startsWith("tidbit") ? [i] : []));
+  const armyCols = h.flatMap((s, i) => (s === "armies" || s.startsWith("army") ? [i] : []));
   if (idCol < 0) return { rows: [], errors: ['No "Discord ID" column.'] };
 
   const rows: SheetRow[] = [];
@@ -80,11 +84,19 @@ export function sheetRows(csv: string): { rows: SheetRow[]; errors: string[] } {
     const tidbits = tidbitCols.map((i) => (cells[i] ?? "").trim()).filter(Boolean);
     if (tidbits.some((t) => t.length > LIMITS.tidbit)) errors.push(`Row ${line}: a tidbit was cut to ${LIMITS.tidbit} characters.`);
     if (tidbits.length > LIMITS.tidbitsPerMember) errors.push(`Row ${line}: only the first ${LIMITS.tidbitsPerMember} tidbits are kept.`);
-    rows.push({
+    const row: SheetRow = {
       id,
       name: name ? name.slice(0, LIMITS.realName) : null,
       tidbits: dedupe(tidbits.map((t) => t.slice(0, LIMITS.tidbit))).slice(0, LIMITS.tidbitsPerMember),
-    });
+    };
+    if (armyCols.length) {
+      const typed = armyCols.map((i) => cells[i] ?? "").join(",");
+      row.armies = normalizeArmies(typed);
+      const kept = row.armies?.split(", ").length ?? 0;
+      const given = new Set(typed.split(/[,;\n\r]+/).map((a) => a.trim().replace(/\s+/g, " ").toLowerCase()).filter(Boolean)).size;
+      if (kept < given) errors.push(`Row ${line}: armies past ${LIMITS.armies} characters were left off.`);
+    }
+    rows.push(row);
   });
   return { rows, errors };
 }
@@ -98,6 +110,8 @@ export const SHEET_UNMATCHED_SQL = `SELECT json_extract(j.value, '$.id') AS id F
  * Sheet tidbits keep their # across syncs: only ones that left the sheet are deleted and only new ones are added.
  * Members who used /forget-me are never touched. An empty real-name cell leaves the stored name alone,
  * and so does a name set with /me or /roster name (only names from the sheet or from Discord brackets are replaced). A sheet tidbit someone removed in Discord stays removed.
+ * Armies follow the same rule (only armies the sheet set are replaced), except that an empty Armies cell clears
+ * armies the sheet set. A sheet with no Armies column leaves everyone's armies alone.
  * Sheet tidbits are capped at 30 per member by sheetRows and don't count toward the /roster add limit.
  */
 export const SHEET_SYNC_SQL = [
@@ -109,6 +123,15 @@ export const SHEET_SYNC_SQL = [
    WHERE forgotten = 0 AND (real_name_source IS NULL OR real_name_source IN ('sheet', 'discord'))
      AND user_id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_extract(value, '$.name') IS NOT NULL)
      AND real_name IS NOT (SELECT json_extract(j.value, '$.name') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id)`,
+  // Armies. json_type is NULL when the row has no armies key (no Armies column), 'null' for an empty cell.
+  `UPDATE bot_members
+   SET armies = (SELECT json_extract(j.value, '$.armies') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id),
+       armies_source = CASE WHEN (SELECT json_extract(j.value, '$.armies') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id) IS NULL
+                            THEN NULL ELSE 'sheet' END,
+       updated_at = ?2
+   WHERE forgotten = 0 AND (armies_source IS NULL OR armies_source = 'sheet')
+     AND user_id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_type(value, '$.armies') IS NOT NULL)
+     AND armies IS NOT (SELECT json_extract(j.value, '$.armies') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = bot_members.user_id)`,
   // Drop sheet tidbits that are no longer in the sheet (a cell or a whole row deleted).
   `DELETE FROM bot_member_tidbits
    WHERE source_ref = 'sheet' AND json_array_length(?1) > 0 AND ?2 IS NOT NULL

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Ids } from "../src/commands";
 import { ADMINISTRATOR, listGuildMembers, MANAGE_GUILD, ResponseType, type Interaction } from "../src/discord";
 import { handle } from "../src/handlers";
-import { realNameFrom, type Who } from "../src/members";
+import { normalizeArmies, realNameFrom, type Who } from "../src/members";
 import { parseCsv, SHEET_SYNC_SQL, SHEET_UNMATCHED_SQL, sheetRows, withKeys } from "../src/sheet";
 import { syncCommands, syncMembers } from "../src/sync";
 import { body, fakeDeps, interaction } from "./fakes";
@@ -326,7 +326,7 @@ describe("getMembers", () => {
     await f.members.syncServer([ALEX, { id: "100000000000000003", username: "opps" }], NOW);
     await f.members.addTidbit(ALEX, "has two skulls", "admin", "a", NOW);
     expect(await f.members.getMembers([ALEX.id, "nobody"])).toEqual([
-      { discordId: ALEX.id, humanName: "Alex", displayName: "Standish (Alex): Fascist 2", tidbits: [{ text: "has two skulls", source: "admin" }] },
+      { discordId: ALEX.id, humanName: "Alex", displayName: "Standish (Alex): Fascist 2", armies: null, tidbits: [{ text: "has two skulls", source: "admin" }] },
     ]);
   });
 });
@@ -461,5 +461,97 @@ describe("the admin's Google Sheet", () => {
     await applySheet(f, csv, "2026-11-28T02:00:00.000Z");
     alex = await f.members.get(ALEX.id);
     expect(alex?.tidbits.map((t) => t.text)).toEqual(["keep"]);
+  });
+});
+
+describe("armies", () => {
+  const me = (sub: string, opts: Opt[] = []) => command("me", sub, opts);
+  const armiesOpt = (value: string): Opt[] => [{ name: "armies", type: 3, value }];
+
+  it("tidies typed lists and leaves off whole armies that don't fit", () => {
+    expect(normalizeArmies(" Orks ,necrons;; ORKS\nBlood  Angels ")).toBe("Orks, necrons, Blood Angels");
+    expect(normalizeArmies(" , ;")).toBeNull();
+    const long = normalizeArmies(Array.from({ length: 40 }, (_, n) => `Army number ${n}`).join(","))!;
+    expect(long.length).toBeLessThanOrEqual(200);
+    expect(long.endsWith("Army number " + (long.split(", ").length - 1))).toBe(true);
+  });
+
+  it("members set and clear their own, and admins can't override them", async () => {
+    const f = rosterDeps();
+    const ALICE = { id: "u1", username: "alice", global_name: "Alice" }; // who `me()` runs as
+    await handle(me("armies", armiesOpt("Orks, Necrons")), f.deps);
+    expect(await content(await handle(me("show"), f.deps))).toContain("Armies: Orks, Necrons");
+    expect(await content(await handle(rosterOn("armies", armiesOpt("Tau"), ALICE), f.deps))).toContain("set their armies themselves");
+
+    await handle(me("armies"), f.deps);
+    expect((await f.members.get(ALICE.id))?.armies).toBeNull();
+    expect(await content(await handle(rosterOn("armies", armiesOpt("Tau"), ALICE), f.deps))).toContain("cleared their armies themselves");
+  });
+
+  it("admins set them, they show in /roster show and list, and announcements get them", async () => {
+    const f = rosterDeps();
+    expect(await content(await handle(rosterOn("armies", armiesOpt("Space Marines, Orks")), f.deps))).toContain("Saved");
+    expect(await content(await handle(rosterOn("show"), f.deps))).toContain("Armies: Space Marines, Orks");
+    expect(await content(await handle(asAdmin(command("roster", "list")), f.deps))).toContain("Space Marines, Orks");
+    expect((await f.members.getMembers([DAVE.id]))[0]?.armies).toBe("Space Marines, Orks");
+  });
+
+  it("forget-me wipes them and a later admin write is refused", async () => {
+    const f = rosterDeps();
+    await f.members.setArmies({ id: DAVE.id, username: DAVE.username }, "Orks", "admin", NOW);
+    await f.members.forget(DAVE.id, NOW);
+    expect((await f.members.get(DAVE.id))?.armies).toBeNull();
+    expect(await f.members.setArmies({ id: DAVE.id, username: DAVE.username }, "Tau", "admin", NOW)).toEqual({ ok: false, reason: "forgotten" });
+    // Clearing doesn't bring a forgotten member back; setting them does.
+    await f.members.setArmies({ id: DAVE.id, username: DAVE.username }, null, "self", NOW);
+    expect((await f.members.get(DAVE.id))?.forgotten).toBe(true);
+    await f.members.setArmies({ id: DAVE.id, username: DAVE.username }, "Tau", "self", NOW);
+    expect(await f.members.get(DAVE.id)).toMatchObject({ forgotten: false, armies: "Tau" });
+  });
+
+  describe("from the sheet", () => {
+    async function applySheet(f: ReturnType<typeof fakeDeps>, csv: string, at = NOW) {
+      const json = JSON.stringify(await withKeys(sheetRows(csv).rows));
+      for (const sql of SHEET_SYNC_SQL) f.raw.prepare(sql).run(json, at);
+    }
+    const OPPS: Who = { id: "100000000000000003", username: "opps" };
+    const KAT: Who = { id: "100000000000000004", username: "kat" };
+
+    it("reads an Armies column, or Army 1..n columns", () => {
+      expect(sheetRows(`Discord ID,Armies\r\n${ALEX.id},"Orks, Tau"\r\n${OPPS.id},`).rows).toEqual([
+        { id: ALEX.id, name: null, tidbits: [], armies: "Orks, Tau" },
+        { id: OPPS.id, name: null, tidbits: [], armies: null },
+      ]);
+      expect(sheetRows(`Discord ID,Army 1,Army 2\r\n${ALEX.id},Orks,Necrons`).rows[0]?.armies).toBe("Orks, Necrons");
+      expect(sheetRows(`Discord ID,Tidbit 1\r\n${ALEX.id},x`).rows[0]).not.toHaveProperty("armies");
+    });
+
+    it("fills armies, clears ones the sheet set, and leaves member- and admin-set armies alone", async () => {
+      const f = rosterDeps();
+      await f.members.syncServer([ALEX, OPPS, KAT], NOW);
+      await f.members.setArmies(OPPS, "Custodes", "self", NOW);
+      await f.members.setArmies(KAT, "Drukhari", "admin", NOW);
+      await applySheet(f, `Discord ID,Armies\r\n${ALEX.id},Orks\r\n${OPPS.id},Tau\r\n${KAT.id},Eldar`);
+      expect((await f.members.list()).map((m) => [m.username, m.armies])).toEqual([
+        ["standish", "Orks"], ["kat", "Drukhari"], ["opps", "Custodes"],
+      ]);
+      // A sheet without the column changes nothing; an empty cell clears what the sheet set.
+      await applySheet(f, `Discord ID,Tidbit 1\r\n${ALEX.id},x`);
+      expect((await f.members.get(ALEX.id))?.armies).toBe("Orks");
+      await applySheet(f, `Discord ID,Armies\r\n${ALEX.id},`);
+      expect((await f.members.get(ALEX.id))?.armies).toBeNull();
+      // Filling the cell again sets them again.
+      await applySheet(f, `Discord ID,Armies\r\n${ALEX.id},Votann`);
+      expect((await f.members.get(ALEX.id))?.armies).toBe("Votann");
+    });
+
+    it("never refills armies after forget-me", async () => {
+      const f = rosterDeps();
+      await f.members.syncServer([ALEX], NOW);
+      await f.members.forget(ALEX.id, NOW);
+      await f.members.addTidbit(ALEX, "back again", "self", ALEX.id, NOW);
+      await applySheet(f, `Discord ID,Armies\r\n${ALEX.id},Orks`);
+      expect(await f.members.get(ALEX.id)).toMatchObject({ forgotten: false, armies: null });
+    });
   });
 });

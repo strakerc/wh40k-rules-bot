@@ -15,7 +15,7 @@ import {
   type DiscordMessageBody,
   type Interaction,
 } from "./discord";
-import { LIMITS, type MemberProfile, type MemberStore, type Tidbit, type Who, type WriteResult } from "./members";
+import { LIMITS, normalizeArmies, type MemberProfile, type MemberStore, type Tidbit, type Who, type WriteResult } from "./members";
 
 export interface RosterDeps {
   members: MemberStore;
@@ -75,11 +75,15 @@ function nameLine(p: MemberProfile, max = 80): string {
   return `**${real}**${discord ? ` · Discord: ${safe(discord, max)}` : ""}`;
 }
 
+function armiesLine(p: MemberProfile): string {
+  return p.armies ? `Armies: ${safe(p.armies, LIMITS.armies)}` : "Armies: not set";
+}
+
 /** Tidbits per page of /me show and /roster show, so every # always fits in one message. */
 export const PAGE_SIZE = 20;
 
 export function renderProfile(p: MemberProfile | null, viewer: "self" | "admin", page = 1): string {
-  if (!p || p.forgotten || (!p.realName && !p.tidbits.length)) {
+  if (!p || p.forgotten || (!p.realName && !p.armies && !p.tidbits.length)) {
     return viewer === "self" ? `I don't know anything about you yet.\n\n${GROUND_RULES}` : "Nothing on record for that member.";
   }
   const pages = Math.max(1, Math.ceil(p.tidbits.length / PAGE_SIZE));
@@ -87,7 +91,7 @@ export function renderProfile(p: MemberProfile | null, viewer: "self" | "admin",
   const shown = p.tidbits.slice((n - 1) * PAGE_SIZE, n * PAGE_SIZE);
   const more = pages > 1 ? `\nPage ${n} of ${pages}. Add \`page:\` to see the others.` : "";
   const footer = more + (viewer === "self" ? `\n\n${GROUND_RULES}` : "");
-  const head = nameLine(p);
+  const head = `${nameLine(p)}\n${armiesLine(p)}`;
   const line = (t: Tidbit, max: number) => `\`#${t.id}\` ${safe(t.text, max)} (${SOURCE_LABEL[t.source][viewer]})`;
   // Every tidbit on the page and its # must fit, so long ones are shortened rather than later ones cut off.
   const room = MESSAGE_LIMIT - footer.length - head.length - 1;
@@ -109,7 +113,7 @@ export function renderList(all: MemberProfile[], page = 1): string {
   const shown = all.slice((n - 1) * LIST_PAGE, n * LIST_PAGE);
   const footer = pages > 1 ? `\nPage ${n} of ${pages}. Add \`page:\` to see the others.` : "";
   const render = (max: number) =>
-    `**Roster (${all.length})**\n` + shown.map((p) => `${nameLine(p, max)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`).join("\n");
+    `**Roster (${all.length})**\n` + shown.map((p) => `${nameLine(p, max)}${p.armies ? ` · ${safe(p.armies, max)}` : ""}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`).join("\n");
   // Shorten names until everyone on the page fits, rather than cutting members off the end.
   let max = 30;
   let out = render(max);
@@ -117,12 +121,12 @@ export function renderList(all: MemberProfile[], page = 1): string {
   return out + footer;
 }
 
-function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "admin"): Response {
+function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "admin", what: "real name" | "armies" = "real name"): Response {
   if (res.ok) return ephemeral(done);
   switch (res.reason) {
     case "forgotten": return ephemeral("They asked the bot to forget them, so nothing can be added unless they add it themselves with `/me`.");
-    case "self-set": return ephemeral("They set their real name themselves, so only they can change it.");
-    case "opted-out": return ephemeral("They wiped their real name with /forget-me, so only they can set it again.");
+    case "self-set": return ephemeral(`They set their ${what} themselves, so only they can change ${what === "armies" ? "them" : "it"}.`);
+    case "opted-out": return ephemeral(`They cleared their ${what} themselves, so only they can set ${what === "armies" ? "them" : "it"} again.`);
     case "full": return ephemeral(viewer === "self"
       ? `You've already added ${LIMITS.tidbitsPerMember} tidbits. Remove one first with \`/me remove\`.`
       : `That's already ${LIMITS.tidbitsPerMember} tidbits added this way for them. Remove one first.`);
@@ -158,6 +162,10 @@ async function roster(i: Interaction, deps: RosterDeps): Promise<Response> {
       const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
       if (!realName) return ephemeral("Give a name.");
       return writeReply(await deps.members.setRealName(who, realName, "admin", now), `Saved: ${escapeMd(realName)}.`);
+    }
+    case "armies": {
+      const armies = normalizeArmies(option(i, "armies") ?? "");
+      return writeReply(await deps.members.setArmies(who, armies, "admin", now), armies ? `Saved: ${escapeMd(armies)}.` : "Cleared their armies.", "admin", "armies");
     }
     case "add": {
       const text = truncate(option(i, "tidbit")?.trim() ?? "", LIMITS.tidbit);
@@ -201,6 +209,14 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
       if (!realName) return ephemeral("Give a name.");
       return writeReply(await deps.members.setRealName(who, realName, "self", now), `Got it, ${escapeMd(realName)}.`, "self");
     }
+    case "armies": {
+      const armies = normalizeArmies(option(i, "armies") ?? "");
+      return writeReply(
+        await deps.members.setArmies(who, armies, "self", now),
+        armies ? `Saved: ${escapeMd(armies)}. Expect jokes about your dice.` : "Cleared. Admins and the sheet can't fill them back in; set them again any time with `/me armies`.",
+        "self", "armies",
+      );
+    }
     case "add": {
       const text = truncate(option(i, "tidbit")?.trim() ?? "", LIMITS.tidbit);
       if (!text) return ephemeral("The tidbit was empty.");
@@ -219,7 +235,7 @@ function forgetPrompt(i: Interaction): Response {
   return json({
     type: ResponseType.CHANNEL_MESSAGE,
     data: {
-      content: "This wipes your real name and every tidbit about you, and stops admins and the bot from adding more. The bot keeps only a scrambled fingerprint of each wiped tidbit, so the admin's list can't add it back. You can still add things yourself later with `/me`. Go ahead?",
+      content: "This wipes your real name, your armies and every tidbit about you, and stops admins and the bot from adding more. The bot keeps only a scrambled fingerprint of each wiped tidbit, so the admin's list can't add it back. You can still add things yourself later with `/me`. Go ahead?",
       flags: MessageFlags.EPHEMERAL,
       allowed_mentions: NO_MENTIONS,
       components: [{ type: 1, components: [{ type: 2, style: 4, label: "Yes, forget me", custom_id: Ids.forgetConfirm(invoker(i).id) }] }],

@@ -21,6 +21,8 @@ export interface MemberProfile {
   username: string | null;
   displayName: string | null;
   realName: string | null;
+  /** Comma-separated, e.g. "Orks, Necrons". */
+  armies: string | null;
   forgotten: boolean;
   tidbits: Tidbit[];
 }
@@ -30,6 +32,7 @@ export interface MemberSummary {
   discordId: string;
   humanName: string | null;
   displayName: string | null;
+  armies: string | null;
   tidbits: { text: string; source: TidbitSource }[];
 }
 
@@ -44,7 +47,25 @@ export interface Who {
 export type WriteResult = { ok: true; id: number } | { ok: false; reason: "forgotten" | "full" | "duplicate" | "self-set" | "opted-out" };
 
 /** tidbitsPerMember applies per source, so the admin's sheet can't fill up the room a member has for their own. */
-export const LIMITS = { realName: 80, tidbit: 300, tidbitsPerMember: 30 } as const;
+export const LIMITS = { realName: 80, tidbit: 300, tidbitsPerMember: 30, armies: 200 } as const;
+
+/**
+ * Tidies a typed list of armies: split on commas, semicolons or new lines, trimmed, repeats dropped (ignoring case).
+ * Armies that don't fit in LIMITS.armies are left off whole rather than cut in half. Null when nothing is left.
+ */
+export function normalizeArmies(text: string): string | null {
+  const seen = new Set<string>();
+  let out = "";
+  for (const raw of text.split(/[,;\n\r]+/)) {
+    const army = raw.trim().replace(/\s+/g, " ");
+    if (!army || seen.has(army.toLowerCase())) continue;
+    const next = out ? `${out}, ${army}` : army;
+    if (next.length > LIMITS.armies) continue;
+    seen.add(army.toLowerCase());
+    out = next;
+  }
+  return out || null;
+}
 
 export interface MemberStore {
   /** For announcements: the members among these Discord ids that the bot knows, skipping anyone who used /forget-me. */
@@ -61,6 +82,11 @@ export interface MemberStore {
   syncServer(members: Who[], now: string): Promise<{ total: number }>;
   /** `by` is "self" when the member sets it. Writes by anyone else are refused for forgotten members. */
   setRealName(who: Who, name: string, by: "admin" | "self", now: string): Promise<WriteResult>;
+  /**
+   * Sets the armies a member plays (already through normalizeArmies), or clears them with null. Same rules as
+   * setRealName: an admin can't change armies the member set or cleared themselves.
+   */
+  setArmies(who: Who, armies: string | null, by: "admin" | "self", now: string): Promise<WriteResult>;
   addTidbit(
     who: Who, text: string, source: TidbitSource, addedBy: string | null, now: string, sourceRef?: string | null,
   ): Promise<WriteResult>;
@@ -122,10 +148,11 @@ interface MemberRow {
   username: string | null;
   display_name: string | null;
   real_name: string | null;
+  armies: string | null;
   forgotten: number;
 }
 
-const COLUMNS = "id, user_id, username, display_name, real_name, forgotten";
+const COLUMNS = "id, user_id, username, display_name, real_name, armies, forgotten";
 
 export function d1MemberStore(db: D1Database): MemberStore {
   async function tidbitsOf(memberIds: number[]): Promise<Map<number, Tidbit[]>> {
@@ -146,7 +173,7 @@ export function d1MemberStore(db: D1Database): MemberStore {
 
   function profile(r: MemberRow, tidbits: Tidbit[]): MemberProfile {
     return {
-      id: r.id, userId: r.user_id, username: r.username, displayName: r.display_name, realName: r.real_name,
+      id: r.id, userId: r.user_id, username: r.username, displayName: r.display_name, realName: r.real_name, armies: r.armies,
       forgotten: !!r.forgotten, tidbits,
     };
   }
@@ -183,7 +210,7 @@ export function d1MemberStore(db: D1Database): MemberStore {
         .all<MemberRow>();
       const tidbits = await tidbitsOf(results.map((r) => r.id));
       return results.map((r) => ({
-        discordId: r.user_id, humanName: r.real_name, displayName: r.display_name,
+        discordId: r.user_id, humanName: r.real_name, displayName: r.display_name, armies: r.armies,
         tidbits: (tidbits.get(r.id) ?? []).map((t) => ({ text: t.text, source: t.source })),
       }));
     },
@@ -262,6 +289,28 @@ export function d1MemberStore(db: D1Database): MemberStore {
       return { ok: true, id: m.id };
     },
 
+    async setArmies(who, armies, by, now) {
+      const m = await ensure(who, now);
+      if (m.forgotten && by !== "self") return { ok: false, reason: "forgotten" };
+      if (by !== "self") {
+        const cur = await db.prepare("SELECT armies AS a, armies_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ a: string | null; s: string | null }>();
+        if (cur?.s === "self") return { ok: false, reason: cur.a ? "self-set" : "opted-out" };
+      }
+      // Clearing them isn't adding anything, so it leaves a forgotten member forgotten.
+      if (armies) await unforget(m, who, now);
+      // A member who clears their own keeps 'self', so the sheet and admins can't fill them back in.
+      const source = by === "self" ? "self" : armies ? "admin" : null;
+      const res = await db
+        .prepare(
+          `UPDATE bot_members SET armies = ?2, armies_source = ?3, updated_at = ?4
+           WHERE id = ?1 AND (?5 = 'self' OR (forgotten = 0 AND armies_source IS NOT 'self'))`,
+        )
+        .bind(m.id, armies, source, now, by)
+        .run();
+      if (!res.meta.changes) return { ok: false, reason: "forgotten" };
+      return { ok: true, id: m.id };
+    },
+
     async addTidbit(who, text, source, addedBy, now, sourceRef = null) {
       const m = await ensure(who, now);
       if (m.forgotten && source !== "self") return { ok: false, reason: "forgotten" };
@@ -316,9 +365,9 @@ export function d1MemberStore(db: D1Database): MemberStore {
       // real_name_source 'self' with no name: only the member can set a name again, never the sheet.
       await db
         .prepare(
-          `INSERT INTO bot_members (user_id, forgotten, real_name_source, created_at, updated_at) VALUES (?1, 1, 'self', ?2, ?2)
+          `INSERT INTO bot_members (user_id, forgotten, real_name_source, armies_source, created_at, updated_at) VALUES (?1, 1, 'self', 'self', ?2, ?2)
            ON CONFLICT (user_id) DO UPDATE SET username = NULL, display_name = NULL, real_name = NULL, real_name_source = 'self',
-             forgotten = 1, updated_at = ?2`,
+             armies = NULL, armies_source = 'self', forgotten = 1, updated_at = ?2`,
         )
         .bind(userId, now)
         .run();

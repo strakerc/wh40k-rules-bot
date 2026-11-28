@@ -49,7 +49,7 @@ export function rosterCast(members: Pick<MemberStore, "getMembers">, budget: Bud
     return (await members.getMembers(ids)).flatMap((m) => {
       // The first name reads best in a joke ("Dave", not "Dave Smith").
       const name = m.humanName?.trim().split(/\s+/)[0] || m.displayName?.trim();
-      return name ? [{ id: m.discordId, name, tidbits: m.tidbits.map((t) => t.text) }] : [];
+      return name ? [{ id: m.discordId, name, armies: m.armies, tidbits: m.tidbits.map((t) => t.text) }] : [];
     });
   };
 }
