@@ -15,8 +15,10 @@ function setup(chunks: ReturnType<typeof chunk>[], hits: string[]) {
 
 describe("neighbourIds", () => {
   it("names the next chunk on the page, the first on the next page and the one before", () => {
-    expect(neighbourIds("core:ab12:68:1")).toEqual(["core:ab12:68:2", "core:ab12:69:0", "core:ab12:68:0"]);
-    expect(neighbourIds("core:ab12:69:0")).toEqual(["core:ab12:69:1", "core:ab12:70:0"]);
+    const ids = (id: string) => neighbourIds(id).map((n) => n.id);
+    expect(ids("core:ab12:68:1")).toEqual(["core:ab12:68:2", "core:ab12:69:0", "core:ab12:68:0"]);
+    expect(ids("core:ab12:69:0")).toEqual(["core:ab12:69:1", "core:ab12:70:0"]);
+    expect(neighbourIds("core:ab12:68:1")[1]).toEqual({ id: "core:ab12:69:0", before: false, unless: "core:ab12:68:2" });
     expect(neighbourIds("not-a-chunk-id")).toEqual([]);
   });
 });
@@ -45,7 +47,8 @@ describe("retrieve with short neighbours", () => {
   it("adds nothing beside FAQ entries, and lists a neighbour that is also a lower hit only once", async () => {
     const faqDoc = { title: "Core Rules FAQ", heading: "FAQ" };
     const faqHit = chunk("faq:cd34:3:2", { ...faqDoc, text: "Q: About Overwatch? A: Yes." });
-    const otherFaq = chunk("faq:cd34:3:3", { ...faqDoc, text: "Q: About Lone Operative? A: No." });
+    // Rules-text kind on purpose: it is left out because the found chunk is an FAQ entry, not because of its own kind.
+    const otherFaq = chunk("faq:cd34:3:3", { heading: "LONE OPERATIVE", text: "short" });
     const rule = chunk("core:ab12:68:1", { heading: "REPOSITIONED UNITS 20.02", text: long });
     const arriving = chunk("core:ab12:69:0", { heading: "ARRIVING FROM STRATEGIC RESERVES 20.03", text: "short" });
     const filler = Array.from({ length: RULES_TOP_K - 2 }, (_, i) => chunk(`core:ab12:${100 + i * 10}:0`, { heading: `RULE ${i}`, text: long }));
@@ -60,11 +63,19 @@ describe("retrieve with short neighbours", () => {
     const a = chunk("core:ab12:5:0", { text: long });
     const { store, search } = setup([a], [a.id]);
     const getChunks = store.getChunks.bind(store);
-    let calls = 0;
     store.getChunks = async (ids) => {
-      if (++calls === 2) throw new Error("D1 down");
+      if (ids.includes("core:ab12:5:1")) throw new Error("D1 down");
       return getChunks(ids);
     };
     expect((await retrieve("q", search, store)).sources.map((s) => s.chunkId)).toEqual([a.id]);
+  });
+
+  it("shows the short rule before a found chunk first, and skips the next page while the found chunk's page goes on", async () => {
+    const lead = chunk("core:ab12:20:0", { heading: "SHOOTING PHASE 08.00", text: "short lead-in" });
+    const hit = chunk("core:ab12:20:1", { heading: "SELECT TARGETS 08.01", text: long });
+    const rest = chunk("core:ab12:20:2", { heading: "MAKE ATTACKS", text: long });
+    const unrelated = chunk("core:ab12:21:0", { heading: "WEAPON ABILITIES", text: "short, other section" });
+    const { store, search } = setup([lead, hit, rest, unrelated], [hit.id]);
+    expect((await retrieve("q", search, store)).sources.map((s) => s.chunkId)).toEqual([lead.id, hit.id]);
   });
 });

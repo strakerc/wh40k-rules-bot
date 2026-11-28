@@ -63,7 +63,7 @@ export const MAX_EXTRA_AMENDMENTS = 6;
 /**
  * A chunk this short is usually a whole rule under its own heading ("Unless otherwise stated, they can only do so from
  * the second battle round onwards."). Its embedding carries little, so it ranks below the longer rules around it even
- * when it is the line that decides the question. Short chunks next to a found chunk are added right after it.
+ * when it is the line that decides the question. Short chunks next to a found chunk are added beside it.
  */
 export const SHORT_CHUNK_CHARS = 400;
 export const MAX_SHORT_NEIGHBOURS = 4;
@@ -191,45 +191,65 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
   return [...base, ...extra];
 }
 
-/** The chunk ids next to one: the next one on its page, the first on the next page and the one before it on its page. */
-export function neighbourIds(id: string): string[] {
+interface Neighbour {
+  id: string;
+  /** Shown before the found chunk (the one before it on its page) or after it. */
+  before: boolean;
+  /** Only a neighbour when this chunk doesn't exist: the next page's first chunk, when the found one ends its page. */
+  unless?: string;
+}
+
+/** The chunks next to one: the one after it on its page (or the next page's first), and the one before it on its page. */
+export function neighbourIds(id: string): Neighbour[] {
   const m = /^(.+):(\d+):(\d+)$/.exec(id);
   if (!m) return [];
   const [, prefix, p, n] = m;
   const page = Number(p);
   const i = Number(n);
-  return [`${prefix}:${page}:${i + 1}`, `${prefix}:${page + 1}:0`, ...(i > 0 ? [`${prefix}:${page}:${i - 1}`] : [])];
+  const next = `${prefix}:${page}:${i + 1}`;
+  return [
+    { id: next, before: false },
+    { id: `${prefix}:${page + 1}:0`, before: false, unless: next },
+    ...(i > 0 ? [{ id: `${prefix}:${page}:${i - 1}`, before: true }] : []),
+  ];
 }
 
 /** Neighbours are only added beside rules text: in FAQs and rules updates every entry is short and about its own rule. */
 const NEIGHBOUR_KINDS = new Set(["core-rules", "faction-rules"]);
 
 /**
- * The found chunks, each followed by the short chunks next to it (up to MAX_SHORT_NEIGHBOURS in all, nearest the
+ * The found chunks with the short chunks next to them in page order (up to MAX_SHORT_NEIGHBOURS in all, nearest the
  * best hit first). A short rule at the very end of the page before a found chunk is not looked for. Extra context
  * only: a failed lookup adds none.
  */
 async function withShortNeighbours(found: ChunkRow[], store: Store): Promise<ChunkRow[]> {
   const have = new Set(found.map((c) => c.id));
-  const owner = new Map<string, string>(); // neighbour id -> the found chunk it is shown after
+  const wanted = new Map<string, Neighbour & { owner: string }>();
   for (const c of found) {
     if (!NEIGHBOUR_KINDS.has(classifyChunk(c))) continue;
-    for (const id of neighbourIds(c.id)) if (!have.has(id) && !owner.has(id)) owner.set(id, c.id);
+    for (const n of neighbourIds(c.id)) {
+      if (!have.has(n.id) && !wanted.has(n.id) && !(n.unless && have.has(n.unless))) wanted.set(n.id, { ...n, owner: c.id });
+    }
   }
-  if (!owner.size) return found;
+  if (!wanted.size) return found;
   let rows: ChunkRow[] = [];
   try {
-    rows = await store.getChunks([...owner.keys()]);
+    rows = await store.getChunks([...wanted.keys()]);
   } catch (err) {
     console.error("neighbour lookup failed", err);
     return found;
   }
-  const order = [...owner.keys()];
+  const present = new Set(rows.map((c) => c.id));
+  const order = [...wanted.keys()];
   const kept = rows
-    .filter((c) => c.text.length <= SHORT_CHUNK_CHARS && NEIGHBOUR_KINDS.has(classifyChunk(c)))
+    .filter((c) => {
+      const n = wanted.get(c.id)!;
+      return c.text.length <= SHORT_CHUNK_CHARS && NEIGHBOUR_KINDS.has(classifyChunk(c)) && !(n.unless && present.has(n.unless));
+    })
     .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
     .slice(0, MAX_SHORT_NEIGHBOURS);
-  return found.flatMap((c) => [c, ...kept.filter((k) => owner.get(k.id) === c.id)]);
+  const of = (owner: string, before: boolean) => kept.filter((k) => wanted.get(k.id)!.owner === owner && wanted.get(k.id)!.before === before);
+  return found.flatMap((c) => [...of(c.id, true), c, ...of(c.id, false)]);
 }
 
 /** Bindings-backed search: Workers AI for embeddings, Vectorize for both indexes. */
