@@ -23,6 +23,8 @@ export interface GlossaryDeps {
   now(): string;
   nowMs(): number;
   judgeRoleId?: string;
+  /** Adding and reviewing terms only works in the one locked server, so outside moderators can't verify them. */
+  allowedGuildId?: string;
 }
 
 export function isGlossaryInteraction(i: Interaction): boolean {
@@ -33,8 +35,10 @@ export function isGlossaryInteraction(i: Interaction): boolean {
 }
 
 export async function glossaryInteraction(i: Interaction, deps: GlossaryDeps): Promise<Response> {
+  const sub = i.type === 3 ? "review" : subcommand(i);
+  if (sub !== "lookup" && !deps.allowedGuildId) return ephemeral("Teaching the bot shorthand needs ALLOWED_GUILD_ID set to this server.");
   if (i.type === 3) return review(i, deps);
-  if (subcommand(i) === "add") return add(i, deps);
+  if (sub === "add") return add(i, deps);
   return lookup(i, deps);
 }
 
@@ -81,7 +85,13 @@ async function add(i: Interaction, deps: GlossaryDeps): Promise<Response> {
   const id = await deps.glossary.addTerm({
     term, meaning, faction: faction?.key ?? null, authorId: user.id, authorName: name, createdAt: deps.now(), since, perDay: TERMS_PER_DAY,
   });
-  if (id === null) return ephemeral("Someone already taught me that (or a moderator turned it down).");
+  if (id === null) {
+    // Another add of theirs may have used up the day's limit in the meantime.
+    if ((await deps.glossary.addedSince(user.id, since)) >= TERMS_PER_DAY) {
+      return ephemeral(`You've taught me ${TERMS_PER_DAY} terms today. That's plenty; try again tomorrow.`);
+    }
+    return ephemeral("Someone already taught me that (or a moderator turned it down).");
+  }
   return json({
     type: ResponseType.CHANNEL_MESSAGE,
     data: { ...renderTermAdded(id, name, term, meaning, faction?.name ?? null), allowed_mentions: NO_MENTIONS },

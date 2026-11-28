@@ -65,9 +65,20 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 }
 
-/** A term spelled like an everyday word only matches exactly as written (capitals and all). */
+/** The word, and (for longer words, so "los" isn't "lo") the word without an -s, -es, -ed or -ing ending. */
+function wordForms(w: string): string[] {
+  return w.length < 5 ? [w] : [w, w.replace(/(?:es|s|ed|ing)$/, ""), w.replace(/(?:s|d|ing)$/, "")];
+}
+
+/** Made only of everyday or rules words ("we", "my unit", "charges"). */
+export function isCommonPhrase(term: string): boolean {
+  const words = termKey(term).split(/[\s/-]+/).filter(Boolean);
+  return words.length > 0 && words.every((w) => wordForms(w).some((f) => COMMON_WORDS.has(f)));
+}
+
+/** A term spelled like everyday words only matches exactly as written (capitals and all). */
 function exactCase(term: string): boolean {
-  return COMMON_WORDS.has(termKey(term));
+  return isCommonPhrase(term);
 }
 
 /** The term as a whole word (or words), allowing a plural or possessive after it. */
@@ -117,7 +128,7 @@ function withParents(keys: Iterable<string>): Set<string> {
 function distinct(entries: GlossaryEntry[]): GlossaryEntry[] {
   const byMeaning = new Map<string, GlossaryEntry>();
   for (const e of entries) {
-    const k = termKey(e.meaning);
+    const k = meaningKey(e.meaning);
     const seen = byMeaning.get(k);
     if (!seen) byMeaning.set(k, { ...e, factions: [...e.factions] });
     else {
@@ -153,27 +164,36 @@ function toMeaning(e: GlossaryEntry): TermMeaning {
 }
 
 export class Glossary {
-  private constructor(private compiled: Compiled[]) {}
+  /**
+   * `sure`: built-in and verified terms. `unsure`: members' terms no moderator has looked at yet. Those never
+   * change how a sure term is read: they only add a meaning to the exact same words, or fill words nothing else reads.
+   */
+  private constructor(private sure: Compiled[], private unsure: Compiled[] = []) {}
 
   static builtin = new Glossary(BUILTIN);
 
   /** The built-in terms plus members' terms (rejected ones must already be left out). */
   static withMemberTerms(member: GlossaryEntry[]): Glossary {
-    // Compiled together, so a member's meaning for a built-in term joins it rather than competing for the same words.
-    return member.length ? new Glossary(compile([...BUILTIN_ENTRIES, ...member])) : Glossary.builtin;
+    if (!member.length) return Glossary.builtin;
+    const verified = member.filter((e) => e.verified);
+    return new Glossary(verified.length ? compile([...BUILTIN_ENTRIES, ...verified]) : BUILTIN, compile(member.filter((e) => !e.verified)));
+  }
+
+  private all(): GlossaryEntry[] {
+    return [...this.sure, ...this.unsure].flatMap((c) => c.entries);
   }
 
   /** Every entry for a term, whatever army it belongs to. */
   lookup(term: string): GlossaryEntry[] {
     const k = termKey(term);
-    return this.compiled.flatMap((c) => c.entries.filter((e) => termKey(e.term) === k));
+    return this.all().filter((e) => termKey(e.term) === k);
   }
 
   /** Entries whose meaning contains the text (for "what's the shorthand for Plaguebearers?"). */
   reverseLookup(text: string, limit = 15): GlossaryEntry[] {
     const k = termKey(text);
     if (k.length < 3) return [];
-    return this.compiled.flatMap((c) => c.entries).filter((e) => termKey(e.meaning).includes(k)).slice(0, limit);
+    return this.all().filter((e) => termKey(e.meaning).includes(k)).slice(0, limit);
   }
 
   /**
@@ -188,7 +208,7 @@ export class Glossary {
     const q = normalizeQuotes(question);
     type Span = { start: number; end: number; group?: Compiled; faction?: string };
     const spans: Span[] = [];
-    for (const group of this.compiled) {
+    for (const group of this.sure) {
       for (const m of q.matchAll(group.re)) spans.push({ start: m.index, end: m.index + m[0].length, group });
     }
     for (const n of NAMES) {
@@ -214,8 +234,7 @@ export class Glossary {
     });
     const context = withParents(mentioned);
 
-    const seen = new Set<string>();
-    const hits = resolved
+    const sureHits = resolved
       .map(({ span, entries }) => {
         let kept = entries;
         if (entries.length > 1 && context.size) {
@@ -225,10 +244,37 @@ export class Glossary {
         return { text: question.slice(span.start, span.end), start: span.start, end: span.end, meanings: kept.slice(0, MAX_MEANINGS).map(toMeaning) };
       })
       // Already spelled out: "Wardens" in "Custodian Wardens", "Tyrant" in "Hive Tyrant".
-      .filter((h) => !h.meanings.some((m) => spelledOut(q, m.meaning, h.start, h.end)))
+      .filter((h) => !h.meanings.some((m) => spelledOut(q, m.meaning, h.start, h.end)));
+
+    // Members' unreviewed terms, after everything else is read.
+    const unsureSpans: { start: number; end: number; group: Compiled }[] = [];
+    for (const group of this.unsure) {
+      for (const m of q.matchAll(group.re)) unsureSpans.push({ start: m.index, end: m.index + m[0].length, group });
+    }
+    unsureSpans.sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start);
+    const extraHits: TermHit[] = [];
+    const filled: { start: number; end: number }[] = [];
+    for (const u of unsureSpans) {
+      const extra = distinct(u.group.entries).map(toMeaning);
+      const same = sureHits.find((h) => h.start === u.start && h.end === u.end);
+      if (same) {
+        const have = new Set(same.meanings.map((m) => meaningKey(m.meaning)));
+        same.meanings = [...same.meanings, ...extra.filter((m) => !have.has(meaningKey(m.meaning)))].slice(0, MAX_MEANINGS);
+        continue;
+      }
+      // Never over (or inside) words a sure term, an army name or a longer member term already reads.
+      if ([...taken, ...filled].some((t) => u.start < t.end && t.start < u.end)) continue;
+      filled.push(u);
+      const hit = { text: question.slice(u.start, u.end), start: u.start, end: u.end, meanings: extra.slice(0, MAX_MEANINGS) };
+      if (!hit.meanings.some((m) => spelledOut(q, m.meaning, hit.start, hit.end))) extraHits.push(hit);
+    }
+
+    const seen = new Set<string>();
+    const hits = [...sureHits, ...extraHits]
+      .sort((a, b) => a.start - b.start)
       // "PB vs PBs" is read once.
       .filter((h) => {
-        const k = h.meanings.map((m) => termKey(m.meaning)).join("|");
+        const k = h.meanings.map((m) => meaningKey(m.meaning)).join("|");
         if (seen.has(k)) return false;
         seen.add(k);
         return true;
@@ -296,8 +342,8 @@ export function checkMemberTerm(term: string, meaning: string): string | null {
   if (t.length < 2 || t.length > TERM_LIMITS.term) return `The shorthand must be 2 to ${TERM_LIMITS.term} characters.`;
   if (!TERM_CHARS.test(t)) return "The shorthand can only use letters, numbers, spaces and ' & . / -";
   if (/^\p{N}+$/u.test(t)) return "The shorthand can't be just a number.";
-  if (COMMON_WORDS.has(termKey(t)) && t !== t.toUpperCase()) {
-    return `"${t}" is an everyday word, so it would change ordinary questions. Write it in capitals if it's an acronym.`;
+  if (isCommonPhrase(t) && (t !== t.toUpperCase() || t.includes(" "))) {
+    return `"${t}" is made of everyday or rules words, so it would change ordinary questions. Write a one-word acronym in capitals.`;
   }
   if (resolveFactionByName(t)) return `"${t}" is already the name of an army.`;
   if (m.length < 2 || m.length > TERM_LIMITS.meaning) return `The meaning must be 2 to ${TERM_LIMITS.meaning} characters.`;

@@ -75,6 +75,15 @@ describe("reading shorthand", () => {
     expect(resolveFaction("Heretic Astartes")?.key).toBe("chaos-space-marines");
   });
 
+  it("never lets an unreviewed member term change how built-in terms are read", () => {
+    const mk = (term: string, meaning: string): GlossaryEntry => ({ term, meaning, kind: "member", factions: [], source: "member" });
+    const g = Glossary.withMemberTerms([mk("PBs charge", "junk"), mk("PB", "Pink Bloodletters"), mk("BT", "my BT"), mk("Zog", "Boss")]);
+    expect(meanings("Can my PBs charge?", g)).toEqual([["PBs", ["Plaguebearers", "Pink Bloodletters"]]]);
+    expect(meanings("Does a PB stop my BT?", g)).toEqual([["PB", ["Plaguebearers", "Pink Bloodletters"]], ["BT", ["Bloodthirster", "my BT"]]]);
+    expect(meanings("Zog?", g)).toEqual([["Zog", ["Boss"]]]);
+    expect(g.expand("Zog and PB").text).toBe("Zog and PB (Plaguebearers)");
+  });
+
   it("adds members' terms, joining a built-in term rather than replacing it", () => {
     const member: GlossaryEntry[] = [
       { term: "PB", meaning: "Plague Bombers", kind: "member", factions: [], source: "member", id: 1 },
@@ -96,11 +105,14 @@ describe("reading shorthand", () => {
 
   it("checks members' terms", () => {
     expect(checkMemberTerm("PB", "Plaguebearers")).toBeNull();
-    expect(checkMemberTerm("we", "World Eaters")).toContain("everyday word");
+    expect(checkMemberTerm("we", "World Eaters")).toContain("everyday or rules words");
     expect(checkMemberTerm("WE", "World Eaters")).toBeNull();
     expect(checkMemberTerm("P", "Plaguebearers")).toContain("2 to 40");
     expect(checkMemberTerm("<@123>", "ping")).toContain("only use");
     expect(checkMemberTerm("42", "the answer")).toContain("number");
+    expect(checkMemberTerm("melee", "Plaguebearers")).toContain("rules words");
+    expect(checkMemberTerm("charges", "Plaguebearers")).toContain("rules words");
+    expect(checkMemberTerm("MY UNIT", "Plaguebearers")).toContain("rules words");
   });
 });
 
@@ -142,14 +154,14 @@ describe("/glossary", () => {
   });
 
   it("looks up shorthand both ways", async () => {
-    const f = fakeDeps();
+    const f = fakeDeps({ allowedGuildId: "g1" });
     expect((await body(await handle(cmd("lookup", { term: "pb" }), f.deps))).data.content).toBe("**PB** = Plaguebearers (Chaos Daemons)");
     expect((await body(await handle(cmd("lookup", { term: "Plaguebearers" }), f.deps))).data.content).toContain("**PBs** = Plaguebearers");
     expect((await body(await handle(cmd("lookup", { term: "zzz" }), f.deps))).data.content).toContain("I don't know");
   });
 
   it("adds a member's term with a card moderators can verify or reject", async () => {
-    const f = fakeDeps();
+    const f = fakeDeps({ allowedGuildId: "g1" });
     const res = await body(await handle(cmd("add", { term: "Grotzilla", meaning: "Big Mek with Kustom Force Field", army: "orks" }), f.deps));
     expect(res.type).toBe(ResponseType.CHANNEL_MESSAGE);
     expect(res.data.embeds[0].description).toBe("**Grotzilla** = Big Mek with Kustom Force Field (Orks)");
@@ -169,8 +181,8 @@ describe("/glossary", () => {
   });
 
   it("refuses bad terms, unknown armies, known meanings and floods", async () => {
-    const f = fakeDeps();
-    expect((await body(await handle(cmd("add", { term: "the", meaning: "Orks" }), f.deps))).data.content).toContain("everyday word");
+    const f = fakeDeps({ allowedGuildId: "g1" });
+    expect((await body(await handle(cmd("add", { term: "the", meaning: "Orks" }), f.deps))).data.content).toContain("everyday or rules words");
     expect((await body(await handle(cmd("add", { term: "XY", meaning: "Thing", army: "Pizza" }), f.deps))).data.content).toContain("don't know the army");
     expect((await body(await handle(cmd("add", { term: "pb", meaning: "plaguebearers" }), f.deps))).data.content).toContain("already know");
     for (let n = 0; n < 20; n++) await handle(cmd("add", { term: `T${n}x`, meaning: "Thing" }), f.deps);
@@ -178,7 +190,7 @@ describe("/glossary", () => {
   });
 
   it("on /forget-me drops a member's unreviewed terms and stops naming them on reviewed ones", async () => {
-    const f = fakeDeps();
+    const f = fakeDeps({ allowedGuildId: "g1" });
     await handle(cmd("add", { term: "Zog", meaning: "Boss" }, "u9"), f.deps);
     await handle(cmd("add", { term: "Zag", meaning: "Other boss" }, "u9"), f.deps);
     await f.deps.glossary.reviewTerm(1, "verified", "mod", "now");
@@ -187,13 +199,19 @@ describe("/glossary", () => {
   });
 
   it("lets only one moderator review a term", async () => {
-    const f = fakeDeps();
+    const f = fakeDeps({ allowedGuildId: "g1" });
     await handle(cmd("add", { term: "Zog", meaning: "Boss" }), f.deps);
     const press = (id: string) => interaction({ type: 3, data: { custom_id: id }, member: { user: { id: "m", username: "m" }, roles: [], permissions: MANAGE_MESSAGES.toString() } });
     await handle(press(Ids.verifyTerm(1)), f.deps);
     const late = await body(await handle(press(Ids.rejectTerm(1)), f.deps));
     expect(late.data.components[0].components[0].label).toBe("✅ Already verified");
     expect((await f.deps.glossary.getTerm(1))!.status).toBe("verified");
+  });
+
+  it("only lets members add or review terms in the locked server", async () => {
+    const f = fakeDeps();
+    expect((await body(await handle(cmd("add", { term: "Zog", meaning: "Boss" }), f.deps))).data.content).toContain("ALLOWED_GUILD_ID");
+    expect((await body(await handle(cmd("lookup", { term: "pb" }), f.deps))).data.content).toContain("Plaguebearers");
   });
 
   it("refuses links and army names", async () => {
