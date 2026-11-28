@@ -1,5 +1,6 @@
 // POST /admin/announce: lets the project's maintainers post a message in the server as the bot,
 // e.g. status updates. Protected by the ADMIN_TOKEN secret and limited to channels in ALLOWED_GUILD_ID.
+import { matchChannel, type Channel } from "./botApi";
 import { json, NO_MENTIONS } from "./discord";
 
 export interface AnnounceConfig {
@@ -12,8 +13,6 @@ const API = "https://discord.com/api/v10";
 const MAX_BODY_BYTES = 8 * 1024;
 export const MAX_CONTENT = 2000; // Discord's message limit
 const MIN_ADMIN_TOKEN = 32;
-/** Text and announcement channels. */
-const POSTABLE_CHANNEL_TYPES = new Set([0, 5]);
 
 async function digest(s: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
@@ -61,11 +60,9 @@ export async function handleAnnounce(req: Request, cfg: AnnounceConfig, fetcher:
   // Only channels of the locked server can be posted to, whatever id is sent.
   const list = await fetcher(`${API}/guilds/${guildId}/channels`, { headers });
   if (!list.ok) return json({ error: `Discord refused to list channels: HTTP ${list.status}` }, 502);
-  const channels = (await list.json()) as { id: string; name: string; type: number }[];
-  const matches = channels.filter((c) => POSTABLE_CHANNEL_TYPES.has(c.type) && (c.id === channel || c.name.toLowerCase() === channel));
-  if (matches.length > 1) return json({ error: `Several channels are named "${channel}"; use the channel id` }, 409);
-  const target = matches[0];
-  if (!target) return json({ error: `No text channel "${channel}" in the server` }, 404);
+  const found = matchChannel((await list.json()) as Channel[], channel);
+  if ("error" in found) return json({ error: found.error }, found.status);
+  const target = found.channel;
 
   const sent = await fetcher(`${API}/channels/${target.id}/messages`, {
     method: "POST",

@@ -1,0 +1,206 @@
+// D1 access for the scheduled jobs: feedback read from Discord (reactions, replies) and release announcements.
+// Tables are in migrations/0101_bot_feedback_loop.sql.
+
+export interface TrackedAnswer {
+  id: string;
+  question: string;
+  answer: string;
+  sources: string; // JSON SourceRef[]
+  channel_id: string;
+  message_id: string;
+}
+
+export interface NewReply {
+  messageId: string;
+  answerId: string;
+  channelId: string;
+  authorId: string;
+  authorName: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface ReplyToSort {
+  message_id: string;
+  answer_id: string;
+  channel_id: string;
+  author_id: string;
+  author_name: string;
+  content: string;
+  question: string;
+  answer: string;
+  sources: string;
+}
+
+export type ReplyKind = "correction" | "agree" | "disagree" | "question" | "other" | "unreadable";
+
+export interface FeedbackStore {
+  /** Answered, public answers with a Discord message, newest first. */
+  trackedAnswers(sinceIso: string, guildId: string | undefined, limit: number): Promise<TrackedAnswer[]>;
+  /** Of those, the ones whose reactions were read longest ago (never read first). */
+  answersForReactionCheck(sinceIso: string, guildId: string | undefined, limit: number): Promise<TrackedAnswer[]>;
+  getCursor(channelId: string): Promise<string | null>;
+  setCursor(channelId: string, messageId: string, at: string): Promise<void>;
+  /** Ignores a reply already saved. */
+  addReply(r: NewReply): Promise<void>;
+  setReactions(answerId: string, counts: { emoji: string; count: number }[], at: string): Promise<void>;
+  unsortedReplies(limit: number): Promise<ReplyToSort[]>;
+  markReply(messageId: string, kind: ReplyKind, at: string, correctionId?: number): Promise<void>;
+  /** True if this run now holds the lock. A crashed holder's lock expires after ttlMs. */
+  acquireLock(name: string, nowMs: number, ttlMs: number): Promise<boolean>;
+  releaseLock(name: string): Promise<void>;
+}
+
+export type ReleaseStatus = "announced" | "dry_run" | "failed" | "given_up";
+
+export interface ReleaseStore {
+  releaseStatus(prNumbers: number[]): Promise<Map<number, { status: ReleaseStatus; attempts: number }>>;
+  /** Titles and opening lines of recent posts, newest first, so new posts don't repeat them. */
+  recentReleasePosts(limit: number): Promise<{ title: string; opening: string }[]>;
+  recordReleases(prNumbers: number[], r: { status: "announced" | "dry_run"; title: string; opening: string; messageId: string | null; at: string }): Promise<void>;
+  /** Counts a failed attempt; after maxAttempts the change is given up on so it can't block later ones. */
+  recordReleaseFailure(prNumbers: number[], at: string, maxAttempts: number): Promise<void>;
+}
+
+function placeholders(n: number, from = 1): string {
+  return Array.from({ length: n }, (_, i) => `?${i + from}`).join(", ");
+}
+
+const TRACKED = `SELECT id, question, answer, sources, channel_id, message_id FROM bot_answers
+  WHERE is_private = 0 AND answer IS NOT NULL AND message_id IS NOT NULL AND channel_id IS NOT NULL
+    AND created_at >= ?1 AND (?2 IS NULL OR guild_id = ?2)`;
+
+export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
+  return {
+    async trackedAnswers(sinceIso, guildId, limit) {
+      const { results } = await db.prepare(`${TRACKED} ORDER BY created_at DESC LIMIT ?3`).bind(sinceIso, guildId ?? null, limit).all<TrackedAnswer>();
+      return results;
+    },
+
+    async answersForReactionCheck(sinceIso, guildId, limit) {
+      // SQLite sorts NULL first in ascending order, so never-checked answers come first.
+      const { results } = await db
+        .prepare(`${TRACKED} ORDER BY feedback_checked_at ASC, created_at DESC LIMIT ?3`)
+        .bind(sinceIso, guildId ?? null, limit)
+        .all<TrackedAnswer>();
+      return results;
+    },
+
+    async getCursor(channelId) {
+      const row = await db.prepare("SELECT last_message_id FROM bot_channel_cursors WHERE channel_id = ?1").bind(channelId).first<{ last_message_id: string }>();
+      return row?.last_message_id ?? null;
+    },
+
+    async setCursor(channelId, messageId, at) {
+      await db
+        .prepare(
+          `INSERT INTO bot_channel_cursors (channel_id, last_message_id, updated_at) VALUES (?1, ?2, ?3)
+           ON CONFLICT (channel_id) DO UPDATE SET last_message_id = excluded.last_message_id, updated_at = excluded.updated_at`,
+        )
+        .bind(channelId, messageId, at)
+        .run();
+    },
+
+    async addReply(r) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO bot_replies (message_id, answer_id, channel_id, author_id, author_name, content, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+        )
+        .bind(r.messageId, r.answerId, r.channelId, r.authorId, r.authorName, r.content, r.createdAt)
+        .run();
+    },
+
+    async setReactions(answerId, counts, at) {
+      await db.batch([
+        db.prepare("DELETE FROM bot_reactions WHERE answer_id = ?1").bind(answerId),
+        ...counts.map((c) =>
+          db.prepare("INSERT INTO bot_reactions (answer_id, emoji, count, updated_at) VALUES (?1, ?2, ?3, ?4)").bind(answerId, c.emoji, c.count, at),
+        ),
+        db.prepare("UPDATE bot_answers SET feedback_checked_at = ?2 WHERE id = ?1").bind(answerId, at),
+      ]);
+    },
+
+    async unsortedReplies(limit) {
+      const { results } = await db
+        .prepare(
+          `SELECT r.message_id, r.answer_id, r.channel_id, r.author_id, r.author_name, r.content, a.question, a.answer, a.sources
+           FROM bot_replies r JOIN bot_answers a ON a.id = r.answer_id
+           WHERE r.classified_at IS NULL ORDER BY r.created_at ASC LIMIT ?1`,
+        )
+        .bind(limit)
+        .all<ReplyToSort>();
+      return results;
+    },
+
+    async markReply(messageId, kind, at, correctionId) {
+      await db
+        .prepare("UPDATE bot_replies SET kind = ?2, classified_at = ?3, correction_id = ?4 WHERE message_id = ?1")
+        .bind(messageId, kind, at, correctionId ?? null)
+        .run();
+    },
+
+    async acquireLock(name, nowMs, ttlMs) {
+      const res = await db
+        .prepare(
+          `INSERT INTO bot_locks (name, expires_at) VALUES (?1, ?2)
+           ON CONFLICT (name) DO UPDATE SET expires_at = excluded.expires_at WHERE bot_locks.expires_at < ?3`,
+        )
+        .bind(name, nowMs + ttlMs, nowMs)
+        .run();
+      return (res.meta.changes ?? 0) > 0;
+    },
+
+    async releaseLock(name) {
+      await db.prepare("DELETE FROM bot_locks WHERE name = ?1").bind(name).run();
+    },
+
+    async releaseStatus(prNumbers) {
+      if (!prNumbers.length) return new Map();
+      const { results } = await db
+        .prepare(`SELECT pr_number, status, attempts FROM bot_releases WHERE pr_number IN (${placeholders(prNumbers.length)})`)
+        .bind(...prNumbers)
+        .all<{ pr_number: number; status: ReleaseStatus; attempts: number }>();
+      return new Map(results.map((r) => [r.pr_number, { status: r.status, attempts: r.attempts }]));
+    },
+
+    async recentReleasePosts(limit) {
+      const { results } = await db
+        .prepare(
+          `SELECT title, opening FROM bot_releases WHERE title IS NOT NULL AND status IN ('announced', 'dry_run')
+           GROUP BY title ORDER BY MAX(updated_at) DESC LIMIT ?1`,
+        )
+        .bind(limit)
+        .all<{ title: string; opening: string | null }>();
+      return results.map((r) => ({ title: r.title, opening: r.opening ?? "" }));
+    },
+
+    async recordReleases(prNumbers, r) {
+      await db.batch(
+        prNumbers.map((n) =>
+          db
+            .prepare(
+              `INSERT INTO bot_releases (pr_number, status, attempts, title, opening, message_id, updated_at) VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)
+               ON CONFLICT (pr_number) DO UPDATE SET status = excluded.status, attempts = bot_releases.attempts + 1,
+                 title = excluded.title, opening = excluded.opening, message_id = excluded.message_id, updated_at = excluded.updated_at`,
+            )
+            .bind(n, r.status, r.title, r.opening, r.messageId, r.at),
+        ),
+      );
+    },
+
+    async recordReleaseFailure(prNumbers, at, maxAttempts) {
+      await db.batch(
+        prNumbers.map((n) =>
+          db
+            .prepare(
+              `INSERT INTO bot_releases (pr_number, status, attempts, updated_at) VALUES (?1, CASE WHEN ?3 <= 1 THEN 'given_up' ELSE 'failed' END, 1, ?2)
+               ON CONFLICT (pr_number) DO UPDATE SET attempts = bot_releases.attempts + 1, updated_at = excluded.updated_at,
+                 status = CASE WHEN bot_releases.attempts + 1 >= ?3 THEN 'given_up' ELSE 'failed' END`,
+            )
+            .bind(n, at, maxAttempts),
+        ),
+      );
+    },
+  };
+}

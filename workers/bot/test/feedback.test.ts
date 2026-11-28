@@ -1,0 +1,190 @@
+import { describe, expect, it } from "vitest";
+import { botApi, compareSnowflakes, matchChannel, RateLimitedError, type BotApi, type DiscordMessage } from "../src/botApi";
+import type { ReplyVerdict } from "../src/classify";
+import { collectFeedback, type FeedbackDeps } from "../src/feedback";
+import type { FeedbackStore, NewReply, ReplyKind, ReplyToSort, TrackedAnswer } from "../src/feedbackStore";
+import { FakeSearch, MemoryStore } from "./fakes";
+
+const ANSWER: TrackedAnswer = {
+  id: "int1", question: "Can I shoot a Lone Operative?", answer: "No [S1].", channel_id: "c1", message_id: "100",
+  sources: JSON.stringify([{ chunk_id: "doc1:12:0", doc_id: "doc1", doc_version: "core_v1.pdf", page: 12 }]),
+};
+
+class MemoryFeedbackStore implements FeedbackStore {
+  answers: TrackedAnswer[] = [ANSWER];
+  cursors = new Map<string, string>();
+  replies = new Map<string, NewReply & { kind?: ReplyKind; correctionId?: number }>();
+  reactions = new Map<string, { emoji: string; count: number }[]>();
+  locks = new Map<string, number>();
+  async trackedAnswers() { return this.answers; }
+  async answersForReactionCheck(_s: string, _g: string | undefined, limit: number) { return this.answers.slice(0, limit); }
+  async getCursor(c: string) { return this.cursors.get(c) ?? null; }
+  async setCursor(c: string, id: string) { this.cursors.set(c, id); }
+  async addReply(r: NewReply) { if (!this.replies.has(r.messageId)) this.replies.set(r.messageId, { ...r }); }
+  async setReactions(id: string, counts: { emoji: string; count: number }[]) { this.reactions.set(id, counts); }
+  async unsortedReplies(limit: number): Promise<ReplyToSort[]> {
+    return [...this.replies.values()].filter((r) => !r.kind).slice(0, limit).map((r) => {
+      const a = this.answers.find((x) => x.id === r.answerId)!;
+      return {
+        message_id: r.messageId, answer_id: r.answerId, channel_id: r.channelId, author_id: r.authorId, author_name: r.authorName,
+        content: r.content, question: a.question, answer: a.answer, sources: a.sources,
+      };
+    });
+  }
+  async markReply(id: string, kind: ReplyKind, _at: string, correctionId?: number) { Object.assign(this.replies.get(id)!, { kind, correctionId }); }
+  async acquireLock() { return true; }
+  async releaseLock() {}
+}
+
+function msg(id: string, over: Partial<DiscordMessage> = {}): DiscordMessage {
+  return { id, channel_id: "c1", type: 19, content: "", author: { id: "u2", username: "bob", global_name: "Bob" }, ...over };
+}
+
+class FakeApi implements BotApi {
+  channel: DiscordMessage[] = [];
+  answerMsg: DiscordMessage | null = msg("100", { type: 20, author: { id: "app1", username: "40k Rules", bot: true } });
+  posted: { channelId: string; body: any }[] = [];
+  afterCalls: string[] = [];
+  async getMessage() { return this.answerMsg; }
+  async messagesAfter(_c: string, after: string) {
+    this.afterCalls.push(after);
+    return this.channel.filter((m) => compareSnowflakes(m.id, after) > 0).slice(0, 100);
+  }
+  async postMessage(channelId: string, body: unknown) { this.posted.push({ channelId, body }); return { id: `p${this.posted.length}` }; }
+  async listChannels() { return []; }
+  async memberName() { return null; }
+}
+
+function feedbackDeps(verdict: ReplyVerdict = { kind: "other", correction: "", reference: "" }, over: Partial<FeedbackDeps> = {}) {
+  const store = new MemoryStore();
+  const feedback = new MemoryFeedbackStore();
+  const api = new FakeApi();
+  const search = new FakeSearch();
+  const sorted: string[] = [];
+  const d: FeedbackDeps = {
+    store, feedback, api, search,
+    classify: async (_q, _a, reply) => { sorted.push(reply); return verdict; },
+    now: () => "2026-11-28T01:00:00.000Z",
+    nowMs: () => Date.parse("2026-11-28T01:00:00.000Z"),
+    guildId: "g1",
+    budget: { left: 40 },
+    ...over,
+  };
+  return { d, store, feedback, api, search, sorted };
+}
+
+describe("collectFeedback", () => {
+  it("saves replies to answers (not other messages or bots) and moves the channel cursor", async () => {
+    const f = feedbackDeps();
+    f.api.channel = [
+      msg("101", { content: "Nope, Lone Operative only works beyond 12\"", message_reference: { message_id: "100" } }),
+      msg("102", { content: "unrelated chat", type: 0 }),
+      msg("103", { content: "reply to someone else", message_reference: { message_id: "55" } }),
+      msg("104", { content: "a bot", message_reference: { message_id: "100" }, author: { id: "b", username: "other-bot", bot: true } }),
+    ];
+    const s = await collectFeedback(f.d);
+    expect(s.replies).toBe(1);
+    expect([...f.feedback.replies.keys()]).toEqual(["101"]);
+    expect(f.feedback.replies.get("101")).toMatchObject({ answerId: "int1", authorName: "Bob", authorId: "u2" });
+    expect(f.feedback.cursors.get("c1")).toBe("104");
+    expect(f.api.afterCalls).toEqual(["100"]); // started from the answer itself
+
+    await collectFeedback(f.d);
+    expect(f.api.afterCalls).toEqual(["100", "104"]);
+    expect(f.feedback.replies.size).toBe(1);
+  });
+
+  it("saves reaction counts per emoji, including custom emoji", async () => {
+    const f = feedbackDeps();
+    f.api.answerMsg!.reactions = [
+      { count: 3, emoji: { id: null, name: "👍" } },
+      { count: 1, emoji: { id: "999", name: "facepalm" } },
+    ];
+    await collectFeedback(f.d);
+    expect(f.feedback.reactions.get("int1")).toEqual([{ emoji: "👍", count: 3 }, { emoji: "facepalm:999", count: 1 }]);
+  });
+
+  it("marks a deleted answer as checked with no reactions", async () => {
+    const f = feedbackDeps();
+    f.api.answerMsg = null;
+    await collectFeedback(f.d);
+    expect(f.feedback.reactions.get("int1")).toEqual([]);
+  });
+
+  it("turns a reply sorted as a correction into a community note with a review card under the reply", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only stops shooting from more than 12\" away.", reference: "Core Rules p. 23" });
+    f.api.channel = [msg("101", { content: "wrong, it's 12\" — core p23", message_reference: { message_id: "100" } })];
+    const s = await collectFeedback(f.d);
+    expect(s).toMatchObject({ sorted: 1, corrections: 1 });
+
+    const c = f.store.corrections.get(1)!;
+    expect(c).toMatchObject({ answer_id: "int1", author_id: "u2", author_name: "Bob", reference: "Core Rules p. 23" });
+    expect(c.correction).toContain("more than 12");
+    expect(JSON.parse(c.doc_versions)).toEqual({ doc1: "core_v1.pdf" });
+    expect(f.search.upserted).toEqual([1]);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
+
+    const card = f.api.posted[0]!;
+    expect(card.channelId).toBe("c1");
+    expect(card.body.message_reference).toEqual({ message_id: "101", fail_if_not_exists: false });
+    expect(card.body.components[0].components.map((b: any) => b.custom_id)).toEqual(["ok:1", "no:1"]);
+  });
+
+  it("does not make a note from anything that isn't a correction", async () => {
+    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" });
+    f.api.channel = [msg("101", { content: "thanks bot", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    expect(f.store.corrections.size).toBe(0);
+    expect(f.api.posted).toEqual([]);
+    expect(f.feedback.replies.get("101")?.kind).toBe("agree");
+  });
+
+  it("marks replies it can't read (Message Content intent off) without asking Claude", async () => {
+    const f = feedbackDeps();
+    f.api.channel = [msg("101", { content: "", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    expect(f.sorted).toEqual([]);
+    expect(f.feedback.replies.get("101")?.kind).toBe("unreadable");
+  });
+
+  it("stops early when the request budget runs out, and carries on next run", async () => {
+    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" }, { budget: { left: 1 } });
+    f.api.channel = [msg("101", { content: "thanks", message_reference: { message_id: "100" } })];
+    const s = await collectFeedback(f.d);
+    expect(s.stoppedEarly).toBe("budget");
+    expect(s.replies).toBe(1);
+    expect(f.sorted).toEqual([]);
+  });
+
+  it("stops early on a Discord rate limit", async () => {
+    const f = feedbackDeps();
+    f.api.messagesAfter = async () => { throw new RateLimitedError("slow down"); };
+    expect((await collectFeedback(f.d)).stoppedEarly).toBe("rate_limited");
+  });
+});
+
+describe("botApi", () => {
+  it("sends the bot token, never pings, and turns 429 into RateLimitedError", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    let status = 200;
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (status === 429) return new Response("{}", { status });
+      return Response.json(url.includes("?after=") ? [{ id: "12" }, { id: "11" }] : { id: "m1" });
+    }) as unknown as typeof fetch;
+    const api = botApi("tok", "g1", fetcher);
+    expect((await api.messagesAfter("c1", "10")).map((m) => m.id)).toEqual(["11", "12"]);
+    await api.postMessage("c1", { content: "hi @everyone" });
+    expect((calls[1]!.init!.headers as Record<string, string>).authorization).toBe("Bot tok");
+    expect(JSON.parse(calls[1]!.init!.body as string).allowed_mentions).toEqual({ parse: [] });
+    status = 429;
+    await expect(api.getMessage("c1", "1")).rejects.toBeInstanceOf(RateLimitedError);
+  });
+
+  it("matches channels by id or name, refusing voice channels and ambiguous names", () => {
+    const chans = [{ id: "1", name: "Rulez-Chat", type: 0 }, { id: "2", name: "voice", type: 2 }, { id: "3", name: "dup", type: 0 }, { id: "4", name: "dup", type: 5 }];
+    expect(matchChannel(chans, "#rulez-chat")).toEqual({ channel: chans[0] });
+    expect(matchChannel(chans, "2")).toMatchObject({ status: 404 });
+    expect(matchChannel(chans, "dup")).toMatchObject({ status: 409 });
+  });
+});

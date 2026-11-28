@@ -1,0 +1,41 @@
+// Run by .github/workflows/deploy-bot.yml before `wrangler deploy`: writes the "What will members notice?"
+// notes of recently merged pull requests into src/release-notes.json, which is bundled into the Worker.
+// After the new version is live, the Worker's scheduled job announces the ones it hasn't announced yet.
+// The committed file is empty, so a deploy from a PC announces nothing.
+// Needs GITHUB_TOKEN and GITHUB_REPOSITORY (both set in GitHub Actions). Never fails the deploy:
+// if GitHub can't be read it writes an empty list, and the changes are announced on a later deploy.
+import { writeFileSync } from "node:fs";
+import { extractNote, type ReleaseItem } from "../src/releaseNotes.ts";
+
+const OUT = "workers/bot/src/release-notes.json";
+const MAX_ITEMS = 20;
+const MAX_AGE_DAYS = 30;
+
+async function collect(): Promise<ReleaseItem[]> {
+  const repo = process.env.GITHUB_REPOSITORY;
+  const token = process.env.GITHUB_TOKEN;
+  if (!repo || !token) throw new Error("GITHUB_REPOSITORY and GITHUB_TOKEN are needed");
+  const res = await fetch(`https://api.github.com/repos/${repo}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=50`, {
+    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "wh40k-rules-bot-deploy" },
+  });
+  if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
+  const pulls = (await res.json()) as { number: number; merged_at: string | null; body: string | null }[];
+  const cutoff = Date.now() - MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+  return pulls
+    .filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff)
+    .flatMap((p) => {
+      const note = extractNote(p.body);
+      return note ? [{ number: p.number, mergedAt: p.merged_at!, note }] : [];
+    })
+    .sort((a, b) => b.mergedAt.localeCompare(a.mergedAt))
+    .slice(0, MAX_ITEMS);
+}
+
+let items: ReleaseItem[] = [];
+try {
+  items = await collect();
+} catch (err) {
+  console.log(`::warning::Release notes not collected, nothing will be announced this time: ${String(err)}`);
+}
+writeFileSync(OUT, JSON.stringify({ items }, null, 2) + "\n");
+console.log(`Bundled ${items.length} release note(s): ${items.map((i) => `#${i.number}`).join(", ") || "none"}`);

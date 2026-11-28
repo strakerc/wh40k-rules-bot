@@ -28,17 +28,24 @@
     // Retries only happen if the consumer itself dies mid-job; answerJob skips questions already answered.
     "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 2 }]
   },
+  // Every 15 minutes: announce changes that just went live, and read reactions and replies on answers.
+  "triggers": { "crons": ["*/15 * * * *"] },
   "vars": {
     "CLAUDE_MODEL": "claude-opus-5-5",
     // Optional: Discord role id whose members can verify/reject corrections (besides Manage Messages).
     "JUDGE_ROLE_ID": "",
     // Recommended: your Discord server id. The bot then refuses to work in any other server.
-    "ALLOWED_GUILD_ID": "1472109229916684288"
+    "ALLOWED_GUILD_ID": "1472109229916684288",
+    // Where new versions are announced ("New achievement!"). Set to "" to only log announcements.
+    "RELEASE_CHANNEL": "rulez-chat",
+    // Who built the bot; announcements tease them by default.
+    "BUILDER_NAME": "Straker"
   }
   // Secrets (set with `wrangler secret put <NAME> --config workers/bot/wrangler.jsonc`):
   //   DISCORD_PUBLIC_KEY  - from the Discord developer portal, General Information
   //   ANTHROPIC_API_KEY   - from console.anthropic.com
+  //   DISCORD_BOT_TOKEN   - from the Discord developer portal, Bot. Needed to read reactions and replies,
+  //                         announce new versions, and for POST /admin/announce
   // Optional, for POST /admin/announce (posting status updates as the bot):
-  //   DISCORD_BOT_TOKEN   - from the Discord developer portal, Bot
   //   ADMIN_TOKEN         - any random string of 32+ characters
 }

@@ -4,6 +4,7 @@ import { handleAnnounce } from "./announce";
 import { editOriginal, verifySignature, type Interaction } from "./discord";
 import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
 import { cloudflareSearch } from "./retrieve";
+import { runScheduled } from "./scheduled";
 import { d1Store } from "./store";
 
 export interface Env {
@@ -20,6 +21,10 @@ export interface Env {
   /** Optional: lets maintainers post as the bot via POST /admin/announce. */
   ADMIN_TOKEN?: string;
   DISCORD_BOT_TOKEN?: string;
+  /** Channel (name or id) where new versions are announced. Empty: announcements are only logged. */
+  RELEASE_CHANNEL?: string;
+  /** Who built the bot; the announcements tease them by default. */
+  BUILDER_NAME?: string;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -47,10 +52,21 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
   };
 }
 
+async function health(env: Env): Promise<Response> {
+  try {
+    await env.DB.prepare("SELECT (SELECT count(*) FROM bot_answers) + (SELECT count(*) FROM bot_releases) AS n").first();
+    return Response.json({ ok: true });
+  } catch {
+    return Response.json({ ok: false }, { status: 503 });
+  }
+}
+
 export default {
   async fetch(req, env, ctx): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/") return new Response("wh40k rules bot is running");
+    // Used by the deploy workflow to check a new version can reach its database and tables.
+    if (req.method === "GET" && url.pathname === "/health") return health(env);
     if (req.method === "POST" && url.pathname === "/admin/announce") {
       return handleAnnounce(req, { adminToken: env.ADMIN_TOKEN, botToken: env.DISCORD_BOT_TOKEN, guildId: env.ALLOWED_GUILD_ID });
     }
@@ -69,6 +85,12 @@ export default {
     if (!ok) return new Response("Bad signature", { status: 401 });
 
     return handle(JSON.parse(body) as Interaction, deps(env, ctx));
+  },
+
+  // Every 15 minutes: announce changes that just went live, then read reactions and replies.
+  // Awaited rather than passed to waitUntil, so the run gets a cron trigger's full time limit.
+  async scheduled(_event, env): Promise<void> {
+    await runScheduled(env).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) })));
   },
 
   // Answers /rules questions. One message per batch so nobody waits on someone else's question.

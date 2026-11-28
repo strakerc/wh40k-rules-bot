@@ -50,6 +50,8 @@ export interface NewCorrection {
   authorName: string;
   docVersions: Record<string, string>;
   createdAt: string;
+  /** "reply" when the bot read it from a member's reply; defaults to "button". */
+  source?: "button" | "reply";
 }
 
 export interface Store {
@@ -144,10 +146,10 @@ export function d1Store(db: D1Database): Store {
     async addCorrection(c) {
       const row = await db
         .prepare(
-          `INSERT INTO bot_corrections (answer_id, question, correction, reference, author_id, author_name, doc_versions, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id`,
+          `INSERT INTO bot_corrections (answer_id, question, correction, reference, author_id, author_name, doc_versions, created_at, source)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id`,
         )
-        .bind(c.answerId, c.question, c.correction, c.reference, c.authorId, c.authorName, JSON.stringify(c.docVersions), c.createdAt)
+        .bind(c.answerId, c.question, c.correction, c.reference, c.authorId, c.authorName, JSON.stringify(c.docVersions), c.createdAt, c.source ?? "button")
         .first<{ id: number }>();
       if (!row) throw new Error("insert into bot_corrections returned no id");
       return row.id;

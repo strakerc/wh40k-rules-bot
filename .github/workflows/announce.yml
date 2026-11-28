@@ -1,0 +1,35 @@
+# "Post as the bot": posts a message in the Discord server as the rules bot, through the Worker's
+# POST /admin/announce. Run it from the Actions tab, or from a Claude session with the GitHub
+# actions_run_trigger tool, so no PC is needed. Only people with write access to the repo can run it.
+#
+# Needs the repo secret BOT_ADMIN_TOKEN: the same value as the bot Worker's ADMIN_TOKEN secret.
+name: Post as the bot
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Channel name or id in the server
+        required: true
+        default: rulez-chat
+      message:
+        description: The message (at most 2000 characters; it can't ping anyone)
+        required: true
+permissions:
+  contents: read
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post
+        env:
+          ADMIN_TOKEN: ${{ secrets.BOT_ADMIN_TOKEN }}
+          CHANNEL: ${{ inputs.channel }}
+          MESSAGE: ${{ inputs.message }}
+          BOT_URL: https://wh40k-rules-bot.strakercarryer.workers.dev
+        run: |
+          if [ -z "$ADMIN_TOKEN" ]; then echo "::error::The BOT_ADMIN_TOKEN secret is not set."; exit 1; fi
+          jq -n --arg channel "$CHANNEL" --arg content "$MESSAGE" '{channel: $channel, content: $content}' > body.json
+          status=$(curl -sS -o out.json -w '%{http_code}' -X POST "$BOT_URL/admin/announce" \
+            -H "authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" --data @body.json)
+          cat out.json; echo
+          [ "$status" = "200" ] || { echo "::error::The bot refused the post (HTTP $status)."; exit 1; }

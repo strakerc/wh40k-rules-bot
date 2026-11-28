@@ -24,6 +24,15 @@ A correction to a private (`private:true`) answer is saved but not posted in the
 
 Text from notes and rules is passed as reference material, never as instructions, and members' text can't ping anyone (`allowed_mentions` is always empty).
 
+### Reactions and replies
+
+Every 15 minutes (cron trigger) the bot also reads what members did with its answers from the last 7 days, through Discord's REST API with `DISCORD_BOT_TOKEN`:
+
+- emoji reactions are saved as counts per emoji (`bot_reactions`);
+- replies to an answer are saved (`bot_replies`) and sorted by Claude. A reply that says what the right ruling is becomes a correction, like one sent with **Correct this**. It is used in future answers and shown under the reply with **Verify / Reject**.
+
+A weekly scheduled Claude session reads all of this feedback and ships one small, reviewed fix. Each new version is announced in #rulez-chat as a "New achievement!". See [docs/self-improvement.md](../../docs/self-improvement.md).
+
 ## How an answer is made
 
 1. Discord sends the interaction to `POST /interactions`. The Ed25519 signature is checked with `DISCORD_PUBLIC_KEY`.
@@ -41,7 +50,7 @@ You need the ingest Worker set up first (it creates the D1 database and fills th
 
 1. Go to <https://discord.com/developers/applications> and click **New Application**. Name it (e.g. *40k Rules*).
 2. On **General Information**, copy the **Application ID** and the **Public Key**.
-3. On **Bot**, click **Reset Token** and copy the token. Keep it secret; it is only used once, to register commands. Leave *Message Content Intent* off: the bot doesn't need it.
+3. On **Bot**, click **Reset Token** and copy the token. Keep it secret: it registers the commands, and the Worker uses it (secret `DISCORD_BOT_TOKEN`) to read feedback and post announcements. Under *Privileged Gateway Intents*, turn on **Message Content Intent**, so the bot can read replies to its answers.
 4. On **Installation**, under *Guild Install*, set scopes to `applications.commands` and `bot`, and permissions to *Send Messages*, *Embed Links* and *Read Message History*. Copy the install link, open it, and add the bot to your server.
 
 ### 2. Create the Cloudflare resources
@@ -96,6 +105,12 @@ npm run announce:bot -- rulez-chat message.txt
 ```
 
 Only text and announcement channels of your server can be used, messages are at most 2000 characters, and they can't ping anyone. The bot needs *Send Messages* in that channel.
+
+### Announcements and automatic deploys
+
+A merge to `main` that changes the bot deploys it (`.github/workflows/deploy-bot.yml`): migrations, deploy, a `/health` check, and a rollback if that fails. It needs the repo secret `CLOUDFLARE_API_TOKEN`. The deploy bundles the "What will members notice?" section of recent PRs. The bot announces each one once in `RELEASE_CHANNEL` after it is live (`""` only logs them).
+
+To post a one-off message without a PC, run **Post as the bot** (`.github/workflows/announce.yml`) from the Actions tab. It needs the repo secret `BOT_ADMIN_TOKEN`, with the same value as the Worker's `ADMIN_TOKEN`.
 
 ## Development
 
