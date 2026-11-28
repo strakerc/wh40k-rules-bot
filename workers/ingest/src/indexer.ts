@@ -1,4 +1,6 @@
-// Turns a stored PDF into chunks (D1) and vectors (Vectorize), a range of pages per job.
+// Turns a rules PDF into chunks (D1) and vectors (Vectorize), a range of pages at a time.
+// Runs in GitHub Actions (indexing/), which talks to Cloudflare through its REST API, so
+// the Workers free plan is enough: no queue consumer and no long CPU time on Cloudflare.
 
 import { bodySize, chunkPages, embeddingText, type Chunk } from "./chunk";
 import type { PdfHandle, PageText } from "./extract";
@@ -20,6 +22,8 @@ export interface IndexDoc {
   category: string;
   file: string;
   r2Key: string;
+  url: string;
+  sha256: string;
   removedAt: string | null;
 }
 
@@ -35,7 +39,8 @@ export interface JobState {
 export interface IndexDeps {
   getDocument(objectId: string): Promise<IndexDoc | null>;
   getJob(objectId: string): Promise<JobState | null>;
-  openPdf(r2Key: string): Promise<PdfHandle>;
+  /** Opens the exact PDF version the document row describes. */
+  openPdf(doc: IndexDoc): Promise<PdfHandle>;
   embed(texts: string[]): Promise<number[][]>;
   upsertVectors(vectors: { id: string; values: number[]; metadata: { doc_id: string; page: number } }[]): Promise<void>;
   saveChunks(chunks: Chunk[]): Promise<void>;
@@ -56,7 +61,7 @@ export interface IndexOptions {
   samplePages: number;
 }
 
-export const DEFAULT_INDEX_OPTIONS: IndexOptions = { pagesPerJob: 25, embedBatch: 50, samplePages: 12 };
+export const DEFAULT_INDEX_OPTIONS: IndexOptions = { pagesPerJob: 20, embedBatch: 50, samplePages: 12 };
 
 export type IndexOutcome = "stale" | "skipped" | "continued" | "done";
 
@@ -96,7 +101,7 @@ export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: Index
   // A duplicate or out-of-order message for a range already done is ignored.
   if (job && job.file === msg.file && (job.status === "done" || job.nextPage > msg.fromPage)) return "stale";
 
-  const pdf = await deps.openPdf(doc.r2Key);
+  const pdf = await deps.openPdf(doc);
   let body: number;
   let chunks: Chunk[];
   let lastHeading: string | null;
@@ -120,13 +125,16 @@ export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: Index
     await pdf.close();
   }
 
+  // Chunks go to D1 first: cleanup finds a version's vectors through its D1 rows, so a
+  // range that stops part-way (out of embedding budget, say) never leaves vectors behind
+  // that nothing can find. A chunk without a vector is simply not searchable yet.
+  await deps.saveChunks(chunks);
   for (let i = 0; i < chunks.length; i += opts.embedBatch) {
     const batch = chunks.slice(i, i + opts.embedBatch);
     const vectors = await deps.embed(batch.map((c) => embeddingText(doc.title, c)));
     if (vectors.length !== batch.length) throw new Error(`Embedding returned ${vectors.length} vectors for ${batch.length} chunks`);
     await deps.upsertVectors(batch.map((c, j) => ({ id: c.id, values: vectors[j]!, metadata: { doc_id: c.docId, page: c.page } })));
   }
-  await deps.saveChunks(chunks);
 
   // The document may have been updated or removed while we parsed: undo our writes.
   if (!isCurrent(await deps.getDocument(msg.objectId), msg.file)) {
@@ -160,37 +168,50 @@ export interface PlanRow {
   updatedAt: string | null;
 }
 
-/** Attempts per document version, counting failures and runs that died mid-job. */
+/** A "pending" job touched more recently than this may still be running elsewhere. */
+export const ACTIVE_MS = 70 * 60_000; // the workflow's 60-minute timeout, plus margin
+
+/** Attempts per document version, counting failures and runs that died mid-document. */
 export const MAX_ATTEMPTS = 3;
-/** A job that has not moved for this long is assumed lost (killed by a CPU or memory limit). */
-export const STUCK_AFTER_MS = 2 * 3600_000;
 
 export type PlanAction =
   | { kind: "queue"; msg: IndexMessage; resetAttempts: boolean; countAttempt: boolean }
   | { kind: "give-up"; objectId: string; file: string; error: string };
 
 /**
- * Decides which live documents need (re)indexing: never indexed, a new
- * version, a failure with attempts left, or a job that stalled. A stalled job
- * counts as an attempt, so a PDF that keeps killing the Worker stops after
- * MAX_ATTEMPTS and shows up as failed.
+ * Decides which live documents need (re)indexing and where to start:
+ * - never indexed, or a new version: from page 1, with attempts reset;
+ * - "paused" (a run stopped on its daily budget): resume, no attempt counted;
+ * - "pending" and untouched for ACTIVE_MS (a run died part-way): resume, counting
+ *   an attempt, and give up after MAX_ATTEMPTS so a PDF that keeps crashing shows
+ *   as failed. A recently touched pending job is left alone: another run (a manual
+ *   one, say) may be working on it;
+ * - "failed" with attempts left: resume.
  */
-export function planIndexing(rows: PlanRow[], now: number, limit: number): PlanAction[] {
+export function planIndexing(rows: PlanRow[], now: number = Date.now()): PlanAction[] {
   const out: PlanAction[] = [];
+  const resume = (r: PlanRow, countAttempt: boolean): PlanAction => ({
+    kind: "queue", msg: { objectId: r.objectId, file: r.file, fromPage: r.nextPage }, resetAttempts: false, countAttempt,
+  });
   for (const r of rows) {
-    if (out.length >= limit) break;
     if (!r.status || r.jobFile !== r.file) {
       out.push({ kind: "queue", msg: { objectId: r.objectId, file: r.file, fromPage: 1 }, resetAttempts: true, countAttempt: false });
+    } else if (r.status === "paused") {
+      out.push(resume(r, false));
     } else if (r.status === "failed" && r.attempts < MAX_ATTEMPTS) {
-      out.push({ kind: "queue", msg: { objectId: r.objectId, file: r.file, fromPage: r.nextPage }, resetAttempts: false, countAttempt: false });
-    } else if (r.status === "pending" && r.updatedAt && now - Date.parse(r.updatedAt) > STUCK_AFTER_MS) {
-      if (r.attempts + 1 >= MAX_ATTEMPTS) {
-        out.push({ kind: "give-up", objectId: r.objectId, file: r.file,
-          error: `Stopped at page ${r.nextPage} after ${MAX_ATTEMPTS} attempts (the job keeps dying, probably a CPU or memory limit)` });
-      } else {
-        out.push({ kind: "queue", msg: { objectId: r.objectId, file: r.file, fromPage: r.nextPage }, resetAttempts: false, countAttempt: true });
-      }
+      out.push(resume(r, false));
+    } else if (r.status === "pending") {
+      const touched = r.updatedAt ? Date.parse(r.updatedAt) : NaN;
+      if (now - touched < ACTIVE_MS) continue;
+      out.push(
+        r.attempts + 1 >= MAX_ATTEMPTS
+          ? { kind: "give-up", objectId: r.objectId, file: r.file,
+              error: `Stopped at page ${r.nextPage} after ${MAX_ATTEMPTS} attempts (the run keeps dying on this document)` }
+          : resume(r, true),
+      );
     }
   }
-  return out;
+  // Resume half-done documents before starting new ones, so updates finish first.
+  const rank = (a: PlanAction) => (a.kind === "give-up" ? 0 : a.msg.fromPage > 1 ? 1 : 2);
+  return out.sort((a, b) => rank(a) - rank(b));
 }

@@ -4,19 +4,21 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p indexing",
     "dev:ingest": "wrangler dev --config workers/ingest/wrangler.jsonc --test-scheduled",
     "deploy:ingest": "wrangler deploy --config workers/ingest/wrangler.jsonc",
     "db:migrate": "wrangler d1 migrations apply wh40k-rules --remote --config workers/ingest/wrangler.jsonc",
     "dev:bot": "wrangler dev --config workers/bot/wrangler.jsonc",
     "deploy:bot": "wrangler deploy --config workers/bot/wrangler.jsonc",
     "register:bot": "node workers/bot/scripts/register-commands.ts",
-    "announce:bot": "node workers/bot/scripts/announce.ts"
+    "announce:bot": "node workers/bot/scripts/announce.ts",
+    "index": "tsx indexing/main.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261127.1",
     "@types/node": "26.6.11",
     "pdf-lib": "1.17.1",
+    "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vitest": "3.2.7",
     "wrangler": "4.169.0"

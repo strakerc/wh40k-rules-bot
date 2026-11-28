@@ -1,0 +1,59 @@
+name: Index rules PDFs
+# Downloads new and changed rules PDFs from Games Workshop, archives them in the private
+# R2 bucket and indexes them into D1 and Vectorize through the Cloudflare API. Doing this
+# here keeps the Cloudflare side on the free Workers plan.
+#
+# This repo is public, and so are these logs: the script logs titles and counts only, and
+# the job uploads no artifacts. Never add a step that prints or uploads PDFs or their text.
+on:
+  schedule:
+    - cron: "45 */6 * * *" # half an hour after the ingest Worker's check
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild: "all", or one document id. Leave empty for a normal run.'
+        required: false
+        default: ""
+      chunk_budget:
+        description: "Most chunks to embed this run (Workers AI's free allowance is about 3,400 a day)"
+        required: false
+        default: "850"
+
+permissions:
+  contents: read
+  actions: write # only for the keepalive step
+
+concurrency:
+  group: index-rules
+  cancel-in-progress: false
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Index
+        run: npx tsx indexing/main.ts
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 7a560783eb547bf830dbcb92eb07a7aa
+          D1_DATABASE_ID: 18deaa64-5da3-44a5-b6f8-46c493f835fc
+          VECTORIZE_INDEX: wh40k-rules
+          R2_BUCKET: wh40k-rules-pdfs
+          CHUNK_BUDGET: ${{ inputs.chunk_budget }}
+          FORCE: ${{ inputs.force }}
+      # GitHub turns off scheduled workflows after 60 days without repo activity.
+      # Re-enabling it on every run keeps the schedule alive.
+      - name: Keep the schedule alive
+        if: always() && github.event_name == 'schedule'
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/index.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
