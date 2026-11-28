@@ -205,7 +205,7 @@ export const GROUPS: Group[] = [
   units("space-marines", [
     ["LRC", "Land Raider Crusader"], ["LRR", "Land Raider Redeemer"], ["BGV", "Bladeguard Veterans"], ["Bladeguard", "Bladeguard Veterans"],
     ["Vanvets", "Vanguard Veterans"], ["Van Vets", "Vanguard Veterans"], ["Sternies", "Sternguard Veterans"], ["Eradis", "Eradicators"], ["Redemptor", "Redemptor Dreadnought"],
-    ["Ballistus", "Ballistus Dreadnought"], ["Brutalis", "Brutalis Dreadnought"], ["Gladiator", "Gladiator Lancer, Reaper or Valiant tank"],
+    ["Ballistus", "Ballistus Dreadnought"], ["Brutalis", "Brutalis Dreadnought"],
   ]),
   characters("space-marines", [
     ["Lt", "Lieutenant"], ["Lieut", "Lieutenant"], ["Cpt", "Captain"], ["Capt", "Captain"], ["Libby", "Librarian"], ["Libbies", "Librarians"],
@@ -306,6 +306,32 @@ export const GROUPS: Group[] = [
       ["FtGG", "For the Greater Good"], ["RR", "re-roll"], ["Reroll", "re-roll"], ["DZ", "deployment zone"],
       ["NML", "No Man's Land"], ["Obj", "objective marker"], ["Objs", "objective markers"], ["MSU", "minimum-size units"],
       ["CR", "Core Rules"], ["MFM", "Munitorum Field Manual"], ["BDS", "Balance Dataslate"], ["Dataslate", "Balance Dataslate"], ["GW", "Games Workshop"], ["FW", "Forge World"], ["WTC", "World Team Championship (terrain layouts)"],
+    ],
+  },
+  {
+    // Tactics slang and nicknames for well-known stratagems and abilities.
+    kind: "rule",
+    factions: [],
+    rows: [
+      ["uppy downy", "removing a unit from the battlefield into Strategic Reserves and setting it up again later"],
+      ["uppy-downy", "removing a unit from the battlefield into Strategic Reserves and setting it up again later"],
+      ["Transhuman", "Transhuman Physiology (Stratagem)"],
+      ["alpha strike", "a big first-turn attack"], ["screening", "placing cheap units to keep enemy reserves from arriving nearby"],
+      ["screen", "cheap units placed to keep enemy reserves from arriving nearby"],
+      ["DS denial", "screening to keep enemy Deep Strike units from arriving nearby"], ["deep strike denial", "screening to keep enemy reserves from arriving nearby"],
+      ["tri-point", "surrounding a unit in Engagement Range on all sides so it can't Fall Back"],
+      ["tri-pointing", "surrounding a unit in Engagement Range on all sides so it can't Fall Back"],
+      ["tripoint", "surrounding a unit in Engagement Range on all sides so it can't Fall Back"],
+      ["bubble wrap", "surrounding a unit with other units so it can't be charged"],
+      ["tagging", "charging a unit just to lock it in Engagement Range"], ["sticky", "objective that stays under your control after you leave it"],
+      ["sticky objectives", "objectives that stay under your control after you leave them"], ["ObSec", "Objective Secured (older-edition objective rule)"],
+      ["action monkey", "cheap unit used to do mission actions"], ["action monkeys", "cheap units used to do mission actions"],
+      ["mathhammer", "working out expected damage with probabilities"], ["gunline", "shooting army that stays back"],
+      ["deathball", "army kept in one big clump"], ["skew", "list built around one extreme strength"],
+      ["FF", "Fights First"], ["proxy", "a stand-in model used for another unit"],
+      ["counts-as", "a model used to represent a different unit"], ["WYSIWYG", "what you see is what you get (models show their wargear)"],
+      ["T1", "battle round 1"], ["T2", "battle round 2"], ["BR1", "battle round 1"], ["BR2", "battle round 2"],
+      ["dakka", "shooting (lots of it)"], ["More Dakka", "More Dakka (shooting)"],
     ],
   },
   {

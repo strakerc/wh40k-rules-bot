@@ -44,7 +44,11 @@ const MAX_EXPANDED_CHARS = 1500;
 /** A term, its singular and its plural, as keys: what the same words in a question are read by. */
 export function termForms(term: string): string[] {
   const k = termKey(term);
-  const single = k.replace(/(?:'s|s)$/, "");
+  // A lower-case s ends a plural ("PBs", "Smurfs"), but not when it is part of the acronym ("LoS", "KoS"), and a
+  // two-letter word typed in lower case ("los") is left alone.
+  const raw = normalizeQuotes(term).trim();
+  const plural = /[^s]'?s$/.test(raw) && (/\p{Lu}'?s$/u.test(raw) || k.length > 3);
+  const single = plural ? k.replace(/(?:'s|s)$/, "") : k;
   return [...new Set([k, single, `${single}s`])];
 }
 
@@ -62,6 +66,11 @@ function normalizeQuotes(s: string): string {
 /** A meaning with case, spacing and punctuation ignored, so "Poop." and "poop" are the same meaning. */
 export function meaningKey(meaning: string): string {
   return termKey(meaning).replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim();
+}
+
+/** "Daemon Prince" and "Daemon Princes" are one meaning when reading a question. */
+function sameMeaning(meaning: string): string {
+  return meaningKey(meaning).replace(/s$/, "");
 }
 
 /** Lower-case, single spaces, straight apostrophes. Two terms with the same key are the same term. */
@@ -152,7 +161,7 @@ function withParents(keys: Iterable<string>): Set<string> {
 function distinct(entries: GlossaryEntry[]): GlossaryEntry[] {
   const byMeaning = new Map<string, GlossaryEntry>();
   for (const e of entries) {
-    const k = meaningKey(e.meaning);
+    const k = sameMeaning(e.meaning);
     const seen = byMeaning.get(k);
     if (!seen) byMeaning.set(k, { ...e, factions: [...e.factions] });
     else {
@@ -302,7 +311,7 @@ export class Glossary {
     const hits = readings
       // "PB vs PBs" is read once.
       .filter((h) => {
-        const k = h.meanings.map((m) => meaningKey(m.meaning)).join("|");
+        const k = h.meanings.map((m) => sameMeaning(m.meaning)).join("|");
         if (seen.has(k)) return false;
         seen.add(k);
         return true;
@@ -379,7 +388,7 @@ export function checkMemberTerm(term: string, meaning: string): string | null {
   if (isCommonPhrase(t) && (t !== t.toUpperCase() || t.includes(" "))) {
     return `"${t}" is made of everyday or rules words, so it would change ordinary questions. Write a one-word acronym in capitals.`;
   }
-  if (resolveFactionByName(t)) return `"${t}" is already the name of an army.`;
+  if (termForms(t).some((f) => resolveFactionByName(f))) return `"${t}" is already the name of an army.`;
   if (m.length < 2 || m.length > TERM_LIMITS.meaning) return `The meaning must be 2 to ${TERM_LIMITS.meaning} characters.`;
   if (!MEANING_CHARS.test(m)) return "The meaning can only use letters, numbers, spaces and ' , . ( ) & / - !";
   if (termKey(t) === termKey(m)) return "The meaning is the same as the shorthand.";

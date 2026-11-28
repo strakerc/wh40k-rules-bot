@@ -64,6 +64,21 @@ describe("reading shorthand", () => {
     expect(Glossary.builtin.find("CSM DG TS GSC LoV GK SoB AdMech IK CK Nids Crons Smurfs Custards").length).toBe(12);
   });
 
+  it("knows tactics slang members actually used", () => {
+    expect(Glossary.builtin.expand("can you uppy downy turn 1 if you started on the board?").text)
+      .toContain("uppy downy (removing a unit from the battlefield into Strategic Reserves");
+    expect(meanings("Can I use Transhuman on a Dread?")[0]).toEqual(["Transhuman", ["Transhuman Physiology (Stratagem)"]]);
+  });
+
+  it("treats a plural as the same term, but not an acronym's own S", async () => {
+    const { termForms } = await import("../src/glossary");
+    expect(termForms("PBs")).toContain("pb");
+    expect(termForms("LoS")).not.toContain("lo");
+    expect(termForms("los")).not.toContain("lo");
+    expect(meanings("Can my Dreads charge in Space Marines")).toEqual([["Dreads", ["Dreadnought"]]]);
+    expect(checkMemberTerm("Daemon", "Daemon Prince")).toContain("name of an army");
+  });
+
   it("reads shorthand in quotes, but not times of day or questions in capitals", () => {
     expect(meanings("Does 'CSM' get it? Do ‘PBs’ have FNP?").map((h) => h[0])).toEqual(["CSM", "PBs", "FNP"]);
     expect(meanings("Can 10 AM Cadians shoot at 9 PM?")).toEqual([["Cadians", ["Cadian Shock Troops"]]]);
@@ -249,6 +264,8 @@ describe("/glossary", () => {
     expect(await f.deps.glossary.rejectTerm("PB", "mod", "now")).toBe(1);
     expect(await f.deps.glossary.reviewTerm(2, "rejected", "mod", "now")).toBe(true);
     expect(await f.deps.glossary.reviewTerm(3, "verified", "mod", "now")).toBe(false);
+    // A rejected meaning can't come back under its plural either.
+    expect(await f.deps.glossary.addTerm({ term: "PB", meaning: "Pink Bunnies", faction: null, authorId: "u3", authorName: "C", createdAt: "x", since: "", perDay: 20 })).toBeNull();
   });
 
   it("lets only one moderator review a term", async () => {

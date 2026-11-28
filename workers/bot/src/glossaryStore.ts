@@ -64,13 +64,18 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
         .prepare(
           `INSERT INTO bot_glossary_terms (term, term_key, meaning, meaning_key, faction, author_id, author_name, created_at)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-           WHERE NOT EXISTS (SELECT 1 FROM bot_glossary_terms WHERE term_key = ?2 AND meaning_key = ?4 AND status = 'rejected')
+           WHERE NOT EXISTS (
+               SELECT 1 FROM bot_glossary_terms
+               WHERE term_key IN (SELECT value FROM json_each(?11)) AND meaning_key = ?4 AND status = 'rejected')
              -- After /forget-me the bot keeps nothing from them (and their old terms no longer count towards the limit).
              AND NOT EXISTS (SELECT 1 FROM bot_members WHERE user_id = ?6 AND forgotten = 1)
              AND (SELECT COUNT(*) FROM bot_glossary_terms WHERE author_id = ?6 AND created_at >= ?9) < ?10
            ON CONFLICT (term_key, meaning_key, faction) DO NOTHING RETURNING id`,
         )
-        .bind(t.term, termKey(t.term), t.meaning, meaningKey(t.meaning), t.faction ?? "", t.authorId, t.authorName, t.createdAt, t.since, t.perDay)
+        .bind(
+          t.term, termKey(t.term), t.meaning, meaningKey(t.meaning), t.faction ?? "", t.authorId, t.authorName, t.createdAt, t.since, t.perDay,
+          JSON.stringify(termForms(t.term)), // "PB" and "PBs" read the same words, so a rejection covers both
+        )
         .first<{ id: number }>();
       return row?.id ?? null;
     },
@@ -105,6 +110,8 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
     },
 
     async reviewTerm(id, status, reviewerId, at) {
+      const row = await db.prepare("SELECT term FROM bot_glossary_terms WHERE id = ?1").bind(id).first<{ term: string }>();
+      if (!row) return false;
       const res = await db
         // Only once: a second moderator pressing the other button at the same moment changes nothing.
         // And never verifies a meaning a moderator already rejected for another army.
@@ -112,9 +119,9 @@ export function d1GlossaryStore(db: D1Database): GlossaryStore {
           `UPDATE bot_glossary_terms SET status = ?2, reviewed_by = ?3, reviewed_at = ?4
            WHERE id = ?1 AND status = 'active' AND (?2 = 'rejected' OR NOT EXISTS (
              SELECT 1 FROM bot_glossary_terms r
-             WHERE r.status = 'rejected' AND r.term_key = bot_glossary_terms.term_key AND r.meaning_key = bot_glossary_terms.meaning_key))`,
+             WHERE r.status = 'rejected' AND r.term_key IN (SELECT value FROM json_each(?5)) AND r.meaning_key = bot_glossary_terms.meaning_key))`,
         )
-        .bind(id, status, reviewerId, at)
+        .bind(id, status, reviewerId, at, JSON.stringify(termForms(row.term)))
         .run();
       return (res.meta.changes ?? 0) > 0;
     },
