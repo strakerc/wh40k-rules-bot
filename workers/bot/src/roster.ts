@@ -106,17 +106,25 @@ export function renderList(all: MemberProfile[], page = 1): string {
   if (!all.length) return "The roster is empty. Use `/roster sync` to add everyone in the server.";
   const pages = Math.ceil(all.length / LIST_PAGE);
   const n = Math.min(Math.max(1, Math.floor(page) || 1), pages);
-  const lines = all.slice((n - 1) * LIST_PAGE, n * LIST_PAGE)
-    .map((p) => `${nameLine(p, 25)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`);
+  const shown = all.slice((n - 1) * LIST_PAGE, n * LIST_PAGE);
   const footer = pages > 1 ? `\nPage ${n} of ${pages}. Add \`page:\` to see the others.` : "";
-  return truncate(`**Roster (${all.length})**\n${lines.join("\n")}`, MESSAGE_LIMIT - footer.length) + footer;
+  const render = (max: number) =>
+    `**Roster (${all.length})**\n` + shown.map((p) => `${nameLine(p, max)}, ${p.tidbits.length} tidbit${p.tidbits.length === 1 ? "" : "s"}`).join("\n");
+  // Shorten names until everyone on the page fits, rather than cutting members off the end.
+  let max = 30;
+  let out = render(max);
+  while (max > 6 && out.length + footer.length > MESSAGE_LIMIT) out = render(--max);
+  return out + footer;
 }
 
-function writeReply(res: WriteResult, done: string): Response {
+function writeReply(res: WriteResult, done: string, viewer: "self" | "admin" = "admin"): Response {
   if (res.ok) return ephemeral(done);
   switch (res.reason) {
     case "forgotten": return ephemeral("They asked the bot to forget them, so nothing can be added unless they add it themselves with `/me`.");
-    case "full": return ephemeral(`That's already ${LIMITS.tidbitsPerMember} tidbits added this way for them. Remove one first.`);
+    case "self-set": return ephemeral("They set their real name themselves, so only they can change it.");
+    case "full": return ephemeral(viewer === "self"
+      ? `You've already added ${LIMITS.tidbitsPerMember} tidbits. Remove one first with \`/me remove\`.`
+      : `That's already ${LIMITS.tidbitsPerMember} tidbits added this way for them. Remove one first.`);
     case "duplicate": return ephemeral("That tidbit is already on record.");
   }
 }
@@ -190,12 +198,12 @@ async function me(i: Interaction, deps: RosterDeps): Promise<Response> {
     case "name": {
       const realName = truncate(option(i, "name")?.trim() ?? "", LIMITS.realName);
       if (!realName) return ephemeral("Give a name.");
-      return writeReply(await deps.members.setRealName(who, realName, "self", now), `Got it, ${realName}.`);
+      return writeReply(await deps.members.setRealName(who, realName, "self", now), `Got it, ${realName}.`, "self");
     }
     case "add": {
       const text = truncate(option(i, "tidbit")?.trim() ?? "", LIMITS.tidbit);
       if (!text) return ephemeral("The tidbit was empty.");
-      return writeReply(await deps.members.addTidbit(who, text, "self", who.id, now), "Saved. The bot may joke about it.");
+      return writeReply(await deps.members.addTidbit(who, text, "self", who.id, now), "Saved. The bot may joke about it.", "self");
     }
     case "remove": {
       const removed = await deps.members.removeTidbit(who.id, Number(option(i, "number")), now);

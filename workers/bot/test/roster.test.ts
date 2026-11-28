@@ -52,6 +52,8 @@ describe("realNameFrom", () => {
     ["Mary (Mary Jo O'Neil)", "Mary Jo O'Neil"],
     ["X (one two three four)", null],
     ["Standish (they/them) (Alex)", "Alex"],
+    ["Dave (Orks)", null],
+    ["Dave (Blood Angels)", null],
   ])("%s -> %s", (display, name) => expect(realNameFrom(display)).toBe(name));
 });
 
@@ -152,6 +154,23 @@ describe("/roster", () => {
     const i = asAdmin(rosterOn("add", [{ name: "tidbit", type: 3, value: "x" }]), "0");
     expect(await content(await handle(i, f.deps))).toContain("Only server admins");
     expect(await f.members.get(DAVE.id)).toBeNull();
+  });
+
+  it("can't override a name the member set themselves", async () => {
+    const f = rosterDeps();
+    await f.members.setRealName({ id: DAVE.id, username: DAVE.username }, "Davey", "self", NOW);
+    expect(await content(await handle(rosterOn("name", [{ name: "name", type: 3, value: "David" }]), f.deps))).toContain("only they can change it");
+    expect((await f.members.get(DAVE.id))?.realName).toBe("Davey");
+  });
+
+  it("lists every member on a full page within Discord's limit", async () => {
+    const f = rosterDeps();
+    const people = Array.from({ length: 30 }, (_, n) => ({ id: `1000000000000001${String(n).padStart(2, "0")}`, username: `u${n}`, nick: `Standish_${n} (Alexander): Fascist **2**` }));
+    await f.members.syncServer(people, NOW);
+    const { renderList } = await import("../src/roster");
+    const text = renderList(await f.members.list());
+    expect(text.length).toBeLessThanOrEqual(2000);
+    expect(text.split("\n")).toHaveLength(31);
   });
 
   it("is refused when the bot isn't locked to one server", async () => {

@@ -220,7 +220,7 @@ export async function listGuildMembers(
     });
     let res = await get();
     if (res.status === 429) {
-      // Rate limited: wait as long as Discord asks (up to 10 s) and try the page once more.
+      // Rate limited: wait as long as Discord asks (up to 5 s) and try the page once more.
       const wait = Math.min(Number(res.headers.get("retry-after") ?? 1) || 1, 5) * 1000;
       // Workers stop background work about 30 s after replying, so give up rather than never answer.
       if (Date.now() + wait > deadlineMs) throw new Error("Discord is rate limiting the member list; try again in a minute.");

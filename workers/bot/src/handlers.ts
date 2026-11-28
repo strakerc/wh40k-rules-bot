@@ -67,11 +67,15 @@ export async function handle(i: Interaction, deps: Deps): Promise<Response> {
   }
   // Keep the roster's names current. Never blocks or fails the reply.
   const user = i.member?.user;
-  if (user && i.guild_id) {
+  // The roster is for the one locked server; without the lock nothing is recorded.
+  if (user && i.guild_id && i.guild_id === deps.allowedGuildId) {
     deps.defer(deps.members.seen({ id: user.id, username: user.username, globalName: user.global_name, nick: i.member?.nick }, deps.now())
       .catch((err) => console.error(JSON.stringify({ event: "member_seen_failed", error: String(err) }))));
   }
-  if (isRosterInteraction(i)) return rosterInteraction(i, deps);
+  if (isRosterInteraction(i)) {
+    if (!deps.allowedGuildId) return ephemeral("The roster needs ALLOWED_GUILD_ID set to this server.");
+    return rosterInteraction(i, deps);
+  }
   switch (i.type) {
     case InteractionType.PING:
       return json({ type: ResponseType.PONG });

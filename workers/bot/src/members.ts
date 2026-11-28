@@ -41,7 +41,7 @@ export interface Who {
   nick?: string | null;
 }
 
-export type WriteResult = { ok: true; id: number } | { ok: false; reason: "forgotten" | "full" | "duplicate" };
+export type WriteResult = { ok: true; id: number } | { ok: false; reason: "forgotten" | "full" | "duplicate" | "self-set" };
 
 /** tidbitsPerMember applies per source, so the admin's sheet can't fill up the room a member has for their own. */
 export const LIMITS = { realName: 80, tidbit: 300, tidbitsPerMember: 30 } as const;
@@ -83,7 +83,14 @@ export function displayOf(who: Who): string {
 }
 
 /** Bracketed text that is a tag, not a name: "(he/him)", "(AFK)", "(she)". */
-const NOT_A_NAME = new Set(["he", "him", "his", "she", "her", "hers", "they", "them", "their", "any", "afk", "away", "brb", "new", "mod", "admin", "bot", "lfg"]);
+const NOT_A_NAME = new Set([
+  "he", "him", "his", "she", "her", "hers", "they", "them", "their", "any", "afk", "away", "brb", "new", "mod", "admin", "bot", "lfg",
+  // 40k armies people put in brackets
+  "orks", "ork", "necrons", "tau", "eldar", "aeldari", "drukhari", "tyranids", "nids", "custodes", "sisters", "guard", "marines",
+  "ultramarines", "blood", "dark", "space", "chaos", "death", "imperial", "astra", "militarum", "knights", "votann", "admech",
+  "mechanicus", "grey", "world", "thousand", "emperor's", "genestealer", "cults", "harlequins", "ynnari", "deathwatch", "angels",
+  "wolves", "templars", "salamanders", "iron", "raven", "guard", "daemons", "khorne", "nurgle", "tzeentch", "slaanesh",
+]);
 
 /**
  * Seattle GrimDark puts real names in brackets: "Standish (Alex): Fascist 2" -> "Alex".
@@ -236,6 +243,9 @@ export function d1MemberStore(db: D1Database): MemberStore {
     async setRealName(who, name, by, now) {
       const m = await ensure(who, now);
       if (m.forgotten && by !== "self") return { ok: false, reason: "forgotten" };
+      if (by !== "self" && (await db.prepare("SELECT real_name_source AS s FROM bot_members WHERE id = ?1").bind(m.id).first<{ s: string | null }>())?.s === "self") {
+        return { ok: false, reason: "self-set" };
+      }
       await unforget(m, who, now);
       // The forgotten check is repeated in the write, in case /forget-me lands in between.
       const res = await db
