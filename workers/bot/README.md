@@ -87,3 +87,7 @@ npm test
 npm run typecheck
 npm run dev:bot
 ```
+
+## Avatar
+
+`assets/a-codex.png` (1024×1024, original art; source `a-codex.svg`) is the app icon and bot avatar. Upload it in the Discord developer portal under **General Information > App Icon** and **Bot > Icon**.
