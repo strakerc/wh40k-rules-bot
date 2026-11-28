@@ -2,12 +2,12 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { DEFAULT_MODEL } from "./answer";
-import { botApi, matchChannel, type BotApi } from "./botApi";
+import { botApi, DiscordHttpError, matchChannel, RateLimitedError, type BotApi } from "./botApi";
 import { classifyReply } from "./classify";
 import { collectFeedback, type Budget } from "./feedback";
-import { d1FeedbackStore } from "./feedbackStore";
+import { d1FeedbackStore, type ReleaseStore } from "./feedbackStore";
 import type { Env } from "./index";
-import { announceReleases, MAX_ITEMS_PER_POST, writeWithClaude, type CastMember } from "./release";
+import { announceReleases, MAX_ITEMS_PER_POST, NotSentError, writeWithClaude, type CastMember } from "./release";
 import notes from "./release-notes.json";
 import type { ReleaseNotesFile } from "./releaseNotes";
 import { cloudflareSearch } from "./retrieve";
@@ -19,9 +19,12 @@ const LOCK = "scheduled";
  * (CLAUDE_TIMEOUT_MS each), no retries, plus Discord and D1. A crashed run's lock frees itself after this.
  */
 const LOCK_TTL_MS = 14 * 60 * 1000;
-/** The Workers Free plan allows 50 outbound requests and 50 D1 queries per invocation; keep a margin. */
+/**
+ * The Workers Free plan allows 50 outbound requests and 50 D1 queries per invocation; keep a margin.
+ * Every statement in a D1 batch is counted as a query.
+ */
 const REQUEST_BUDGET = 40;
-const QUERY_BUDGET = 40;
+const QUERY_BUDGET = 46;
 /** Sorting a reply is a short call. */
 const CLAUDE_TIMEOUT_MS = 60 * 1000;
 /** Writing an announcement runs at high effort, so it gets longer. */
@@ -39,6 +42,36 @@ export function discordCast(api: BotApi, budget: Budget): (ids: string[]) => Pro
     }
     return out;
   };
+}
+
+/** The release store, taking what each call costs from the run's query budget (a batch costs one per change). */
+export function countedReleaseStore(store: ReleaseStore, budget: Budget): ReleaseStore {
+  return {
+    releaseStatus: (prs) => { if (prs.length) budget.queries--; return store.releaseStatus(prs); },
+    recentReleasePosts: (n) => { budget.queries--; return store.recentReleasePosts(n); },
+    markPosting: (prs, at) => { budget.queries -= prs.length; return store.markPosting(prs, at); },
+    recordReleases: (prs, r) => { budget.queries -= prs.length; return store.recordReleases(prs, r); },
+    recordReleaseFailure: (prs, at, max) => { budget.queries -= prs.length; return store.recordReleaseFailure(prs, at, max); },
+  };
+}
+
+/** Posts in the channel, telling apart a post Discord certainly refused from one that may have gone out. */
+async function postIn(api: BotApi, channelName: string, content: string): Promise<{ id: string }> {
+  let channels;
+  try {
+    channels = await api.listChannels();
+  } catch (err) {
+    throw new NotSentError(String(err)); // nothing was posted yet
+  }
+  const found = matchChannel(channels, channelName);
+  if ("error" in found) throw new NotSentError(found.error);
+  try {
+    return await api.postMessage(found.channel.id, { content });
+  } catch (err) {
+    // A 4xx (or a rate limit) is a refusal; a 5xx or a dropped connection may have come after Discord took it.
+    if (err instanceof RateLimitedError || (err instanceof DiscordHttpError && err.status < 500)) throw new NotSentError(String(err));
+    throw err;
+  }
 }
 
 export async function runScheduled(env: Env): Promise<void> {
@@ -59,15 +92,15 @@ export async function runScheduled(env: Env): Promise<void> {
     const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: 0 });
     const releaseClient = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: RELEASE_TIMEOUT_MS, maxRetries: 0 });
     const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
-    // The lock took 1 query; the announcement job takes up to about 6 more.
-    const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 8 };
+    // Taking and releasing the lock are 2 queries; the announcement job takes what it uses, the feedback job the rest.
+    const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 2 };
     const now = () => new Date().toISOString();
 
     const channelName = env.RELEASE_CHANNEL?.trim();
     try {
       await announceReleases({
         items: (notes as ReleaseNotesFile).items,
-        store: feedback,
+        store: countedReleaseStore(feedback, budget),
         write: (system, user) => {
           budget.requests--;
           return writeWithClaude(releaseClient, model, system, user);
@@ -76,9 +109,7 @@ export async function runScheduled(env: Env): Promise<void> {
         post: async (content) => {
           if (!channelName) return null; // posting is off: the post is only logged
           budget.requests -= 2;
-          const found = matchChannel(await api.listChannels(), channelName);
-          if ("error" in found) throw new Error(found.error);
-          return api.postMessage(found.channel.id, { content });
+          return postIn(api, channelName, content);
         },
         builderName: env.BUILDER_NAME?.trim() || "Builder",
         now,

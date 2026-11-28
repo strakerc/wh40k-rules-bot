@@ -13,8 +13,11 @@ import type { ReleaseItem } from "./releaseNotes";
 
 /** Changes per post. More are announced on the next run. */
 export const MAX_ITEMS_PER_POST = 5;
-/** Attempts before a change is given up on, so one bad note can't block every later announcement. */
-export const MAX_ATTEMPTS = 3;
+/**
+ * Failed attempts before a change is given up on, so one bad note can't block every later announcement.
+ * Every failure counts, a busy Claude too: with a run every 15 minutes this is about an hour and a half of trying.
+ */
+export const MAX_ATTEMPTS = 6;
 const RECENT_POSTS = 8;
 const MAX_POST_CHARS = 1800;
 const MAX_TIDBITS = 3;
@@ -28,23 +31,26 @@ export interface CastMember {
 export interface ReleaseDeps {
   items: ReleaseItem[];
   store: ReleaseStore;
-  /** Generates the post. Throws TransientError when Claude is only busy or slow (not counted as an attempt). */
+  /** Generates the post. */
   write(system: string, user: string): Promise<string>;
   /** Names to call them by (and tidbits) for the Discord user ids the notes mention. Unknown ids are left out. */
   lookupCast(ids: string[]): Promise<CastMember[]>;
-  /** Posts in #rulez-chat; returns null when posting is off (dry run: the text is only logged). */
+  /**
+   * Posts in #rulez-chat; returns null when posting is off (dry run: the text is only logged).
+   * Throws NotSentError when the post certainly wasn't sent; any other error may mean it was.
+   */
   post(content: string): Promise<{ id: string } | null>;
   builderName: string;
   now(): string;
 }
 
-/** Claude was overloaded, rate limited or timed out: try again next run without counting an attempt. */
-export class TransientError extends Error {}
+/** Discord certainly didn't take the post (no channel, refused, rate limited), so it can be tried again. */
+export class NotSentError extends Error {}
 
 export type ReleaseResult =
   | { status: "nothing" }
   | { status: "posted" | "dry_run"; prs: number[]; text: string }
-  | { status: "failed" | "deferred"; prs: number[]; problems: string[] };
+  | { status: "failed" | "unknown"; prs: number[]; problems: string[] };
 
 /**
  * Words a member reading Discord on their phone can't follow, or that name the machinery behind the bot.
@@ -193,10 +199,6 @@ export async function announceReleases(d: ReleaseDeps): Promise<ReleaseResult> {
       problems = checkPost(text, recentTitles);
     }
   } catch (err) {
-    if (err instanceof TransientError) {
-      console.error(JSON.stringify({ event: "release_deferred", prs, error: String(err) }));
-      return { status: "deferred", prs, problems: [String(err)] };
-    }
     problems = [`generation failed: ${String(err)}`];
   }
   if (problems.length) {
@@ -206,13 +208,19 @@ export async function announceReleases(d: ReleaseDeps): Promise<ReleaseResult> {
   }
 
   let posted: { id: string } | null;
+  await d.store.markPosting(prs, d.now());
   try {
-    await d.store.markPosting(prs, d.now());
     posted = await d.post(text);
   } catch (err) {
-    await d.store.recordReleaseFailure(prs, d.now(), MAX_ATTEMPTS);
-    console.error(JSON.stringify({ event: "release_post_failed", prs, error: String(err) }));
-    return { status: "failed", prs, problems: [`posting failed: ${String(err)}`] };
+    if (err instanceof NotSentError) {
+      await d.store.recordReleaseFailure(prs, d.now(), MAX_ATTEMPTS);
+      console.error(JSON.stringify({ event: "release_post_failed", prs, error: String(err) }));
+      return { status: "failed", prs, problems: [`posting failed: ${String(err)}`] };
+    }
+    // The post may have gone out (a timeout after Discord took it): the changes stay "posting",
+    // which counts as done, so they can't be announced twice.
+    console.error(JSON.stringify({ event: "release_post_unknown", prs, error: String(err) }));
+    return { status: "unknown", prs, problems: [`posting may have failed: ${String(err)}`] };
   }
   const { title, opening } = parsePost(text);
   // Recorded only after Discord accepted the post, so a lost post is retried and a sent one never repeats.
@@ -223,24 +231,15 @@ export async function announceReleases(d: ReleaseDeps): Promise<ReleaseResult> {
 
 /** Claude writes the post. Higher effort than answers: this is creative work and runs rarely. */
 export async function writeWithClaude(client: Anthropic, model: string, system: string, user: string): Promise<string> {
-  let response;
-  try {
-    response = await client.beta.messages.create({
-      model,
-      max_tokens: 16000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      output_config: { effort: "high" },
-      system,
-      messages: [{ role: "user", content: user }],
-    });
-  } catch (err) {
-    // Timeouts, connection errors, rate limits and 5xx/overloaded pass; anything else (e.g. a bad request) counts.
-    if (err instanceof Anthropic.APIConnectionError || err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError) {
-      throw new TransientError(String(err));
-    }
-    throw err;
-  }
+  const response = await client.beta.messages.create({
+    model,
+    max_tokens: 16000,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    output_config: { effort: "high" },
+    system,
+    messages: [{ role: "user", content: user }],
+  });
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to write the announcement");
   if (response.stop_reason === "max_tokens") throw new Error("announcement was cut off (max_tokens)");
   return response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");

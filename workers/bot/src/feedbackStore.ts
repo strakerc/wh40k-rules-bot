@@ -27,12 +27,19 @@ export interface ReplyToSort {
   author_id: string;
   author_name: string;
   content: string;
+  /** null until sorted; correction_unshown: a note was made but its review card couldn't be posted yet. */
+  kind: ReplyKind | null;
+  correction_id: number | null;
   question: string;
   answer: string;
   sources: string;
+  /** The note made from it, for a correction_unshown reply. */
+  correction: string | null;
+  reference: string | null;
+  correction_author: string | null;
 }
 
-export type ReplyKind = "correction" | "agree" | "disagree" | "question" | "other" | "unreadable";
+export type ReplyKind = "correction" | "correction_unshown" | "agree" | "disagree" | "question" | "other" | "unreadable";
 
 export interface FeedbackStore {
   /** Answered, public answers with a Discord message, newest first. */
@@ -49,7 +56,8 @@ export interface FeedbackStore {
   setReactions(answerId: string, counts: { emoji: string; count: number }[], at: string): Promise<void>;
   /** Records a check that couldn't read the message, keeping the counts saved before. */
   markReactionsChecked(answerId: string, at: string): Promise<void>;
-  unsortedReplies(limit: number): Promise<ReplyToSort[]>;
+  /** Replies not sorted yet, and corrections whose review card still has to be shown (fewer than maxAttempts failures). */
+  unsortedReplies(limit: number, maxAttempts: number): Promise<ReplyToSort[]>;
   markReply(messageId: string, kind: ReplyKind, at: string, correctionId?: number): Promise<void>;
   /** Counts a failed attempt to sort a reply; returns the attempts so far. */
   replySortFailed(messageId: string): Promise<number>;
@@ -155,14 +163,17 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
       await db.prepare("UPDATE bot_answers SET feedback_checked_at = ?2 WHERE id = ?1").bind(answerId, at).run();
     },
 
-    async unsortedReplies(limit) {
+    async unsortedReplies(limit, maxAttempts) {
       const { results } = await db
         .prepare(
-          `SELECT r.message_id, r.answer_id, r.channel_id, r.author_id, r.author_name, r.content, a.question, a.answer, a.sources
-           FROM bot_replies r JOIN bot_answers a ON a.id = r.answer_id
-           WHERE r.classified_at IS NULL ORDER BY r.created_at ASC LIMIT ?1`,
+          `SELECT r.message_id, r.answer_id, r.channel_id, r.author_id, r.author_name, r.content, r.kind, r.correction_id,
+                  a.question, a.answer, a.sources, c.correction, c.reference, c.author_name AS correction_author
+           FROM bot_replies r JOIN bot_answers a ON a.id = r.answer_id LEFT JOIN bot_corrections c ON c.id = r.correction_id
+           WHERE r.classified_at IS NULL
+              OR (r.kind = 'correction_unshown' AND r.sort_attempts < ?2 AND c.status = 'active')
+           ORDER BY r.created_at ASC LIMIT ?1`,
         )
-        .bind(limit)
+        .bind(limit, maxAttempts)
         .all<ReplyToSort>();
       return results;
     },

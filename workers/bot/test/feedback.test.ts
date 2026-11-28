@@ -33,14 +33,20 @@ class MemoryFeedbackStore implements FeedbackStore {
   async pausedChannels(now: string) { return new Set([...this.paused].filter(([, until]) => until > now).map(([c]) => c)); }
   async pauseChannel(c: string, _from: string, until: string) { this.paused.set(c, until); }
   async replySortFailed(id: string) { const r = this.replies.get(id)!; r.attempts = (r.attempts ?? 0) + 1; return r.attempts; }
-  async unsortedReplies(limit: number): Promise<ReplyToSort[]> {
-    return [...this.replies.values()].filter((r) => !r.kind).slice(0, limit).map((r) => {
-      const a = this.answers.find((x) => x.id === r.answerId)!;
-      return {
-        message_id: r.messageId, answer_id: r.answerId, channel_id: r.channelId, author_id: r.authorId, author_name: r.authorName,
-        content: r.content, question: a.question, answer: a.answer, sources: a.sources,
-      };
-    });
+  notes = new Map<number, { correction: string; reference: string | null; author_name: string }>();
+  async unsortedReplies(limit: number, max: number): Promise<ReplyToSort[]> {
+    return [...this.replies.values()]
+      .filter((r) => !r.kind || (r.kind === "correction_unshown" && (r.attempts ?? 0) < max))
+      .slice(0, limit)
+      .map((r) => {
+        const a = this.answers.find((x) => x.id === r.answerId)!;
+        const n = r.correctionId ? this.notes.get(r.correctionId) : undefined;
+        return {
+          message_id: r.messageId, answer_id: r.answerId, channel_id: r.channelId, author_id: r.authorId, author_name: r.authorName,
+          content: r.content, kind: r.kind ?? null, correction_id: r.correctionId ?? null, question: a.question, answer: a.answer,
+          sources: a.sources, correction: n?.correction ?? null, reference: n?.reference ?? null, correction_author: n?.author_name ?? null,
+        };
+      });
   }
   async markReply(id: string, kind: ReplyKind, _at: string, correctionId?: number) { Object.assign(this.replies.get(id)!, { kind, correctionId }); }
   async acquireLock() { return 1; }
@@ -159,12 +165,24 @@ describe("collectFeedback", () => {
   });
 
   it("stops early when the request budget runs out, and carries on next run", async () => {
-    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" }, { budget: { requests: 2, queries: 40 } });
+    // Only the shares kept back for sorting and one reaction check: no room to read a page.
+    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" }, { budget: { requests: 10, queries: 40 } });
     f.api.channel = [msg("101", { content: "thanks", message_reference: { message_id: "100" } })];
     const s = await collectFeedback(f.d);
+    expect(s).toMatchObject({ stoppedEarly: "budget", replies: 0, reactionsChecked: 1 });
+    const next = await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(next).toMatchObject({ replies: 1, sorted: 1 });
+    expect(next.stoppedEarly).toBeUndefined();
+  });
+
+  it("still sorts replies and checks reactions when many channels use up the reading share", async () => {
+    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" });
+    f.feedback.answers = Array.from({ length: 40 }, (_, i) => ({ ...ANSWER, id: `int${i}`, channel_id: `c${i}`, message_id: `${100 + i}` }));
+    f.feedback.replies.set("90", { messageId: "90", answerId: "int0", channelId: "c0", authorId: "u2", authorName: "Bob", content: "thanks", createdAt: "x" });
+    const s = await collectFeedback(f.d);
     expect(s.stoppedEarly).toBe("budget");
-    expect(s.replies).toBe(1);
-    expect(f.sorted).toEqual([]);
+    expect(f.sorted).toEqual(["thanks"]);
+    expect(s.reactionsChecked).toBeGreaterThan(0);
   });
 
   it("keeps saved reaction counts when Discord fails for a moment", async () => {
@@ -198,20 +216,42 @@ describe("collectFeedback", () => {
   });
 
   it("saves only the replies its database budget allows and starts the next run at the first one left", async () => {
-    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 } });
+    // 5 for reading; 27 are kept back for sorting and a reaction check.
+    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 + 27 } });
     f.api.channel = ["101", "102", "103", "104", "105"].map((id) => msg(id, { content: "x", message_reference: { message_id: "100" } }));
     await collectFeedback(f.d);
     expect([...f.feedback.replies.keys()]).toEqual(["101", "102"]); // 2 reads + 2 replies + the cursor
     expect(f.feedback.cursors.get("c1")).toBe("102");
   });
 
-  it("doesn't use a reply correction in answers when its review card can't be shown", async () => {
+  it("doesn't use a reply correction in answers until its review card is shown, and tries the card again", async () => {
     const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
-    f.api.postMessage = async () => { throw new DiscordHttpError(403, "Missing Permissions"); };
+    let fail = true;
+    const post = f.api.postMessage.bind(f.api);
+    f.api.postMessage = async (c, b) => { if (fail) throw new DiscordHttpError(403, "Missing Permissions"); return post(c, b); };
     f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
     await collectFeedback(f.d);
     expect(f.store.corrections.size).toBe(1);
     expect(f.search.upserted).toEqual([]);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction_unshown", correctionId: 1 });
+
+    f.feedback.notes.set(1, { correction: "Lone Operative only works beyond 12 inches.", reference: null, author_name: "Bob" });
+    fail = false;
+    await collectFeedback(f.d);
+    expect(f.store.corrections.size).toBe(1); // not made twice
+    expect(f.api.posted).toHaveLength(1);
+    expect(f.search.upserted).toEqual([1]);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
+  });
+
+  it("stops trying a review card after three failures", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
+    f.api.postMessage = async () => { throw new DiscordHttpError(403, "Missing Permissions"); };
+    f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    f.feedback.notes.set(1, { correction: "Lone Operative only works beyond 12 inches.", reference: null, author_name: "Bob" });
+    for (let i = 0; i < 5; i++) await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(f.feedback.replies.get("101")!.attempts).toBe(3);
   });
 
   it("credits a reply correction by the member's server nickname", async () => {

@@ -1,13 +1,14 @@
 // Scheduled job: reads what members did with the bot's answers outside the buttons.
 // - replies to an answer are saved, then sorted by Claude; a correction becomes a community note
-//   (unverified, with Verify/Reject for moderators), exactly like one sent through "Correct this";
+//   (unverified, with Verify/Reject for moderators), exactly like one sent through "Correct this",
+//   used in answers only once its review card is posted;
 // - emoji reactions on an answer are saved as counts.
 // Workers can't hold a Gateway connection, so this polls Discord's REST API every 15 minutes.
 
 import { compareSnowflakes, DiscordHttpError, RateLimitedError, type BotApi, type DiscordMessage } from "./botApi";
 import { RefusedError } from "./answer";
 import type { ReplyVerdict } from "./classify";
-import type { FeedbackStore, NewReply, TrackedAnswer } from "./feedbackStore";
+import type { FeedbackStore, NewReply, ReplyToSort, TrackedAnswer } from "./feedbackStore";
 import { renderCorrectionPosted } from "./render";
 import { noteEmbeddingText, type Search } from "./retrieve";
 import type { SourceRef, Store } from "./store";
@@ -74,26 +75,55 @@ function log(event: string, data: Record<string, unknown>): void {
   console.log(JSON.stringify({ event, ...data }));
 }
 
+/** Kept back while replies are read, so sorting them always gets a turn. */
+const SORT_RESERVE: Budget = { requests: REPLIES_SORTED_PER_RUN * 3, queries: 1 + REPLIES_SORTED_PER_RUN * 4 };
+/** Kept back while replies are read and sorted, so at least one reaction check gets a turn. */
+const REACTIONS_RESERVE: Budget = { requests: 1, queries: 2 + MAX_EMOJI + 2 };
+
+/**
+ * Runs one stage with `reserve` held back for the stages after it. A stage that runs out stops there
+ * (it carries on next run) and the later stages still run.
+ */
+async function stage(d: FeedbackDeps, reserve: Budget, summary: FeedbackSummary, run: () => Promise<void>): Promise<void> {
+  d.budget.requests -= reserve.requests;
+  d.budget.queries -= reserve.queries;
+  try {
+    await run();
+  } catch (err) {
+    if (!(err instanceof OutOfBudget)) throw err;
+    summary.stoppedEarly = "budget";
+  } finally {
+    d.budget.requests += reserve.requests;
+    d.budget.queries += reserve.queries;
+  }
+}
+
+type ChannelStates = Map<string, { cursor: string; pausedUntil: string | null }>;
+
 export async function collectFeedback(d: FeedbackDeps): Promise<FeedbackSummary> {
   const summary: FeedbackSummary = { replies: 0, reactionsChecked: 0, sorted: 0, corrections: 0 };
   const since = new Date(d.nowMs() - WATCH_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  let channels: ChannelStates | undefined;
+  const both: Budget = { requests: SORT_RESERVE.requests + REACTIONS_RESERVE.requests, queries: SORT_RESERVE.queries + REACTIONS_RESERVE.queries };
   try {
-    await readReplies(d, since, summary);
-    await readReactions(d, since, summary);
-    await sortReplies(d, summary);
+    await stage(d, both, summary, async () => {
+      channels = await readReplies(d, since, summary);
+    });
+    await stage(d, REACTIONS_RESERVE, summary, () => sortReplies(d, summary));
+    await stage(d, { requests: 0, queries: 0 }, summary, () => readReactions(d, since, summary, channels));
   } catch (err) {
     if (err instanceof RateLimitedError) summary.stoppedEarly = "rate_limited";
-    else if (err instanceof OutOfBudget) summary.stoppedEarly = "budget";
     else throw err;
   }
   log("feedback_run", { ...summary });
   return summary;
 }
 
-async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<void> {
+/** Returns what it knows of each channel (with any pause it set), for the reaction checks. */
+async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<ChannelStates> {
   spend(d, 0, 2);
   const answers = await d.feedback.trackedAnswers(since, d.guildId, MAX_WATCHED);
-  const channels = await d.feedback.channelStates();
+  const channels: ChannelStates = await d.feedback.channelStates();
   const byChannel = new Map<string, TrackedAnswer[]>();
   for (const a of answers) byChannel.set(a.channel_id, [...(byChannel.get(a.channel_id) ?? []), a]);
 
@@ -118,7 +148,9 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
       log("feedback_channel_failed", { channel: channelId, status: err.status });
       if (err.status === 403 || err.status === 404) {
         spend(d, 0, 1);
-        await d.feedback.pauseChannel(channelId, start, new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString(), d.now());
+        const until = new Date(d.nowMs() + CHANNEL_PAUSE_MS).toISOString();
+        await d.feedback.pauseChannel(channelId, start, until, d.now());
+        channels.set(channelId, { cursor: state?.cursor ?? start, pausedUntil: until });
       }
       continue;
     }
@@ -141,6 +173,7 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
     await d.feedback.saveReplies(channelId, replies, cursor, d.now());
     summary.replies += replies.length;
   }
+  return channels;
 }
 
 function emojiKey(e: { id: string | null; name: string | null }): string | null {
@@ -148,9 +181,15 @@ function emojiKey(e: { id: string | null; name: string | null }): string | null 
   return e.name;
 }
 
-async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSummary): Promise<void> {
-  spend(d, 0, 2);
-  const paused = await d.feedback.pausedChannels(d.now());
+async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSummary, channels: ChannelStates | undefined): Promise<void> {
+  let paused: Set<string>;
+  if (channels) {
+    spend(d, 0, 1);
+    paused = new Set([...channels].filter(([, s]) => s.pausedUntil && s.pausedUntil > d.now()).map(([c]) => c));
+  } else {
+    spend(d, 0, 2);
+    paused = await d.feedback.pausedChannels(d.now());
+  }
   for (const a of await d.feedback.answersForReactionCheck(since, d.guildId, REACTION_CHECKS_PER_RUN)) {
     if (paused.has(a.channel_id)) continue;
     spend(d, 1, 0);
@@ -181,7 +220,11 @@ async function readReactions(d: FeedbackDeps, since: string, summary: FeedbackSu
 
 async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<void> {
   spend(d, 0, 1);
-  for (const r of await d.feedback.unsortedReplies(REPLIES_SORTED_PER_RUN)) {
+  for (const r of await d.feedback.unsortedReplies(REPLIES_SORTED_PER_RUN, MAX_SORT_ATTEMPTS)) {
+    if (r.kind === "correction_unshown") {
+      await retryCard(d, r);
+      continue;
+    }
     if (!r.content.trim()) {
       // Discord hides other people's text from bots without the Message Content intent.
       spend(d, 0, 1);
@@ -199,7 +242,10 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       log("reply_sort_failed", { reply: r.message_id, error: String(err) });
       // Claude may just be busy: try again on later runs, but don't retry a refusal or loop forever.
       const attempts = err instanceof RefusedError ? MAX_SORT_ATTEMPTS : await d.feedback.replySortFailed(r.message_id);
-      if (attempts >= MAX_SORT_ATTEMPTS) await d.feedback.markReply(r.message_id, "other", d.now());
+      if (attempts >= MAX_SORT_ATTEMPTS) {
+        if (!(err instanceof RefusedError)) spend(d, 0, 1);
+        await d.feedback.markReply(r.message_id, "other", d.now());
+      }
       continue;
     }
     summary.sorted++;
@@ -207,7 +253,7 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       await d.feedback.markReply(r.message_id, verdict.kind === "correction" ? "disagree" : verdict.kind, d.now());
       continue;
     }
-    // Marked as sorted before the note is made, so a crash can lose a note but never post one twice.
+    // Marked as sorted before the note is made, so a crash can lose a note but never make one twice.
     await d.feedback.markReply(r.message_id, "correction", d.now());
     spend(d, 2, 2);
     // Credit the member by their server nickname, like corrections made with the button.
@@ -219,23 +265,47 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       answerId: r.answer_id, question: r.question, correction, reference, authorId: r.author_id, authorName: name,
       docVersions: Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version])), createdAt: d.now(), source: "reply",
     });
-    await d.feedback.markReply(r.message_id, "correction", d.now(), id);
     summary.corrections++;
-    // Show it under the member's reply with Verify/Reject, like a correction made with the button.
-    // It is only used in answers once moderators can see it (and reject it).
-    try {
-      await d.api.postMessage(r.channel_id, {
-        ...renderCorrectionPosted(id, name, r.question, correction, reference),
-        message_reference: { message_id: r.message_id, fail_if_not_exists: false },
-      });
-    } catch (err) {
-      log("correction_post_failed", { id, error: String(err) });
-      continue;
-    }
-    try {
-      await d.search.upsertNote(id, await d.search.embed(noteEmbeddingText(r.question, correction)));
-    } catch (err) {
-      log("note_index_failed", { id, error: String(err) });
-    }
+    await showCard(d, { reply: r, id, name, correction, reference });
   }
+}
+
+/**
+ * Shows a reply correction under the member's reply with Verify/Reject, like one made with the button,
+ * then lets answers use it. A note is only used once moderators can see it (and reject it), so if the card
+ * can't be posted the reply is kept as correction_unshown and the card is tried again on later runs.
+ * Costs one request and one query (the budget must already hold them).
+ */
+async function showCard(
+  d: FeedbackDeps,
+  c: { reply: ReplyToSort; id: number; name: string; correction: string; reference: string | null },
+): Promise<boolean> {
+  const { reply: r, id } = c;
+  try {
+    await d.api.postMessage(r.channel_id, {
+      ...renderCorrectionPosted(id, c.name, r.question, c.correction, c.reference),
+      message_reference: { message_id: r.message_id, fail_if_not_exists: false },
+    });
+  } catch (err) {
+    log("correction_post_failed", { id, error: String(err) });
+    await d.feedback.markReply(r.message_id, "correction_unshown", d.now(), id);
+    if (err instanceof RateLimitedError) throw err;
+    return false;
+  }
+  await d.feedback.markReply(r.message_id, "correction", d.now(), id);
+  try {
+    await d.search.upsertNote(id, await d.search.embed(noteEmbeddingText(r.question, c.correction)));
+  } catch (err) {
+    log("note_index_failed", { id, error: String(err) });
+  }
+  return true;
+}
+
+async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
+  if (r.correction_id === null || r.correction === null) return;
+  spend(d, 1, 2); // the card; the reply's new state and, on failure, the attempt
+  const shown = await showCard(d, {
+    reply: r, id: r.correction_id, name: r.correction_author || r.author_name, correction: r.correction, reference: r.reference,
+  });
+  if (!shown) await d.feedback.replySortFailed(r.message_id);
 }

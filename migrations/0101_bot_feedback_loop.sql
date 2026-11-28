@@ -17,9 +17,9 @@ CREATE TABLE bot_replies (
   author_id     TEXT NOT NULL,
   author_name   TEXT NOT NULL,
   content       TEXT NOT NULL,            -- empty when the Message Content intent is off
-  kind          TEXT,                     -- correction | agree | disagree | question | other | unreadable; null until sorted
+  kind          TEXT,                     -- correction | correction_unshown (card not posted yet) | agree | disagree | question | other | unreadable; null until sorted
   correction_id INTEGER REFERENCES bot_corrections (id), -- the note made from it, if it was a correction
-  sort_attempts INTEGER NOT NULL DEFAULT 0, -- failed attempts to sort it; given up (kind 'other') after 3
+  sort_attempts INTEGER NOT NULL DEFAULT 0, -- failed attempts to sort it (given up as 'other' after 3) or to show its card
   created_at    TEXT NOT NULL,
   classified_at TEXT
 );

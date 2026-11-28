@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ReleaseStatus, ReleaseStore } from "../src/feedbackStore";
 import {
-  announceReleases, bannedWordsIn, buildReleasePrompt, checkPost, MAX_ATTEMPTS, mentionedIds, noteForPrompt, parsePost, TransientError,
+  announceReleases, bannedWordsIn, buildReleasePrompt, checkPost, MAX_ATTEMPTS, mentionedIds, noteForPrompt, parsePost, NotSentError,
   type CastMember, type ReleaseDeps,
 } from "../src/release";
 import { extractNote, isSilent, type ReleaseItem } from "../src/releaseNotes";
@@ -162,17 +162,25 @@ describe("announceReleases", () => {
 
   it("retries on the next run when Discord refuses the post", async () => {
     let fail = true;
-    const f = releaseDeps({ post: async () => { if (fail) throw new Error("HTTP 403"); return { id: "m1" }; } });
+    const f = releaseDeps({ post: async () => { if (fail) throw new NotSentError("HTTP 403"); return { id: "m1" }; } });
     expect((await announceReleases(f.d)).status).toBe("failed");
     expect(f.store.rows.get(8)?.status).toBe("failed");
     fail = false;
     expect((await announceReleases(f.d)).status).toBe("posted");
   });
 
-  it("doesn't count a busy or slow Claude as a failed attempt", async () => {
-    const f = releaseDeps({ write: async () => { throw new TransientError("overloaded"); } });
-    for (let i = 0; i < MAX_ATTEMPTS + 1; i++) expect((await announceReleases(f.d)).status).toBe("deferred");
-    expect(f.store.rows.size).toBe(0);
+  it("counts a busy Claude as a failed attempt, so an outage can't retry forever", async () => {
+    const f = releaseDeps({ write: async () => { throw new Error("overloaded"); } });
+    for (let i = 0; i < MAX_ATTEMPTS; i++) expect((await announceReleases(f.d)).status).toBe("failed");
+    expect(f.store.rows.get(8)?.status).toBe("given_up");
+    expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
+  });
+
+  it("never retries a post that may have gone out (a timeout after Discord took it)", async () => {
+    const f = releaseDeps({ post: async () => { throw new Error("connection reset"); } });
+    expect((await announceReleases(f.d)).status).toBe("unknown");
+    expect(f.store.rows.get(8)?.status).toBe("posting");
+    expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
   });
 
   it("never posts twice, even if recording the post fails", async () => {
