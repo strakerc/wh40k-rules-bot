@@ -1,0 +1,23 @@
+name: Diag documents (temporary)
+on:
+  push:
+    branches: [diag-docs]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsx indexing/diag.ts
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 7a560783eb547bf830dbcb92eb07a7aa
+          D1_DATABASE_ID: 18deaa64-5da3-44a5-b6f8-46c493f835fc
