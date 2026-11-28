@@ -63,33 +63,55 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: npx wrangler d1 migrations apply wh40k-rules --remote --config workers/bot/wrangler.jsonc
+      - name: Note the version that is live now
+        id: before
+        if: steps.token.outputs.ok == 'true'
+        run: |
+          body=$(curl -fsS --connect-timeout 5 --max-time 10 "$BOT_URL/health" || true)
+          echo "version=$(echo "$body" | grep -oE '"version":"[^"]+"' | cut -d'"' -f4 || true)" >> "$GITHUB_OUTPUT"
       - name: Deploy
         id: deploy
         if: steps.token.outputs.ok == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          # The version id is saved even if wrangler fails after making the version live (say, updating the cron),
-          # so the checks below still run and roll it back.
-          set +e
+          set -o pipefail
           npx wrangler deploy --config workers/bot/wrangler.jsonc --message "${GITHUB_SHA::12}" 2>&1 | tee deploy.log
-          status=${PIPESTATUS[0]}
-          set -e
-          version=$(grep -oE 'Current Version ID: [0-9a-f-]+' deploy.log | awk '{print $4}' || true)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          exit "$status"
+          echo "version=$(grep -oE 'Current Version ID: [0-9a-f-]+' deploy.log | awk '{print $4}' || true)" >> "$GITHUB_OUTPUT"
       - name: Check the new version is healthy
-        if: ${{ !cancelled() && (steps.deploy.outcome == 'success' || steps.deploy.outputs.version != '') }}
+        id: health
+        if: ${{ !cancelled() && steps.deploy.outcome != 'skipped' }}
         # Well inside the 10 minutes a version waits before announcing anything.
         timeout-minutes: 4
         env:
+          DEPLOYED: ${{ steps.deploy.outcome }}
+          BEFORE: ${{ steps.before.outputs.version }}
           VERSION: ${{ steps.deploy.outputs.version }}
         run: |
-          # Wait for the new version itself to answer: for a few seconds the old one may still serve requests.
+          live() { curl -fsS --connect-timeout 5 --max-time 10 "$BOT_URL/health" || true; }
+          version_of() { echo "$1" | grep -oE '"version":"[^"]+"' | cut -d'"' -f4 || true; }
+          if [ "$DEPLOYED" != "success" ]; then
+            # wrangler can fail after the new version went live (say, while updating the cron): if a version
+            # other than the one noted before the deploy answers, roll it back.
+            echo "rollback=false" >> "$GITHUB_OUTPUT"
+            for i in $(seq 1 6); do
+              now=$(version_of "$(live)")
+              if [ -n "$now" ] && [ "$now" != "$BEFORE" ]; then
+                echo "::error::The deploy failed but version $now went live."
+                echo "rollback=true" >> "$GITHUB_OUTPUT"; exit 1
+              fi
+              sleep 10
+            done
+            echo "The deploy failed before anything new went live."; exit 0
+          fi
+          # Rolled back unless the new version itself answers healthy (this also covers the step timing out).
+          echo "rollback=true" >> "$GITHUB_OUTPUT"
           if [ -z "$VERSION" ]; then echo "::warning::Couldn't read the new version id; checking health only."; fi
           for i in $(seq 1 12); do
-            body=$(curl -fsS --connect-timeout 5 --max-time 10 "$BOT_URL/health" || true)
-            if echo "$body" | grep -q '"ok":true' && { [ -z "$VERSION" ] || echo "$body" | grep -q "\"version\":\"$VERSION\""; }; then
+            body=$(live)
+            # Wait for the new version itself: for a few seconds the old one may still answer.
+            if echo "$body" | grep -q '"ok":true' && { [ -z "$VERSION" ] || [ "$(version_of "$body")" = "$VERSION" ]; }; then
+              echo "rollback=false" >> "$GITHUB_OUTPUT"
               echo "Healthy: $body"; exit 0
             fi
             sleep 10
@@ -97,7 +119,7 @@ jobs:
           echo "::error::The new version failed its health check (last answer: $body)."
           exit 1
       - name: Roll back to the previous version
-        if: ${{ failure() && (steps.deploy.outcome == 'success' || steps.deploy.outputs.version != '') }}
+        if: ${{ failure() && steps.health.outputs.rollback == 'true' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: npx wrangler rollback --yes --config workers/bot/wrangler.jsonc --message "deploy or health check failed after ${GITHUB_SHA::12}"

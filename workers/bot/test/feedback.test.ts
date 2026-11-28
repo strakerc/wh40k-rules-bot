@@ -54,8 +54,10 @@ class MemoryFeedbackStore implements FeedbackStore {
       });
   }
   async markReply(id: string, kind: ReplyKind, _at: string, correctionId?: number) {
-    const r = this.replies.get(id)!;
+    const r = this.replies.get(id);
+    if (!r) return false;
     Object.assign(r, { kind, correctionId, attempts: kind === "correction_unshown" ? 0 : r.attempts });
+    return true;
   }
   async acquireLock() { return 1; }
   async releaseLock() {}
@@ -278,13 +280,37 @@ describe("collectFeedback", () => {
     expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
   });
 
-  it("counts a card Discord didn't answer for as shown, so it is never posted twice", async () => {
+  it("doesn't post a card twice when Discord took it but didn't answer", async () => {
     const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
-    f.api.postMessage = async () => { throw new DiscordHttpError(0, "timed out"); };
+    const post = f.api.postMessage.bind(f.api);
+    // Discord takes the card (it shows under the reply) but the answer never arrives.
+    f.api.postMessage = async (c, b: any) => {
+      await post(c, b);
+      f.api.channel.push(msg("102", { author: { id: "app1", username: "40k Rules", bot: true }, type: 19, components: b.components }));
+      throw new DiscordHttpError(0, "timed out");
+    };
     f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
     await collectFeedback(f.d);
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction_unshown", correctionId: 1 });
+    expect(f.search.upserted).toEqual([]);
+
+    f.feedback.notes.set(1, { correction: "Lone Operative only works beyond 12 inches.", reference: null, author_name: "Bob" });
+    await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(f.api.posted).toHaveLength(1);
     expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
     expect(f.search.upserted).toEqual([1]);
+  });
+
+  it("makes no note from a reply whose author asked to be forgotten while it was being sorted", async () => {
+    const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
+    f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
+    f.d.classify = async () => {
+      f.feedback.replies.delete("101"); // /forget-me lands mid-sort
+      return { kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" };
+    };
+    await collectFeedback(f.d);
+    expect(f.store.corrections.size).toBe(0);
+    expect(f.api.posted).toEqual([]);
   });
 
   it("still checks reactions when sorting fails unexpectedly", async () => {

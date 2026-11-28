@@ -33,6 +33,8 @@ export interface CastMember {
 
 export interface ReleaseDeps {
   items: ReleaseItem[];
+  /** Changes in this version with nothing to announce. */
+  silent?: number[];
   store: ReleaseStore;
   /** Generates the post. */
   write(system: string, user: string): Promise<string>;
@@ -181,7 +183,11 @@ export function retryPrompt(prompt: string, problems: string[], previous: string
 }
 
 export async function announceReleases(d: ReleaseDeps): Promise<ReleaseResult> {
-  const status = await d.store.releaseStatus(d.items.map((i) => i.number));
+  const silent = d.silent ?? [];
+  const status = await d.store.releaseStatus([...d.items.map((i) => i.number), ...silent]);
+  // Recorded once, so a note added to such a PR later is never announced.
+  const newlySilent = silent.filter((n) => !status.get(n));
+  if (newlySilent.length) await d.store.markSilent(newlySilent, d.now());
   const waiting = d.items
     .filter((i) => {
       const s = status.get(i.number);

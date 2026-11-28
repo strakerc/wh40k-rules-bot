@@ -59,6 +59,7 @@ export function countedReleaseStore(store: ReleaseStore, budget: Budget): Releas
   return {
     releaseStatus: (prs) => { if (prs.length) budget.queries--; return store.releaseStatus(prs); },
     recentReleasePosts: (n) => { budget.queries--; return store.recentReleasePosts(n); },
+    markSilent: (prs, at) => { budget.queries--; return store.markSilent(prs, at); },
     markPosting: (prs, at) => { budget.queries--; return store.markPosting(prs, at); },
     recordReleases: (prs, r) => { budget.queries--; return store.recordReleases(prs, r); },
     recordReleaseFailure: (prs, at, max) => { budget.queries--; return store.recordReleaseFailure(prs, at, max); },
@@ -97,7 +98,7 @@ async function postIn(api: BotApi, channelName: string, content: string): Promis
   }
 }
 
-/** `first` runs inside the lock before the jobs (the roster sync); its failures are logged, never thrown. */
+/** `first` (the roster sync) runs before the jobs, lock or no lock; its failures are logged, never thrown. */
 export async function runScheduled(env: Env, first?: () => Promise<void>): Promise<void> {
   const started = Date.now();
   const botToken = env.DISCORD_BOT_TOKEN?.trim();
@@ -106,6 +107,8 @@ export async function runScheduled(env: Env, first?: () => Promise<void>): Promi
     console.log(JSON.stringify({ event: "scheduled_skipped", reason: "DISCORD_BOT_TOKEN and ALLOWED_GUILD_ID are needed" }));
     return;
   }
+  // Before the lock, so a problem in the jobs below (or a run still holding it) never stops the roster sync.
+  if (first) await first().catch((err) => console.error(JSON.stringify({ event: "scheduled_sync_failed", error: String(err) })));
   const feedback = d1FeedbackStore(env.DB);
   const lock = await feedback.acquireLock(LOCK, Date.now(), LOCK_TTL_MS);
   if (lock === null) {
@@ -121,9 +124,6 @@ export async function runScheduled(env: Env, first?: () => Promise<void>): Promi
     const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 2 };
     const now = () => new Date().toISOString();
 
-    if (first) {
-      await first().catch((err) => console.error(JSON.stringify({ event: "scheduled_sync_failed", error: String(err) })));
-    }
     const channelName = env.RELEASE_CHANNEL?.trim();
     try {
       if (!liveLongEnough(env.CF_VERSION_METADATA?.timestamp, Date.now())) {
@@ -131,6 +131,7 @@ export async function runScheduled(env: Env, first?: () => Promise<void>): Promi
       } else {
         await announceReleases({
           items: (notes as ReleaseNotesFile).items,
+          silent: (notes as ReleaseNotesFile).silent,
           store: countedReleaseStore(feedback, budget),
           write: (system, user) => {
             budget.requests--;

@@ -7,6 +7,7 @@
 
 import { compareSnowflakes, DiscordHttpError, RateLimitedError, type BotApi, type DiscordMessage } from "./botApi";
 import { RefusedError } from "./answer";
+import { Ids } from "./commands";
 import type { ReplyVerdict } from "./classify";
 import { NEVER_AGAIN, type FeedbackStore, type NewReply, type ReplyToSort, type TrackedAnswer } from "./feedbackStore";
 import { renderCorrectionPosted } from "./render";
@@ -147,7 +148,7 @@ async function readReplies(d: FeedbackDeps, since: string, summary: FeedbackSumm
     const start = state && compareSnowflakes(state.cursor, oldest) > 0 ? state.cursor : oldest;
     // One page per channel per run keeps the job inside its budget; a busy channel catches up over runs.
     // Room for the page and at least the cursor write, set aside before the call so a page read is never wasted.
-    ensure(d, 1, 1);
+    ensure(d, 1, 2); // a reply and the cursor
     take(d, 1, 0);
     let page: DiscordMessage[];
     try {
@@ -273,7 +274,8 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       continue;
     }
     // Marked as sorted before the note is made, so a crash can lose a note but never make one twice.
-    await d.feedback.markReply(r.message_id, "correction", d.now());
+    // Gone if the member asked to be forgotten meanwhile: then nothing is made from it.
+    if (!(await d.feedback.markReply(r.message_id, "correction", d.now()))) continue;
     take(d, 2, 2); // set aside by the check before Claude
     // Credit the member by their server nickname, like corrections made with the button.
     const name = (await d.api.memberName(r.author_id).catch(() => null)) || r.author_name;
@@ -306,14 +308,8 @@ async function showCard(
       message_reference: { message_id: r.message_id, fail_if_not_exists: false },
     });
   } catch (err) {
+    // With no answer or a 5xx the card may be there anyway: the retry looks for it before posting again.
     log("correction_post_failed", { id, error: String(err) });
-    // No answer or a 5xx may come after Discord took the card: count it as shown rather than post it twice.
-    const refused = err instanceof RateLimitedError || (err instanceof DiscordHttpError && err.status >= 400 && err.status < 500);
-    if (!refused) {
-      await d.feedback.markReply(r.message_id, "correction", d.now(), id);
-      await indexNote(d, id, r.question, c.correction);
-      return;
-    }
     if (c.retry) {
       // Never shown, so never used in answers. Logged so the weekly review can see it.
       if ((await d.feedback.replySortFailed(r.message_id)) >= MAX_SORT_ATTEMPTS) log("correction_card_given_up", { id, reply: r.message_id });
@@ -321,8 +317,34 @@ async function showCard(
     if (err instanceof RateLimitedError) throw err;
     return;
   }
+  await cardShown(d, r, id, c.correction);
+}
+
+/** Indexed first, so a card that says "Used in future answers" is never left with an unused note. */
+async function cardShown(d: FeedbackDeps, r: ReplyToSort, id: number, correction: string): Promise<void> {
+  await indexNote(d, id, r.question, correction);
   await d.feedback.markReply(r.message_id, "correction", d.now(), id);
-  await indexNote(d, id, r.question, c.correction);
+}
+
+async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
+  if (r.correction_id === null || r.correction === null) return;
+  const id = r.correction_id;
+  spend(d, 2, 1); // looking for the card, posting it; the reply's new state, or the failed attempt
+  // An earlier post that got no answer may have gone through: look under the reply before posting again.
+  let page: DiscordMessage[] | null = null;
+  try {
+    page = await d.api.messagesAfter(r.channel_id, r.message_id);
+  } catch (err) {
+    if (!(err instanceof DiscordHttpError)) throw err;
+  }
+  const card = Ids.verify(id);
+  if (page?.some((m) => m.author.bot && m.components?.some((row) => row.components?.some((b) => b.custom_id === card)))) {
+    await cardShown(d, r, id, r.correction);
+    return;
+  }
+  await showCard(d, {
+    reply: r, id, name: r.correction_author || r.author_name, correction: r.correction, reference: r.reference, retry: true,
+  });
 }
 
 async function indexNote(d: FeedbackDeps, id: number, question: string, correction: string): Promise<void> {
@@ -331,12 +353,4 @@ async function indexNote(d: FeedbackDeps, id: number, question: string, correcti
   } catch (err) {
     log("note_index_failed", { id, error: String(err) });
   }
-}
-
-async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
-  if (r.correction_id === null || r.correction === null) return;
-  spend(d, 1, 1); // the card; the reply's new state, or the failed attempt
-  await showCard(d, {
-    reply: r, id: r.correction_id, name: r.correction_author || r.author_name, correction: r.correction, reference: r.reference, retry: true,
-  });
 }

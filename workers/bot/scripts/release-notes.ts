@@ -8,7 +8,7 @@
 // if GitHub can't be read it writes an empty list, and the changes are announced on a later deploy.
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { extractNote, type ReleaseItem } from "../src/releaseNotes.ts";
+import { extractNote, type ReleaseNotesFile } from "../src/releaseNotes.ts";
 
 const OUT = "workers/bot/src/release-notes.json";
 const MAX_ITEMS = 20;
@@ -34,7 +34,7 @@ interface Pull {
 
 const MAX_PAGES = 5;
 
-async function collect(): Promise<ReleaseItem[]> {
+async function collect(): Promise<ReleaseNotesFile> {
   const repo = process.env.GITHUB_REPOSITORY;
   const token = process.env.GITHUB_TOKEN;
   if (!repo || !token) throw new Error("GITHUB_REPOSITORY and GITHUB_TOKEN are needed");
@@ -51,23 +51,25 @@ async function collect(): Promise<ReleaseItem[]> {
     if (batch.length < 100 || Date.parse(batch.at(-1)!.updated_at) < cutoff) break;
   }
   const head = process.env.GITHUB_SHA || "HEAD";
-  const all = pulls
-    .filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head))
+  const merged = pulls.filter((p) => p.merged_at && Date.parse(p.merged_at) >= cutoff && p.merge_commit_sha && isAncestor(p.merge_commit_sha, head));
+  const silent: number[] = [];
+  const all = merged
     .flatMap((p) => {
       const note = extractNote(p.body);
+      if (!note) silent.push(p.number);
       return note ? [{ number: p.number, mergedAt: p.merged_at!, note }] : [];
     })
     .sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
   const cut = all.slice(MAX_ITEMS);
   if (cut.length) console.log(`::warning::Only the ${MAX_ITEMS} newest notes are bundled; any of these not announced yet won't be: ${cut.map((i) => `#${i.number}`).join(", ")}`);
-  return all.slice(0, MAX_ITEMS);
+  return { items: all.slice(0, MAX_ITEMS), silent };
 }
 
-let items: ReleaseItem[] = [];
+let file: ReleaseNotesFile = { items: [] };
 try {
-  items = await collect();
+  file = await collect();
 } catch (err) {
   console.log(`::warning::Release notes not collected, nothing will be announced this time: ${String(err)}`);
 }
-writeFileSync(OUT, JSON.stringify({ items }, null, 2) + "\n");
-console.log(`Bundled ${items.length} release note(s): ${items.map((i) => `#${i.number}`).join(", ") || "none"}`);
+writeFileSync(OUT, JSON.stringify(file, null, 2) + "\n");
+console.log(`Bundled ${file.items.length} release note(s): ${file.items.map((i) => `#${i.number}`).join(", ") || "none"}`);

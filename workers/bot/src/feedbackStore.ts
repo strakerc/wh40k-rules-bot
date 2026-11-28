@@ -59,7 +59,8 @@ export interface FeedbackStore {
   markReactionsChecked(answerId: string, at: string): Promise<void>;
   /** Replies not sorted yet, and corrections whose review card still has to be shown (fewer than maxAttempts failures). */
   unsortedReplies(limit: number, maxAttempts: number): Promise<ReplyToSort[]>;
-  markReply(messageId: string, kind: ReplyKind, at: string, correctionId?: number): Promise<void>;
+  /** false if the reply is gone (its author asked to be forgotten). */
+  markReply(messageId: string, kind: ReplyKind, at: string, correctionId?: number): Promise<boolean>;
   /** Marks every unsorted reply with no text (the Message Content intent is off) as unreadable. One query. */
   markEmptyRepliesUnreadable(at: string): Promise<void>;
   /** Counts a failed attempt to sort a reply; returns the attempts so far. */
@@ -71,12 +72,14 @@ export interface FeedbackStore {
 }
 
 /** posting: the post is being sent. Treated as done, so a run that dies mid-post can lose a post but never repeat one. */
-export type ReleaseStatus = "posting" | "announced" | "dry_run" | "failed" | "given_up";
+export type ReleaseStatus = "posting" | "announced" | "dry_run" | "failed" | "given_up" | "silent";
 
 export interface ReleaseStore {
   releaseStatus(prNumbers: number[]): Promise<Map<number, { status: ReleaseStatus; attempts: number }>>;
   /** Titles and opening lines of recent posts, newest first, so new posts don't repeat them. */
   recentReleasePosts(limit: number): Promise<{ title: string; opening: string }[]>;
+  /** Records changes with nothing to announce (keeps any status they already have). */
+  markSilent(prNumbers: number[], at: string): Promise<void>;
   /** Marks the changes as being posted, before the post is sent. */
   markPosting(prNumbers: number[], at: string): Promise<void>;
   recordReleases(prNumbers: number[], r: { status: "announced" | "dry_run"; title: string; opening: string; messageId: string | null; at: string }): Promise<void>;
@@ -183,7 +186,7 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
     },
 
     async markReply(messageId, kind, at, correctionId) {
-      await db
+      const res = await db
         // A correction whose card still has to be shown starts its own count of attempts.
         .prepare(
           `UPDATE bot_replies SET kind = ?2, classified_at = ?3, correction_id = ?4,
@@ -192,6 +195,7 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
         )
         .bind(messageId, kind, at, correctionId ?? null)
         .run();
+      return (res.meta.changes ?? 0) > 0;
     },
 
     async markEmptyRepliesUnreadable(at) {
@@ -237,8 +241,9 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
     async recentReleasePosts(limit) {
       const { results } = await db
         .prepare(
-          `SELECT title, opening FROM bot_releases WHERE title IS NOT NULL AND status IN ('announced', 'dry_run')
-           GROUP BY title ORDER BY MAX(updated_at) DESC LIMIT ?1`,
+          // With MAX() in the columns, SQLite takes opening from the newest row of each title.
+          `SELECT title, opening, MAX(updated_at) AS latest FROM bot_releases WHERE title IS NOT NULL AND status IN ('announced', 'dry_run')
+           GROUP BY title ORDER BY latest DESC LIMIT ?1`,
         )
         .bind(limit)
         .all<{ title: string; opening: string | null }>();
@@ -246,6 +251,13 @@ export function d1FeedbackStore(db: D1Database): FeedbackStore & ReleaseStore {
     },
 
     // One statement per call whatever the number of changes (the list goes in as JSON), so each costs one query.
+    async markSilent(prNumbers, at) {
+      await db
+        .prepare("INSERT OR IGNORE INTO bot_releases (pr_number, status, attempts, updated_at) SELECT value, 'silent', 0, ?2 FROM json_each(?1)")
+        .bind(JSON.stringify(prNumbers), at)
+        .run();
+    },
+
     async markPosting(prNumbers, at) {
       await db
         .prepare(

@@ -11,6 +11,11 @@ export interface ReleaseItem {
 
 export interface ReleaseNotesFile {
   items: ReleaseItem[];
+  /**
+   * Merged changes with nothing to announce. Recorded as silent once live, so a note added to the PR
+   * afterwards is never announced: only what was written when the change went live counts.
+   */
+  silent?: number[];
 }
 
 export const NOTE_HEADING = "What will members notice?";

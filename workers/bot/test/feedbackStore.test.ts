@@ -74,6 +74,8 @@ describe("d1FeedbackStore", () => {
     await store.recordReleases([9, 10], { status: "announced", title: "Read the Whole Datasheet", opening: "Dave.", messageId: "m1", at: "t" });
     expect((await store.releaseStatus([9, 10])).get(10)).toEqual({ status: "announced", attempts: 0 });
     expect(await store.recentReleasePosts(5)).toEqual([{ title: "Read the Whole Datasheet", opening: "Dave." }]);
+    await store.markSilent([10, 11], "t");
+    expect(await store.releaseStatus([10, 11])).toEqual(new Map([[10, { status: "announced", attempts: 0 }], [11, { status: "silent", attempts: 0 }]]));
   });
 
   it("holds the lock until it is released by its holder or expires", async () => {

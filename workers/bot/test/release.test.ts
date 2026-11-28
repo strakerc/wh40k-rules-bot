@@ -119,6 +119,9 @@ class MemoryReleaseStore implements ReleaseStore {
   async recentReleasePosts() {
     return [...this.rows.values()].filter((r) => r.title).map((r) => ({ title: r.title!, opening: r.opening ?? "" }));
   }
+  async markSilent(prs: number[]) {
+    for (const n of prs) if (!this.rows.has(n)) this.rows.set(n, { status: "silent", attempts: 0 });
+  }
   async markPosting(prs: number[]) {
     for (const n of prs) this.rows.set(n, { ...this.rows.get(n), status: "posting", attempts: this.rows.get(n)?.attempts ?? 0 });
   }
@@ -226,6 +229,17 @@ describe("announceReleases", () => {
     expect(f.store.rows.get(8)?.status).toBe("posting");
     expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
     expect(f.posts).toHaveLength(1);
+  });
+
+  it("never announces a note added to a silent change after it went live", async () => {
+    const f = releaseDeps({ items: [], silent: [7] });
+    expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
+    expect(f.store.rows.get(7)?.status).toBe("silent");
+    // The PR is edited later and the next deploy bundles a note for it.
+    f.d.items = [{ number: 7, mergedAt: "2026-11-26T00:00:00Z", note: "<@123456789012345678> is a fool." }];
+    f.d.silent = [];
+    expect(await announceReleases(f.d)).toEqual({ status: "nothing" });
+    expect(f.posts).toEqual([]);
   });
 
   it("records a dry run so turning posting on later doesn't replay old changes", async () => {
