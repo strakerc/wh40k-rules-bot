@@ -35,7 +35,10 @@ const warn = (line: string) => {
 // Mission summaries first (at most daily). A failure here never stops the rules PDFs.
 let cards = new Map<string, Card>();
 let missions = "";
-try {
+// Off until the ingest Worker that ignores these rows is deployed; otherwise its feed
+// comparison would report every mission card as "removed" in the Discord changelog.
+if (process.env.RAPID_INGRESS !== "on") missions = "- Rapid Ingress missions: switched off\n";
+else try {
   const checked = await checkRapidIngress(restCardStore(cf), { force: force === "all", log: (line) => console.log(oneLine(line)) });
   cards = checked.cards;
   const r = checked.report;
