@@ -59,6 +59,8 @@ describe("lore slang in the glossary", () => {
     }), f.deps);
     expect((await body(await lookup("Night Lords"))).data.content).toBe("**Night Lords** is an army I know, played as Chaos Space Marines.");
     expect((await body(await lookup("Heretic Astartes"))).data.content).toMatch(/^\*\*Heretic Astartes\*\* = traitor Space Marines/);
+    // Only the army's name itself, not any text that mentions an army.
+    expect((await body(await lookup("Ultramarines Lieutenant thing"))).data.content).toContain("I don't know");
   });
 
   it("knows the traitor Legions as Chaos Space Marines", () => {
@@ -115,6 +117,15 @@ describe("lore for answers", () => {
     expect(ids("History of Nurgle")[0]).toBe("nurgle");
     expect(ids("Why do Khorne Daemons hate Slaanesh Daemons?")[0]).toBe("khorne-slaanesh");
     expect(ids("Khorne Vs Slaanesh lore")[0]).toBe("khorne-slaanesh");
+    expect(ids("Hatred of Khorne?")[0]).toBe("khorne");
+    expect(ids("what's the story with the followers of nurgle?")[0]).toBe("nurgle");
+  });
+
+  it("reads gods in rules questions as the units and keywords they mostly are", () => {
+    expect(ids("can bloodletters of khorne fight daemonettes of slaanesh first?")).toEqual([]);
+    expect(ids("Can a KHORNE unit and a SLAANESH unit be in the same detachment?")).toEqual([]);
+    expect(ids("Can a Chaos Undivided Daemon Prince take this enhancement?")).toEqual([]);
+    expect(ids("Do Bloodletters of the Blood God get +1 to wound?")).toEqual([]);
     expect(ids("Chaos Daemons lore")).toEqual(["chaos-gods"]);
   });
 
@@ -158,6 +169,9 @@ describe("lore for answers", () => {
     expect(citedKeys("Nothing cited.", ["L7"], ctx.lore!)).toEqual([]);
     // Saved without the lore, so its citation says what it was.
     expect(storedAnswerText("Yes [S1]. Prospero burned [L1, L2].")).toBe("Yes [S1]. Prospero burned (background lore, not rules).");
+    expect(storedAnswerText("Yes [S1, L1]. Then [L1–L2], [N1 and L3]. Not [L1 is fun].")).toBe(
+      "Yes [S1] (background lore, not rules). Then (background lore, not rules), [N1] (background lore, not rules). Not [L1 is fun].",
+    );
     const body = renderAnswer("a1", { answer: "Old grudge [L1].", sourceKeys: [], noteKeys: [], loreKeys: ["L1"], confidence: "high", model: "m" }, ctx);
     const embed = (body.embeds as any[])[0];
     expect(embed.description).toBe("Old grudge ([lore: Thousand Sons vs Space Wolves](https://warhammer40k.fandom.com/wiki/Battle_of_Prospero)).");

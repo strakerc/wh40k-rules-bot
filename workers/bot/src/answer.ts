@@ -152,7 +152,13 @@ export async function askClaude(
  * a rules citation to whoever reads the answer later (feedback sorting, the sheet).
  */
 export function storedAnswerText(answer: string): string {
-  return answer.replace(/\[\s*L\d+(?:\s*(?:[,;&]|and)\s*L\d+)*\s*\]/g, "(background lore, not rules)");
+  // Brackets holding citations only: keys joined by commas, "and", dashes or "to" ("[S1, L1]", "[L1–L2]").
+  const CITATIONS = /^\s*[SNL]\d+(?:\s*(?:[,;&–—-]|and|to)\s*[SNL]\d+)*\s*$/;
+  return answer.replace(/\[([^[\]]{1,200})\]/g, (run, inner: string) => {
+    if (!/\bL\d+\b/.test(inner) || !CITATIONS.test(inner)) return run;
+    const rules = [...inner.matchAll(/\b[SN]\d+\b/g)].map((m) => m[0]);
+    return `${rules.length ? `[${rules.join(", ")}] ` : ""}(background lore, not rules)`;
+  });
 }
 
 /** Ids that exist and were either listed in the JSON or cited inline; made-up ids are dropped. */

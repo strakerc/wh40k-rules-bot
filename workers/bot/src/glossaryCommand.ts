@@ -14,7 +14,7 @@ import {
   truncate,
   type Interaction,
 } from "./discord";
-import { checkMemberTerm, factionName, Glossary, meaningKey, resolveFaction, termKey, type GlossaryEntry } from "./glossary";
+import { checkMemberTerm, factionName, Glossary, meaningKey, resolveFaction, resolveFactionByName, termKey, type GlossaryEntry } from "./glossary";
 import { TERMS_PER_DAY, toEntry, type GlossaryStore } from "./glossaryStore";
 import { escapeMarkdown, renderTermAdded } from "./render";
 
@@ -73,7 +73,7 @@ async function lookup(i: Interaction, deps: GlossaryDeps): Promise<Response> {
   });
   if (!found.length) {
     // An army's own name isn't shorthand, and can't be added as one.
-    const army = resolveFaction(term);
+    const army = resolveFactionByName(term);
     if (army) {
       const parent = army.parent ? factionName(army.parent) : null;
       return ephemeral(`**${escapeMarkdown(army.name)}** is an army I know${parent ? `, played as ${escapeMarkdown(parent)}` : ""}.`);

@@ -49,7 +49,7 @@ export const LORE: LoreEntry[] = [
     jab: "four gods who agree on nothing except that everyone else should suffer",
     page: "Chaos_Gods",
     sides: [[KHORNE, TZEENTCH, NURGLE, SLAANESH, "chaos-daemons"]],
-    triggers: ["Chaos Gods", "Ruinous Powers", "Dark Gods", "Chaos Undivided", "Great Game"],
+    triggers: ["Chaos Gods", "Ruinous Powers", "Dark Gods", "Great Game"],
   },
   {
     id: "khorne",
@@ -167,11 +167,13 @@ export const LORE: LoreEntry[] = [
   },
 ];
 
-/** What a question wants when it asks about the story rather than the rules. */
-// Words of the story, not of the rules. Not "enemy" (nearly every rules question has an enemy unit in it), and not
-// "tell me about" or "background", which ask about rules just as often.
-// Nor "hate": "I hate how this rule works" is a rules question.
-const LORE_CUE = /\b(?:lore|fluff|story|stories|history|rival(?:s|ry|ries)?|hatred|feuds?|grudges?|beef)\b/i;
+/**
+ * What a question says when it asks about the story rather than the rules. Not "enemy" (nearly every rules question
+ * has an enemy unit in it), not "background" (it asks about rules just as often), and "hate" or "fear" only in a
+ * why- or who-question: "I hate how this rule works" is a rules question. "Tell me about" asks about rules too, but
+ * then only an army or god it names (never one inside a unit or rule name) brings in lore.
+ */
+const LORE_CUE = /\b(?:lore|fluff|story|stories|history|rival(?:s|ry|ries)?|hatred|feuds?|grudges?|beef|tell me about)\b|\b(?:why|who)\b[^?]{0,200}?\b(?:hate[sd]?|fears?|feared)\b/i;
 
 /** Most lore given to one answer, so it can never crowd the rules out. */
 export const MAX_LORE = 3;
@@ -182,46 +184,45 @@ function phrase(words: string[]): RegExp {
 }
 
 const GODS = GOD_NAMES.map(([key, names]) => ({ key, re: new RegExp(phrase(names).source, "giu") }));
-const TRIGGERS = new Map(LORE.filter((e) => e.triggers?.length).map((e) => [e.id, phrase(e.triggers!)]));
+const TRIGGERS = new Map(LORE.filter((e) => e.triggers?.length).map((e) => [e.id, new RegExp(phrase(e.triggers!).source, "giu")]));
 
 /**
- * The god's name is part of a unit or rule's name: "Mark of Khorne", "Pink Horrors of Tzeentch", "Khorne Berzerkers",
- * "Khorne Lord of Skulls". Those questions are about the rules, not the god.
+ * The god's name is part of a unit, rule or keyword: "Mark of Khorne", "Bloodletters of the Blood God",
+ * "Khorne Berzerkers", "a KHORNE unit". Those are about the rules, not the god.
  */
 function inName(text: string, start: number, end: number): boolean {
-  const before = OF_NAME.exec(text.slice(0, start));
-  return (!!before && !STORY_WORDS.test(before[1]!)) || UNIT_AFTER.test(text.slice(end));
+  return RULE_BEFORE.test(text.slice(0, start)) || RULE_AFTER.test(text.slice(end));
 }
-// A capitalised word before "of": a unit or rule name ("Bloodletters of Khorne"), unless the word asks about the
-// story ("Lore of Tzeentch", "History of Nurgle").
-const OF_NAME = /(?<![\p{L}\p{N}])(\p{Lu}[\p{L}'’-]*)\s+of\s+(?:the\s+)?$/u;
-const STORY_WORDS = /^(?:lore|history|story|fluff|legend|legends|origins?|tales?)$/i;
-const UNIT_AFTER = /^(?:['’]s)?\s+(?:berzerkers?|lords?\s+of\s+skulls|daemon\s+princes?|juggernauts?|chosen|legionaries|terminators?|possessed|sorcerers?|helbrutes?|defilers?)(?![\p{L}\p{N}])/iu;
+// Known rule and unit names only, in any case, so "the lore of Khorne" and "followers of Nurgle" still name the god.
+const RULE_BEFORE = /(?<![\p{L}\p{N}])(?:mark|icon|blessings?|gifts?|favou?red|heralds?|daemon\s+princes?|exalted\s+champions?|bloodletters|bloodcrushers|flesh\s+hounds|horrors|flamers|screamers|plaguebearers|nurglings|plague\s+drones|daemonettes|seekers|fiends)\s+of\s+(?:the\s+)?$/iu;
+const RULE_AFTER = /^(?:['’]s)?\s+(?:berzerkers?|lords?\s+of\s+skulls|daemon\s+princes?|juggernauts?|chosen|legionaries|terminators?|possessed|sorcerers?|helbrutes?|defilers?|units?|models?|keywords?|characters?|detachments?)(?![\p{L}\p{N}])/iu;
 
-/** The armies and gods a piece of text names, as the keys lore entries use. */
-function keysIn(text: string, glossary: Glossary): Set<string> {
-  const keys = new Set(glossary.factionsIn(text).map((f) => f.key));
-  for (const g of GODS) {
-    if ([...text.matchAll(g.re)].some((m) => !inName(text, m.index, m.index + m[0].length))) keys.add(g.key);
-  }
-  return keys;
+function named(re: RegExp, text: string): boolean {
+  return [...text.matchAll(re)].some((m) => !inName(text, m.index, m.index + m[0].length));
+}
+
+/** The armies a piece of text names, as the keys lore entries use. */
+function armiesIn(text: string, glossary: Glossary): Set<string> {
+  return new Set(glossary.factionsIn(text).map((f) => f.key));
 }
 
 /**
  * The lore that fits a question, most fitting first: entries the question names outright (Prospero, the Blood God),
- * feuds whose both sides it names, and, when it asks about the story, anything about an army or god it names.
+ * feuds whose both armies it names, and, when it asks about the story, anything about an army or god it names.
+ * Gods count only in a question about the story: in rules questions their names are mostly units and keywords.
  * A plain rules question about one army gets none.
  */
 export function loreFor(question: string, glossary: Glossary = Glossary.builtin): LoreEntry[] {
-  const keys = keysIn(question, glossary);
   const cue = LORE_CUE.test(question);
+  const keys = armiesIn(question, glossary);
+  if (cue) for (const g of GODS) if (named(g.re, question)) keys.add(g.key);
   return LORE.flatMap((e, order) => {
     const sidesHit = e.sides.filter((s) => s.some((k) => keys.has(k))).length;
-    const named = TRIGGERS.get(e.id)?.test(question) ?? false;
+    const outright = TRIGGERS.has(e.id) && named(TRIGGERS.get(e.id)!, question);
     const feud = e.sides.length > 1 && sidesHit === e.sides.length;
-    if (!named && !feud && !(cue && sidesHit)) return [];
+    if (!outright && !feud && !(cue && sidesHit)) return [];
     // On a tie the narrower entry first: "the lore of Khorne" wants Khorne before the overview of all four gods.
-    return [{ e, score: (named ? 4 : 0) + (feud ? 2 : 0) + sidesHit, width: e.sides.flat().length, order }];
+    return [{ e, score: (outright ? 4 : 0) + (feud ? 2 : 0) + sidesHit, width: e.sides.flat().length, order }];
   })
     .sort((a, b) => b.score - a.score || a.width - b.width || a.order - b.order)
     .slice(0, MAX_LORE)
@@ -247,7 +248,7 @@ const MAX_JABS = 5;
  */
 export function loreJabs(cast: LoreCast[]): string[] {
   // Each side lists its god's legion too, so a World Eaters player is on Khorne's side.
-  const playing = cast.map((c) => keysIn(c.armies ?? "", Glossary.builtin));
+  const playing = cast.map((c) => armiesIn(c.armies ?? "", Glossary.builtin));
   const lines = LORE.flatMap((e, order) => {
     const players = e.sides.map((s) => new Set(playing.flatMap((keys, i) => (s.some((k) => keys.has(k)) ? [i] : []))));
     if (!players.some((p) => p.size)) return [];

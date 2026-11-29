@@ -398,7 +398,8 @@ export class Glossary {
   }
 }
 
-function resolveFactionByName(input: string): Faction | null {
+/** The army whose name (or one of its other names) this is, exactly: "Night Lords", "Imperial Guard". */
+export function resolveFactionByName(input: string): Faction | null {
   const k = termKey(input);
   return FACTIONS.find((f) => termKey(f.name) === k || f.key === k || f.names.some((n) => termKey(n) === k)) ?? null;
 }
