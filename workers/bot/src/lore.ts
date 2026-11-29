@@ -20,8 +20,8 @@ export interface LoreEntry {
   page: string;
   /**
    * Who it is about, as faction keys from glossaryData.ts or "god:<name>". A feud has two sides; a god or an
-   * overview has one. Chaos Daemons are on every god's side but no feud's: one army that serves all four gods
-   * isn't either side of their quarrels.
+   * overview has one. Chaos Daemons serve all four gods, so they are on the overview's side only: not one god's,
+   * and not either side of the gods' feuds.
    */
   sides: string[][];
   /** Names that bring it into an answer on their own (a battle, an epithet), matched as whole words. */
@@ -57,7 +57,7 @@ export const LORE: LoreEntry[] = [
     text: "Khorne, the Blood God, is the oldest and strongest Chaos God: war, rage and killing, but also a brutal sense of martial honour. Khorne wants blood and skulls, not suffering, and has no time for sorcery or scheming. The World Eaters, Khorne Berzerkers, Bloodletters and Bloodthirsters are his.",
     jab: "Khorne cares where the blood comes from, not whose it is",
     page: "Khorne",
-    sides: [[KHORNE, "world-eaters", "chaos-daemons"]],
+    sides: [[KHORNE, "world-eaters"]],
     triggers: ["Blood God"],
   },
   {
@@ -66,7 +66,7 @@ export const LORE: LoreEntry[] = [
     text: "Tzeentch, the Changer of Ways, is the Chaos God of change, ambition, sorcery and endless plots, and feeds on hope. Every scheme is said to be part of a bigger one, and Tzeentch is usually the one who brokers the rare times the gods work together. The Thousand Sons, Pink and Blue Horrors and Lords of Change are his.",
     jab: "everything went just as Tzeentch planned, including this",
     page: "Tzeentch",
-    sides: [[TZEENTCH, "thousand-sons", "chaos-daemons"]],
+    sides: [[TZEENTCH, "thousand-sons"]],
     triggers: ["Changer of Ways", "Architect of Fate"],
   },
   {
@@ -75,7 +75,7 @@ export const LORE: LoreEntry[] = [
     text: "Nurgle, Grandfather Nurgle or the Plague God, is the Chaos God of disease, decay and rebirth, and feeds on despair. He dotes on his followers like a rotting grandparent, and his gifts let them shrug off pain. The Death Guard, Plaguebearers and Great Unclean Ones are his.",
     jab: "Grandfather Nurgle loves everyone, which is the problem",
     page: "Nurgle",
-    sides: [[NURGLE, "death-guard", "chaos-daemons"]],
+    sides: [[NURGLE, "death-guard"]],
     triggers: ["Plague God", "Grandfather Nurgle", "Papa Nurgle", "Grandpa Nurgle"],
   },
   {
@@ -84,7 +84,7 @@ export const LORE: LoreEntry[] = [
     text: "Slaanesh, the Dark Prince (She Who Thirsts to the Aeldari), is the youngest Chaos God: pleasure, pain, excess and the pursuit of perfection. Slaanesh was born from the decadence of the ancient Aeldari empire. The Emperor's Children, Daemonettes and Keepers of Secrets are its own.",
     jab: "Slaanesh wants it perfect, and then a bit more than perfect",
     page: "Slaanesh",
-    sides: [[SLAANESH, "emperors-children", "chaos-daemons"]],
+    sides: [[SLAANESH, "emperors-children"]],
     triggers: ["Dark Prince", "Prince of Pleasure", "She Who Thirsts"],
   },
   {
@@ -170,7 +170,8 @@ export const LORE: LoreEntry[] = [
 /** What a question wants when it asks about the story rather than the rules. */
 // Words of the story, not of the rules. Not "enemy" (nearly every rules question has an enemy unit in it), and not
 // "tell me about" or "background", which ask about rules just as often.
-const LORE_CUE = /\b(?:lore|fluff|story|stories|history|rival(?:s|ry|ries)?|hate[sd]?|hatred|feuds?|grudges?|beef)\b/i;
+// Nor "hate": "I hate how this rule works" is a rules question.
+const LORE_CUE = /\b(?:lore|fluff|story|stories|history|rival(?:s|ry|ries)?|hatred|feuds?|grudges?|beef)\b/i;
 
 /** Most lore given to one answer, so it can never crowd the rules out. */
 export const MAX_LORE = 3;
@@ -188,9 +189,11 @@ const TRIGGERS = new Map(LORE.filter((e) => e.triggers?.length).map((e) => [e.id
  * "Khorne Lord of Skulls". Those questions are about the rules, not the god.
  */
 function inName(text: string, start: number, end: number): boolean {
-  // A capitalised word before "of" ("Mark of"), not "the lore of Khorne".
-  return /(?<![\p{L}\p{N}])\p{Lu}\p{L}*\s+of\s+$/u.test(text.slice(0, start)) || /^(?:['’]s)?\s+\p{Lu}/u.test(text.slice(end));
+  return RULE_BEFORE.test(text.slice(0, start)) || UNIT_AFTER.test(text.slice(end));
 }
+// Only known rule and unit names, so "the lore of Khorne" and "Khorne Daemons" still name the god.
+const RULE_BEFORE = /(?<![\p{L}\p{N}])(?:mark|icon|blessings?|gifts?|favou?red|herald|daemon\s+princes?)\s+of\s+(?:the\s+)?$/iu;
+const UNIT_AFTER = /^(?:['’]s)?\s+(?:berzerkers?|lords?\s+of\s+skulls|daemon\s+princes?|juggernauts?|chosen|legionaries|terminators?|possessed|sorcerers?|helbrutes?|defilers?)(?![\p{L}\p{N}])/iu;
 
 /** The armies and gods a piece of text names, as the keys lore entries use. */
 function keysIn(text: string, glossary: Glossary): Set<string> {

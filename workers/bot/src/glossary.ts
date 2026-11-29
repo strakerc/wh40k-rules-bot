@@ -2,7 +2,7 @@
 // member meant. Built-in terms live in glossaryData.ts; members add their own with /glossary add, and moderators
 // verify or reject those like corrections.
 
-import { COMMON_WORDS, FACTIONS, GROUPS, type Faction, type TermKind } from "./glossaryData";
+import { COMMON_WORDS, FACTIONS, GROUPS, NAME_MEANINGS, type Faction, type TermKind } from "./glossaryData";
 
 export interface GlossaryEntry {
   term: string;
@@ -162,7 +162,7 @@ const NAMES: { re: RegExp; faction: string }[] = FACTIONS.flatMap((f) => f.names
  */
 const NAME_ENTRIES: GlossaryEntry[] = FACTIONS.flatMap((f) =>
   // Not the army's own name in another number ("Space Marine"): looking that up lists the army's shorthand instead.
-  f.names.filter((n) => !termForms(n).some((k) => termForms(f.name).includes(k))).map((n) => ({ term: n, meaning: f.name, kind: "army" as const, factions: [f.key], source: "builtin" as const })),
+  f.names.filter((n) => !termForms(n).some((k) => termForms(f.name).includes(k))).map((n) => ({ term: n, meaning: NAME_MEANINGS[termKey(n)] ?? f.name, kind: "army" as const, factions: [f.key], source: "builtin" as const })),
 );
 
 /** The faction and its main army (Blood Angels → Space Marines too). */

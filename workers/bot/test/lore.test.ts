@@ -21,7 +21,10 @@ describe("lore slang in the glossary", () => {
     expect(meanings("the Emperor's Finest")).toEqual([["Emperor's Finest", ["Space Marines"]]]);
     // An army name (and the keyword every traitor Legion shares): looked up, never spelled out as one army.
     expect(meanings("Heretic Astartes")).toEqual([]);
-    expect(Glossary.builtin.lookup("Heretic Astartes").map((e) => e.meaning)).toEqual(["Chaos Space Marines"]);
+    expect(Glossary.builtin.lookup("Heretic Astartes").map((e) => e.meaning)).toEqual([
+      "traitor Space Marines: Chaos Space Marines, and the Faction keyword Death Guard, Thousand Sons, World Eaters and Emperor's Children units share",
+    ]);
+    expect(Glossary.builtin.lookup("Imperial Guard").map((e) => e.meaning)).toEqual(["Astra Militarum"]);
     expect(Glossary.builtin.lookup("Space Marines")).toEqual([]);
     expect(meanings("WAAAGH!")[0]![1]![0]).toMatch(/^Waaagh! \(the Ork army rule/);
     expect(meanings("Blood God vs She Who Thirsts")).toEqual([["Blood God", ["Khorne"]], ["She Who Thirsts", ["Slaanesh (the Aeldari name)"]]]);
@@ -30,7 +33,7 @@ describe("lore slang in the glossary", () => {
 
   it("keeps lore slang out of the rules search, but rules terms like Waaagh in it", () => {
     expect(Glossary.builtin.expand("Do mon-keigh PBs get FNP?").text).toBe("Do mon-keigh PBs (Plaguebearers) get FNP (Feel No Pain)?");
-    expect(Glossary.builtin.expand("When can I call a Waaagh?").text).toMatch(/Waaagh \(Waaagh! \(the Ork army rule/);
+    expect(Glossary.builtin.expand("When can I call a Waaagh?").text).toBe("When can I call a Waaagh (Waaagh! (the Ork army rule))?");
     // Claude still hears what it means, marked as slang.
     const ctx: Context = { sources: [], notes: [], terms: Glossary.builtin.find("Are mon-keigh tasty?") };
     expect(buildUserMessage("Are mon-keigh tasty?", ctx)).toContain('- "mon-keigh": humans (the Aeldari slur for humans and other races they think lesser), lore slang');
@@ -84,6 +87,15 @@ describe("lore for answers", () => {
     expect(ids("Tell me about Lone Operative on a Khorne Lord of Skulls, and its history")).toEqual([]);
     expect(ids("Does Mark of Khorne have a history with the Blessings of Khorne rule?")).toEqual([]);
     expect(ids("What's the lore of Khorne?")[0]).toBe("khorne");
+    expect(ids("I hate how Space Wolves Thunderwolves work, do they get cover?")).toEqual([]);
+  });
+
+  it("still hears a god named in a lore question", () => {
+    expect(ids("Lore of Tzeentch?")[0]).toBe("tzeentch");
+    expect(ids("History of Nurgle")[0]).toBe("nurgle");
+    expect(ids("Why do Khorne Daemons hate Slaanesh Daemons?")[0]).toBe("khorne-slaanesh");
+    expect(ids("Khorne Vs Slaanesh lore")[0]).toBe("khorne-slaanesh");
+    expect(ids("Chaos Daemons lore")).toEqual(["chaos-gods"]);
   });
 
   it("never gives more than a few entries", () => {
@@ -142,9 +154,8 @@ describe("lore for the announcer", () => {
     // One member playing both sides isn't a feud in the cast.
     expect(loreJabs([{ name: "Al", armies: "World Eaters, Emperor's Children" }]).join("\n")).not.toContain("both sides");
     expect(loreJabs([{ name: "Al", armies: "Necrons" }])).toEqual([]);
-    // Daemons serve all four gods, so they get the gods but no side of the gods' feuds.
-    const daemons = loreJabs([{ name: "Bo", armies: "Chaos Daemons" }]);
-    expect(daemons.map((l) => l.split(":")[0])).toEqual(["- The Chaos Gods", "- Khorne", "- Tzeentch", "- Nurgle", "- Slaanesh"]);
+    // Daemons serve all four gods, so they get the gods together but no side of the gods' feuds.
+    expect(loreJabs([{ name: "Bo", armies: "Chaos Daemons" }]).map((l) => l.split(":")[0])).toEqual(["- The Chaos Gods"]);
   });
 
   it("puts the lore in the announcement prompt", () => {

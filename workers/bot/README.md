@@ -26,7 +26,7 @@ Members write `Can my PBs...` or `Smurfs vs Custards`. Before searching, the bot
 
 `src/lore.ts` holds a little background story, summarised in our own words from the [Warhammer 40k Fandom wiki](https://warhammer40k.fandom.com): the four Chaos Gods and the old feuds (Khorne vs Slaanesh, Nurgle vs Tzeentch, Thousand Sons vs Space Wolves, Ultramarines vs Word Bearers, Night Lords vs Raven Guard, Aeldari vs Slaanesh, and a few more).
 
-- Answers get up to three entries in a `<lore>` block, only when the question asks about the story (lore, fluff, rivals, hate, history...), names both sides of a feud, or names an entry outright (Prospero, Calth, the Blood God). A plain rules question about one army gets none. Claude is told lore can never decide or change a ruling; it may answer a lore question from it or add one short aside, citing it as `[L1]`, which renders as a link to the wiki page and a "Background lore (not rules)" field.
+- Answers get up to three entries in a `<lore>` block, only when the question asks about the story (lore, fluff, rivals, feuds, history...), names both sides of a feud, or names an entry outright (Prospero, Calth, the Blood God). A plain rules question about one army gets none. Claude is told lore can never decide or change a ruling; it may answer a lore question from it or add one short aside, citing it as `[L1]`, which renders as a link to the wiki page and a "Background lore (not rules)" field.
 - The announcer gets each feud's jab for the armies the cast plays, with feuds whose both sides are in the cast first.
 - Fix or extend it with a PR. Every side must be an army key from `glossaryData.ts` or a `god:` key (tests check).
 

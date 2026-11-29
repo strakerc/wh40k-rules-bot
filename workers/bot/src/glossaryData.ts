@@ -145,6 +145,14 @@ export const FACTIONS: Faction[] = [
   },
 ];
 
+/**
+ * What /glossary lookup says for an army name that means more than the one army. Names are only ever matched in
+ * questions, never spelled out, so this is for lookups alone. Keyed by the lower-case name.
+ */
+export const NAME_MEANINGS: Record<string, string> = {
+  "heretic astartes": "traitor Space Marines: Chaos Space Marines, and the Faction keyword Death Guard, Thousand Sons, World Eaters and Emperor's Children units share",
+};
+
 /** What a term is, so Claude and members can tell an army from a unit or a rules term. */
 export type TermKind = "army" | "unit" | "character" | "rule" | "gear" | "lore";
 
@@ -349,7 +357,7 @@ export const GROUPS: Group[] = [
     // The army rule as well as the battle cry, so it is a rules term and helps the search.
     kind: "rule",
     factions: ["orks"],
-    rows: [["Waaagh", "Waaagh! (the Ork army rule; in the lore, a great Ork war-crusade)"], ["Waagh", "Waaagh! (the Ork army rule; in the lore, a great Ork war-crusade)"], ["Waaaagh", "Waaagh! (the Ork army rule; in the lore, a great Ork war-crusade)"]],
+    rows: [["Waaagh", "Waaagh! (the Ork army rule)"], ["Waagh", "Waaagh! (the Ork army rule)"], ["Waaaagh", "Waaagh! (the Ork army rule)"]],
   },
 
   // ---- General game terms ----
