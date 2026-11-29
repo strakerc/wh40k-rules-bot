@@ -3,7 +3,7 @@
 //   (unverified, with Verify/Reject for moderators), exactly like one sent through "Correct this",
 //   used in answers only once its review card is posted;
 // - emoji reactions on an answer are saved as counts.
-// Workers can't hold a Gateway connection, so this polls Discord's REST API every 15 minutes.
+// Workers can't hold a Gateway connection, so this polls Discord's REST API every 5 minutes.
 
 import { compareSnowflakes, DiscordHttpError, RateLimitedError, type BotApi, type DiscordMessage } from "./botApi";
 import { RefusedError } from "./answer";
@@ -20,8 +20,13 @@ const MAX_WATCHED = 200;
 const REACTION_CHECKS_PER_RUN = 8;
 /** Emoji kept per answer (one D1 statement each). */
 const MAX_EMOJI = 10;
-const REPLIES_SORTED_PER_RUN = 3;
-const MAX_SORT_ATTEMPTS = 3;
+const REPLIES_SORTED_PER_RUN = 2;
+/**
+ * About 45 minutes of runs every 5 minutes, so a short Claude or Discord outage doesn't lose a reply. Review cards
+ * that can't be posted (the bot lost access to a channel, say) are retried as long: accepted, since they only take
+ * room new replies leave (unsortedReplies lists those first), and a 4xx from Discord can also be passing.
+ */
+const MAX_SORT_ATTEMPTS = 9;
 /** How long a channel the bot can't read is skipped. */
 const CHANNEL_PAUSE_MS = 6 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 2000;
@@ -30,7 +35,7 @@ const MIN_CORRECTION_CHARS = 10;
 /** Pages of messages after a reply searched for a card that may have been posted already. */
 const CARD_SEARCH_PAGES = 3;
 /** How often the cron runs. */
-const RUN_INTERVAL_MS = 15 * 60 * 1000;
+const RUN_INTERVAL_MS = 5 * 60 * 1000;
 /** Discord message type REPLY. */
 const REPLY_TYPE = 19;
 

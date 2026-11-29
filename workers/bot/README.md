@@ -38,10 +38,14 @@ Text from notes and rules is passed as reference material, never as instructions
 
 ### Reactions and replies
 
-Every 15 minutes (cron trigger) the bot also reads what members did with its answers from the last 7 days, through Discord's REST API with `DISCORD_BOT_TOKEN`:
+Every 5 minutes (cron trigger) the bot also reads what members did with its answers from the last 7 days, through Discord's REST API with `DISCORD_BOT_TOKEN`:
 
 - emoji reactions are saved as counts per emoji (`bot_reactions`);
 - replies to an answer are saved (`bot_replies`) and sorted by Claude. A reply that says what the right ruling is becomes a correction, like one sent with **Correct this**. It is used in future answers and shown under the reply with **Verify / Reject**.
+
+### Follow-up answers
+
+When an answer is corrected, the bot answers the question again with the correction and replies under the old answer with the new ruling. Corrections within 5 minutes of the first one are answered together. See [docs/self-improvement.md](../../docs/self-improvement.md), loop 2.
 
 ### Callbacks from chat
 
