@@ -129,4 +129,14 @@ jobs:
         if: ${{ failure() && steps.health.outputs.rollback == 'true' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npx wrangler rollback --yes --config workers/bot/wrangler.jsonc --message "deploy or health check failed after ${GITHUB_SHA::12}"
+          PREVIOUS: ${{ github.event.before }}
+        run: |
+          npx wrangler rollback --yes --config workers/bot/wrangler.jsonc --message "deploy or health check failed after ${GITHUB_SHA::12}"
+          # Cron triggers aren't part of a version, so the rollback leaves the new schedule: put back the one the
+          # previous code was written for (from the commit before this push, or the one before this commit).
+          # Accepted: that is the restored version's commit unless the push before was rolled back too, and the next
+          # green deploy sets the schedule again. Follow-up jobs already queued reach the old code, which can't read
+          # them; they fail there and are recovered by the cron once a version with follow-ups is live again.
+          git cat-file -e "${PREVIOUS}^{commit}" 2>/dev/null || PREVIOUS=$(git rev-parse HEAD~1)
+          git show "${PREVIOUS}:workers/bot/wrangler.jsonc" > workers/bot/wrangler.rollback.jsonc
+          npx wrangler triggers deploy --config workers/bot/wrangler.rollback.jsonc

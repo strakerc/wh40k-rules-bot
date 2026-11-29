@@ -55,6 +55,17 @@ describe("d1FeedbackStore", () => {
     expect((await store.unsortedReplies(10, 3)).map((r) => r.message_id)).toEqual(["101"]);
   });
 
+  it("lists new replies before review cards waiting for a retry, so stuck cards can't hold up sorting", async () => {
+    const { store, raw } = setup();
+    await store.saveReplies("c1", [reply("101", "u2"), reply("102", "u2")], "102", "t");
+    raw.exec(`INSERT INTO bot_corrections (id, answer_id, question, correction, author_id, author_name, created_at)
+      VALUES (7, 'a1', 'q1', 'Only beyond 12 inches.', 'u2', 'Dave', 't')`);
+    raw.exec("UPDATE bot_replies SET created_at = '2026-11-01' WHERE message_id = '101'");
+    await store.markReply("101", "correction_unshown", "t", 7);
+    expect((await store.unsortedReplies(1, 3)).map((r) => r.message_id)).toEqual(["102"]);
+    expect((await store.unsortedReplies(2, 3)).map((r) => r.message_id)).toEqual(["102", "101"]);
+  });
+
   it("leaves paused channels and deleted answers out of the reaction checks", async () => {
     const { store } = setup();
     const since = "2026-11-21T00:00:00.000Z";

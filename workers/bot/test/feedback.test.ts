@@ -203,7 +203,7 @@ describe("collectFeedback", () => {
 
   it("stops early when the request budget runs out, and carries on next run", async () => {
     // Only the shares kept back for sorting and one reaction check: no room to read a page.
-    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" }, { budget: { requests: 10, queries: 40 } });
+    const f = feedbackDeps({ kind: "agree", correction: "", reference: "" }, { budget: { requests: 7, queries: 40 } });
     f.api.channel = [msg("101", { content: "thanks", message_reference: { message_id: "100" } })];
     const s = await collectFeedback(f.d);
     expect(s).toMatchObject({ stoppedEarly: "budget", replies: 0, reactionsChecked: 1 });
@@ -241,20 +241,21 @@ describe("collectFeedback", () => {
     expect(f.d.budget.requests).toBe(left); // no reply page, no reaction check for that channel
   });
 
-  it("tries a reply again on later runs when Claude fails, and gives up after three tries", async () => {
+  it("tries a reply again on later runs when Claude fails, and gives up after nine tries (about 45 minutes)", async () => {
     const f = feedbackDeps(undefined, { classify: async () => { throw new Error("overloaded"); } });
     f.api.channel = [msg("101", { content: "it's 12 inches", message_reference: { message_id: "100" } })];
     await collectFeedback(f.d);
     expect(f.feedback.replies.get("101")!.kind).toBeUndefined();
     expect(f.feedback.replies.get("101")!.attempts).toBe(1);
-    await collectFeedback(f.d);
-    await collectFeedback(f.d);
-    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "other", attempts: 3 });
+    for (let i = 0; i < 7; i++) await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(f.feedback.replies.get("101")!.kind).toBeUndefined();
+    await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(f.feedback.replies.get("101")).toMatchObject({ kind: "other", attempts: 9 });
   });
 
   it("saves only the replies its database budget allows and starts the next run at the first one left", async () => {
-    // 5 for reading; 31 are kept back for sorting and a reaction check.
-    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 + 31 } });
+    // 5 for reading; 26 are kept back for sorting and a reaction check.
+    const f = feedbackDeps(undefined, { budget: { requests: 40, queries: 5 + 26 } });
     f.api.channel = ["101", "102", "103", "104", "105"].map((id) => msg(id, { content: "x", message_reference: { message_id: "100" } }));
     await collectFeedback(f.d);
     expect([...f.feedback.replies.keys()]).toEqual(["101", "102"]); // 2 reads + 2 replies + the cursor
@@ -366,14 +367,14 @@ describe("collectFeedback", () => {
     expect(f.feedback.replies.get("101")).toMatchObject({ kind: "correction", correctionId: 1 });
   });
 
-  it("stops trying a review card after three failures", async () => {
+  it("stops trying a review card after nine failures", async () => {
     const f = feedbackDeps({ kind: "correction", correction: "Lone Operative only works beyond 12 inches.", reference: "" });
     f.api.postMessage = async () => { throw new DiscordHttpError(403, "Missing Permissions"); };
     f.api.channel = [msg("101", { content: "it's 12\"", message_reference: { message_id: "100" } })];
     await collectFeedback(f.d);
     f.feedback.notes.set(1, { correction: "Lone Operative only works beyond 12 inches.", reference: null, author_name: "Bob" });
-    for (let i = 0; i < 5; i++) await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
-    expect(f.feedback.replies.get("101")!.attempts).toBe(3);
+    for (let i = 0; i < 12; i++) await collectFeedback({ ...f.d, budget: { requests: 40, queries: 40 } });
+    expect(f.feedback.replies.get("101")!.attempts).toBe(9);
   });
 
   it("credits a reply correction by the member's server nickname", async () => {
