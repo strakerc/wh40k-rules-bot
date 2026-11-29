@@ -33,10 +33,13 @@ export async function loreInteraction(i: Interaction, deps: LoreDeps): Promise<R
   const glossary = Glossary.withMemberTerms(rows.filter((t) => t.status === "verified").map(toEntry));
   const found = loreFor(question, glossary, { story: true });
   if (!found.length) {
-    const topics = LORE.map((e) => e.title).join(", ");
+    // Characters are many, so a few of them stand for the rest and the reply stays well inside Discord's limit.
+    const topics = LORE.filter((e) => !e.character).map((e) => e.title);
+    const people = LORE.filter((e) => e.character).map((e) => e.title);
+    const some = people.length ? `, and characters such as ${people.slice(0, 4).join(", ")}` : "";
     const search = `${WIKI}Special:Search?query=${encodeURIComponent(question.slice(0, 200))}`;
     return ephemeral(
-      `I only know a little of the background so far: ${topics}. Try naming one of those, or search the wiki: <${search}>`,
+      `I only know some of the background so far: ${topics.join(", ")}${some}. Try naming one of those, or search the wiki: <${search}>`,
     );
   }
   const isPrivate = option(i, "private") === "true";

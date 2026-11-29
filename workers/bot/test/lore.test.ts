@@ -171,6 +171,29 @@ describe("lore for answers", () => {
     expect(ids("Chaos Daemons lore")).toEqual(["chaos-gods"]);
   });
 
+  it("knows the primarchs by name and epithet, in story questions", () => {
+    expect(ids("Who was Horus?")[0]).toBe("horus");
+    expect(ids("Tell me about Lion El’Jonson")[0]).toBe("lion");
+    expect(ids("What happened to Leman Russ?")[0]).toBe("leman-russ");
+    expect(ids("Why does the Night Haunter fear his visions?")[0]).toBe("konrad-curze");
+    expect(loreFor("Alpharius", Glossary.builtin, { story: true }).map((e) => e.id)).toEqual(["alpharius"]);
+    for (const e of LORE.filter((x) => x.character)) expect(e.triggers?.length, e.id).toBeGreaterThan(0);
+  });
+
+  it("reads a character's name in a rules question as the datasheet", () => {
+    expect(ids("Can Guilliman's aura affect a unit in reserves?")).toEqual([]);
+    expect(ids("Does a Leman Russ Demolisher get +1 to hit?")).toEqual([]);
+    expect(ids("Can Magnus the Red cast two psychic powers?")).toEqual([]);
+    expect(ids("Who is affected by Guilliman's aura?")).toEqual([]);
+    expect(ids("Who is eligible for the Lion's ability?")).toEqual([]);
+  });
+
+  it("puts an army's feuds before its characters", () => {
+    const found = ids("What's the lore of the Word Bearers?");
+    expect(found[0]).toBe("calth");
+    expect(found).toContain("lorgar");
+  });
+
   it("never gives more than a few entries", () => {
     expect(loreFor("Tell me the history of Khorne, Tzeentch, Nurgle and Slaanesh and all their feuds").length).toBe(MAX_LORE);
   });
@@ -271,6 +294,9 @@ describe("/lore", () => {
     const res = await body(await handle(ask("Who is the Emperor's favourite pet?"), fakeDeps().deps));
     expect(res.data.flags).toBe(64);
     expect(res.data.content).toContain("The Chaos Gods");
+    expect(res.data.content).toContain("characters such as The Primarchs");
+    expect(res.data.content).not.toContain("Alpharius");
+    expect(res.data.content.length).toBeLessThan(2000);
     expect(res.data.content).toContain("<https://warhammer40k.fandom.com/wiki/Special:Search?query=Who%20is%20the%20Emperor's%20favourite%20pet%3F>");
   });
 
