@@ -3,7 +3,7 @@
 import { Ids } from "./commands";
 import { truncate, type DiscordMessageBody } from "./discord";
 import type { Answer } from "./answer";
-import type { Context, Note, Source } from "./retrieve";
+import type { Context, Lore, Note, Source } from "./retrieve";
 
 const EMBED_TOTAL_LIMIT = 6000;
 const COLOR = { high: 0x2e8b57, medium: 0xd4a017, low: 0xb22222 } as const;
@@ -46,13 +46,22 @@ function noteTag(n: Note): string {
   return `${n.verified ? "verified correction" : "correction"} by ${linkText(n.authorName, 40)}`;
 }
 
+/** Lore is background from the fan wiki, so its label always says so. */
+function loreTag(l: Lore): string {
+  return `lore: ${linkText(l.title, 60)}`;
+}
+
+export function loreLine(l: Lore): string {
+  return `[Warhammer 40k Fandom wiki: ${linkText(l.title, 100)}](${linkUrl(l.url)})`;
+}
+
 export function noteLine(n: Note): string {
   const old = n.outdated ? ", rules updated since" : "";
   const tag = noteTag(n);
   return `${tag[0]!.toUpperCase()}${tag.slice(1)}${old}`;
 }
 
-const KEY = String.raw`[SN]\d+`;
+const KEY = String.raw`[SNL]\d+`;
 const KEY_LIST = String.raw`${KEY}(?:\s*(?:[,;&]|and|[-–—]|to)\s*${KEY})*`;
 /**
  * One run of citations with any spaces before it: "[S1]", "[S1, S3]", "[S1–S3]", "[S1 and N2]" or "[S1][N2]".
@@ -83,6 +92,7 @@ function keysIn(run: string): string[] {
 function citationPieces(text: string, ctx: Context): { text: string; atomic: boolean }[] {
   const sources = new Map(ctx.sources.map((s) => [s.key, s]));
   const notes = new Map(ctx.notes.map((n) => [n.key, n]));
+  const lore = new Map((ctx.lore ?? []).map((l) => [l.key, l]));
   const pieces: { text: string; atomic: boolean }[] = [];
   let last = 0;
   for (const m of text.matchAll(CITATION_RUN)) {
@@ -92,7 +102,9 @@ function citationPieces(text: string, ctx: Context): { text: string; atomic: boo
       const s = sources.get(key);
       if (s) return [`[${citationLabel(s)}](${linkUrl(s.url)})`];
       const n = notes.get(key);
-      return n ? [noteTag(n)] : [];
+      if (n) return [noteTag(n)];
+      const l = lore.get(key);
+      return l ? [`[${loreTag(l)}](${linkUrl(l.url)})`] : [];
     });
     // Nothing readable: drop the run with the spaces before it, so no stray space is left before punctuation.
     if (labels.length) pieces.push({ text: `${m[1] ? " " : ""}(${[...new Set(labels)].join("; ")})`, atomic: true });
@@ -179,12 +191,14 @@ export function readAs(ctx: Context): string {
 export function renderAnswer(answerId: string, answer: Answer, ctx: Context): DiscordMessageBody {
   const cited = ctx.sources.filter((s) => answer.sourceKeys.includes(s.key));
   const notes = ctx.notes.filter((n) => answer.noteKeys.includes(n.key));
+  const lore = (ctx.lore ?? []).filter((l) => answer.loreKeys?.includes(l.key));
   // The question itself is quoted above the embed (withQuestion), so the title is just a label.
   const title = "Ruling";
   const footer = `${readAs(ctx)}${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn.`;
   const embedFields = [
     ...fields("References", cited.map(referenceLine)),
     ...fields("Community corrections used", notes.map(noteLine)),
+    ...fields("Background lore (not rules)", lore.map(loreLine)),
   ].slice(0, 6);
   // Discord rejects a message whose embed text adds up to more than 6000 characters.
   // Keep at least 1500 for the answer itself, dropping trailing reference fields if needed.

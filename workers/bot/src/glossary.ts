@@ -334,6 +334,7 @@ export class Glossary {
   /**
    * The question with each piece of shorthand spelled out after it, for the embedding search:
    * "Can PBs (Plaguebearers) ..." finds the Plaguebearers datasheet where "PBs" alone finds nothing.
+   * Lore slang is still among the hits (Claude is told what it means), just not spelled out in the search text.
    */
   expand(question: string): { text: string; hits: TermHit[] } {
     const hits = this.find(question);
@@ -342,7 +343,10 @@ export class Glossary {
     for (const h of hits) {
       // Keep the search text well inside what the embedding model reads.
       if (text.length > MAX_EXPANDED_CHARS) break;
-      text += `${question.slice(last, h.end)} (${h.meanings.map((m) => m.meaning).join(" or ")})`;
+      // Setting slang (Mon-keigh, Blood God) isn't rules text: spelled out, it would only pull the search off the rules.
+      const rules = h.meanings.filter((m) => m.kind !== "lore");
+      if (!rules.length) continue;
+      text += `${question.slice(last, h.end)} (${rules.map((m) => m.meaning).join(" or ")})`;
       last = h.end;
     }
     return { text: text + question.slice(last), hits };

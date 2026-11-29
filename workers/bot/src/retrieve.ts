@@ -2,6 +2,7 @@
 
 import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind } from "./authority";
 import { Glossary, type TermHit } from "./glossary";
+import { loreFor, loreUrl } from "./lore";
 import type { ChunkRow, CorrectionRow, Store } from "./store";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
@@ -44,11 +45,22 @@ export interface Note {
   outdated: boolean;
 }
 
+/** Background story that fits the question (the Chaos Gods, old feuds). Flavour only, never rules. */
+export interface Lore {
+  key: string; // "L1"
+  title: string;
+  text: string;
+  /** The wiki page it was summarised from. */
+  url: string;
+}
+
 export interface Context {
   sources: Source[];
   notes: Note[];
   /** Shorthand in the question and what the bot read it as. */
   terms?: TermHit[];
+  /** Left out when no lore fits. */
+  lore?: Lore[];
 }
 
 /** Closest rules chunks used per answer. */
@@ -123,7 +135,8 @@ export async function retrieve(question: string, search: Search, store: Store, g
       outdated: isOutdated(r, current),
     }));
 
-  return { sources, notes, terms };
+  const lore: Lore[] = loreFor(question, glossary).map((e, i) => ({ key: `L${i + 1}`, title: e.title, text: e.text, url: loreUrl(e) }));
+  return { sources, notes, terms, ...(lore.length ? { lore } : {}) };
 }
 
 function toSource(c: ChunkRow, i: number): Source {

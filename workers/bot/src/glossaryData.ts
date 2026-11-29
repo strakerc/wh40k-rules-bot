@@ -90,6 +90,12 @@ export const FACTIONS: Faction[] = [
     key: "chaos-space-marines", name: "Chaos Space Marines", names: ["Chaos Space Marines", "Chaos Space Marine", "Heretic Astartes", "Chaos Marines"],
     lore: ["the spiky marines: they turned on the Emperor and kept the armour", "Abaddon is still working on that Black Crusade"],
   },
+  // Traitor Legions played as Chaos Space Marines: named so their questions and rivalries are recognised.
+  { key: "black-legion", name: "Black Legion", parent: "chaos-space-marines", names: ["Black Legion"], lore: ["Abaddon's lot: thirteen Black Crusades and counting"] },
+  { key: "night-lords", name: "Night Lords", parent: "chaos-space-marines", names: ["Night Lords", "Night Lord"], lore: ["terror tactics, bat wings and a lot of screaming over the vox"] },
+  { key: "word-bearers", name: "Word Bearers", parent: "chaos-space-marines", names: ["Word Bearers", "Word Bearer"], lore: ["the original zealots: they found religion and never shut up about it"] },
+  { key: "iron-warriors", name: "Iron Warriors", parent: "chaos-space-marines", names: ["Iron Warriors", "Iron Warrior"], lore: ["siege engineers who still haven't got over the Imperial Fists' walls"] },
+  { key: "alpha-legion", name: "Alpha Legion", parent: "chaos-space-marines", names: ["Alpha Legion"], lore: ["every single one of them claims to be Alpharius"] },
   {
     key: "death-guard", name: "Death Guard", names: ["Death Guard"],
     lore: ["Grandfather Nurgle loves them, flies and all", "slow, smelly and impossible to kill"],
@@ -140,7 +146,7 @@ export const FACTIONS: Faction[] = [
 ];
 
 /** What a term is, so Claude and members can tell an army from a unit or a rules term. */
-export type TermKind = "army" | "unit" | "character" | "rule" | "gear";
+export type TermKind = "army" | "unit" | "character" | "rule" | "gear" | "lore";
 
 /** [term, meaning]. Terms that are also everyday English words (we, as, if) only match as written, in capitals. */
 export type Row = [term: string, meaning: string];
@@ -161,7 +167,10 @@ const characters = (factions: string | string[], rows: Row[]): Group => ({ kind:
 
 export const GROUPS: Group[] = [
   // ---- Armies: acronyms and nicknames ----
-  army("space-marines", [["SM", "Space Marines"], ["Loyalists", "Space Marines (loyalist)"], ["Vanilla Marines", "Space Marines (no chapter supplement)"]]),
+  army("space-marines", [
+    ["SM", "Space Marines"], ["Loyalists", "Space Marines (loyalist)"], ["Vanilla Marines", "Space Marines (no chapter supplement)"],
+    ["Emperor's Finest", "Space Marines"], ["Angels of Death", "Space Marines"],
+  ]),
   army("ultramarines", [["UM", "Ultramarines"], ["Smurf", "Ultramarines"], ["Smurfs", "Ultramarines"]]),
   army("blood-angels", [["BA", "Blood Angels"]]),
   army("dark-angels", [["DA", "Dark Angels"]]),
@@ -180,7 +189,11 @@ export const GROUPS: Group[] = [
   army("astra-militarum", [["AM", "Astra Militarum"], ["IG", "Astra Militarum (Imperial Guard)"], ["Guardsmen", "Astra Militarum infantry"]]),
   army("imperial-knights", [["IK", "Imperial Knights"]]),
   army("agents-of-the-imperium", [["AoI", "Agents of the Imperium"]]),
-  army("chaos-space-marines", [["CSM", "Chaos Space Marines"], ["Spiky Marines", "Chaos Space Marines"], ["Spikey Marines", "Chaos Space Marines"]]),
+  army("chaos-space-marines", [
+    ["CSM", "Chaos Space Marines"], ["Spiky Marines", "Chaos Space Marines"], ["Spikey Marines", "Chaos Space Marines"],
+    // Also the Faction keyword that Death Guard, Thousand Sons, World Eaters and Emperor's Children units share.
+    ["Heretic Astartes", "Chaos Space Marines (traitor Space Marines)"],
+  ]),
   army("death-guard", [["DG", "Death Guard"]]),
   army("thousand-sons", [["TS", "Thousand Sons"], ["TSons", "Thousand Sons"], ["1KSons", "Thousand Sons"], ["1K Sons", "Thousand Sons"]]),
   army("world-eaters", [["WE", "World Eaters"]]),
@@ -192,7 +205,7 @@ export const GROUPS: Group[] = [
   army("necrons", [["Crons", "Necrons"], ["Space Skeletons", "Necrons"]]),
   army("orks", [["Greenskins", "Orks"], ["Orcs", "Orks"]]),
   army("tau-empire", [["Tau", "T'au Empire"]]),
-  army("tyranids", [["Nids", "Tyranids"], ["Bugs", "Tyranids"]]),
+  army("tyranids", [["Nids", "Tyranids"], ["Bugs", "Tyranids"], ["Great Devourer", "Tyranids"]]),
   army("genestealer-cults", [["GSC", "Genestealer Cults"]]),
   army("leagues-of-votann", [["LoV", "Leagues of Votann"], ["Squats", "Leagues of Votann"], ["Space Dwarves", "Leagues of Votann"], ["Space Dwarfs", "Leagues of Votann"]]),
 
@@ -291,6 +304,55 @@ export const GROUPS: Group[] = [
     ["HKW", "Hearthkyn Warriors"], ["HLF", "Hekaton Land Fortress"], ["Hearthguard", "Einhyr Hearthguard"],
     ["Thunderkyn", "Brôkhyr Thunderkyn"], ["Pioneers", "Hernkyn Pioneers"], ["Yaegirs", "Hernkyn Yaegirs"], ["Kahl", "Kâhl"],
   ]),
+
+  // ---- Setting slang ----
+  // Lore words members use in chat, summarised in our own words from the Warhammer 40k Fandom wiki
+  // (warhammer40k.fandom.com). Background only: Claude is told they are not rules terms, and they are never added
+  // to the rules search. The fuller lore (the Chaos Gods, rivalries) is in lore.ts.
+  {
+    kind: "lore",
+    factions: [],
+    rows: [
+      ["Big E", "the Emperor of Mankind"], ["God-Emperor", "the Emperor of Mankind"],
+      ["Corpse Emperor", "the Emperor of Mankind (what Chaos worshippers call him)"], ["Corpse God", "the Emperor of Mankind (what Chaos worshippers call him)"],
+      ["False Emperor", "the Emperor of Mankind (what Chaos worshippers call him)"],
+      ["Ruinous Powers", "the Chaos Gods (Khorne, Tzeentch, Nurgle and Slaanesh)"], ["Dark Gods", "the Chaos Gods (Khorne, Tzeentch, Nurgle and Slaanesh)"],
+      ["Chaos Gods", "Khorne, Tzeentch, Nurgle and Slaanesh"],
+      ["Traitor Legions", "the Space Marine Legions that turned to Chaos in the Horus Heresy"],
+      ["Grimdark", "the bleak, grim tone of the Warhammer 40,000 setting"],
+    ],
+  },
+  {
+    kind: "lore",
+    factions: ["aeldari", "drukhari"],
+    rows: [
+      ["Mon-keigh", "humans (the Aeldari slur for humans and other races they think lesser)"],
+      ["Mon'keigh", "humans (the Aeldari slur for humans and other races they think lesser)"],
+      ["Monkeigh", "humans (the Aeldari slur for humans and other races they think lesser)"],
+    ],
+  },
+  { kind: "lore", factions: ["chaos-daemons", "world-eaters"], rows: [["Blood God", "Khorne"], ["Khornate", "devoted to Khorne"]] },
+  {
+    kind: "lore",
+    factions: ["chaos-daemons", "death-guard"],
+    rows: [["Plague God", "Nurgle"], ["Grandfather Nurgle", "Nurgle"], ["Papa Nurgle", "Nurgle"], ["Grandpa Nurgle", "Nurgle"], ["Nurglite", "devoted to Nurgle"]],
+  },
+  { kind: "lore", factions: ["chaos-daemons", "thousand-sons"], rows: [["Changer of Ways", "Tzeentch"], ["Architect of Fate", "Tzeentch"], ["Tzeentchian", "devoted to Tzeentch"]] },
+  {
+    kind: "lore",
+    factions: ["chaos-daemons", "emperors-children"],
+    rows: [["Dark Prince", "Slaanesh"], ["Prince of Pleasure", "Slaanesh"], ["She Who Thirsts", "Slaanesh (the Aeldari name)"], ["Slaaneshi", "devoted to Slaanesh"]],
+  },
+  { kind: "lore", factions: ["space-marines"], rows: [["Firstborn", "Space Marines from before the Primaris (community term)"]] },
+  { kind: "lore", factions: ["adeptus-mechanicus"], rows: [["Omnissiah", "the Machine God of the Adeptus Mechanicus"]] },
+  { kind: "lore", factions: ["tau-empire"], rows: [["Gue'la", "humans (the T'au word for them)"]] },
+  { kind: "lore", factions: ["orks"], rows: [["Gork and Mork", "the two Ork gods"], ["Mork and Gork", "the two Ork gods"]] },
+  {
+    // The army rule as well as the battle cry, so it is a rules term and helps the search.
+    kind: "rule",
+    factions: ["orks"],
+    rows: [["Waaagh", "Waaagh! (the Ork army rule; in the lore, a great Ork war-crusade)"], ["Waagh", "Waaagh! (the Ork army rule; in the lore, a great Ork war-crusade)"], ["Waaaagh", "Waaagh! (the Ork army rule; in the lore, a great Ork war-crusade)"]],
+  },
 
   // ---- General game terms ----
   {
