@@ -211,6 +211,10 @@ describe("lore for answers", () => {
     expect(lore("Ka'Bandha")[0]).toBe("kabandha");
     expect(ids("Who was Garviel Loken?")[0]).toBe("loken");
     expect(ids("Does Skulltaker get +1 to wound?")).toEqual([]);
+    expect(lore("Lukas the Trickster")[0]).toBe("lukas");
+    expect(ids("Who was Tycho?")[0]).toBe("tycho");
+    expect(ids("Do my gaunts get cover? What is the story of Ibram Gaunt?")[0]).toBe("ibram-gaunt");
+    expect(ids("Can gaunts shoot after advancing?")).toEqual([]);
   });
 
   it("puts an army's feuds before its characters", () => {
