@@ -25,6 +25,7 @@ import type { MemberStore } from "./members";
 import { Glossary } from "./glossary";
 import { glossaryInteraction, isGlossaryInteraction } from "./glossaryCommand";
 import { toEntry, type GlossaryStore } from "./glossaryStore";
+import { isLoreInteraction, loreInteraction } from "./loreCommand";
 import { isRosterInteraction, rosterInteraction } from "./roster";
 import type { SourceRef, Store } from "./store";
 
@@ -82,6 +83,7 @@ export async function handle(i: Interaction, deps: Deps): Promise<Response> {
     return rosterInteraction(i, deps);
   }
   if (isGlossaryInteraction(i)) return glossaryInteraction(i, deps);
+  if (isLoreInteraction(i)) return loreInteraction(i, deps);
   switch (i.type) {
     case InteractionType.PING:
       return json({ type: ResponseType.PONG });

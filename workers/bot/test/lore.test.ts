@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ANSWER_SCHEMA, buildUserMessage, citedKeys, storedAnswerText, SYSTEM_PROMPT } from "../src/answer";
 import { Glossary, resolveFaction } from "../src/glossary";
 import { FACTIONS } from "../src/glossaryData";
+import { commands } from "../src/commands";
 import { handle } from "../src/handlers";
 import { LORE, loreFor, loreJabs, MAX_LORE } from "../src/lore";
 import { bannedWordsIn, buildReleasePrompt } from "../src/release";
@@ -231,8 +232,55 @@ describe("lore for answers", () => {
     expect(embed.description).toBe("Old grudge ([lore: Thousand Sons vs Space Wolves](https://warhammer40k.fandom.com/wiki/Battle_of_Prospero)).");
     expect(embed.fields).toEqual([{
       name: "Background lore (not rules)",
-      value: "[Warhammer 40k Fandom wiki: Thousand Sons vs Space Wolves](https://warhammer40k.fandom.com/wiki/Battle_of_Prospero)",
+      value: "[Warhammer 40k Fandom wiki: Thousand Sons vs Space Wolves](https://warhammer40k.fandom.com/wiki/Battle_of_Prospero)\nMore of the story: `/lore`",
     }]);
+    // No lore cited, no pointer.
+    const plain = renderAnswer("a1", { answer: "Yes.", sourceKeys: [], noteKeys: [], loreKeys: [], confidence: "high", model: "m" }, ctx);
+    expect(JSON.stringify(plain)).not.toContain("/lore");
+  });
+});
+
+describe("/lore", () => {
+  const ask = (question?: string, extra: { name: string; type: number; value: unknown }[] = []) =>
+    interaction({ data: { name: "lore", options: [...(question === undefined ? [] : [{ name: "question", type: 3, value: question }]), ...extra] } } as any);
+
+  it("answers from the lore entries with wiki links, quoting the question, labelled not rules", async () => {
+    const res = await body(await handle(ask("Why do Khorne and Slaanesh hate each other?"), fakeDeps().deps));
+    expect(res.type).toBe(4);
+    expect(res.data.flags).toBeUndefined();
+    expect(res.data.allowed_mentions).toEqual({ parse: [] });
+    expect(res.data.content).toContain("<@u1> asked:");
+    const embed = res.data.embeds[0];
+    expect(embed.title).toBe("Background lore (not rules)");
+    expect(embed.description).toMatch(/^\*\*Khorne vs Slaanesh\*\*/);
+    expect(embed.description).toContain("](https://warhammer40k.fandom.com/wiki/");
+    expect(embed.footer.text).toContain("never rules");
+  });
+
+  it("needs no story words: naming a god is enough", async () => {
+    const res = await body(await handle(ask("Tzeentch"), fakeDeps().deps));
+    expect(res.data.embeds[0].description).toMatch(/^\*\*Tzeentch\*\*/);
+  });
+
+  it("can answer privately", async () => {
+    const res = await body(await handle(ask("Prospero", [{ name: "private", type: 5, value: true }]), fakeDeps().deps));
+    expect(res.data.flags).toBe(64);
+  });
+
+  it("says what it knows, and links a wiki search, when no entry fits", async () => {
+    const res = await body(await handle(ask("Who is the Emperor's favourite pet?"), fakeDeps().deps));
+    expect(res.data.flags).toBe(64);
+    expect(res.data.content).toContain("The Chaos Gods");
+    expect(res.data.content).toContain("<https://warhammer40k.fandom.com/wiki/Special:Search?query=Who%20is%20the%20Emperor's%20favourite%20pet%3F>");
+  });
+
+  it("asks for a question when none is given", async () => {
+    const res = await body(await handle(ask(""), fakeDeps().deps));
+    expect(res.data.content).toContain("What would you like to know?");
+  });
+
+  it("is registered as a command", () => {
+    expect(commands.some((c) => c.name === "lore")).toBe(true);
   });
 });
 
