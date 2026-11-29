@@ -25,13 +25,15 @@
   // /rules answers run in a queue consumer: a Claude call can outlast waitUntil's 30 seconds.
   "queues": {
     "producers": [{ "binding": "ANSWERS", "queue": "wh40k-answers" }],
-    // Retries only happen if the consumer itself dies mid-job; answerJob skips questions already answered.
+    // Retries only happen if the consumer itself dies mid-job; answerJob skips questions already answered, and a
+    // follow-up only goes ahead for the delivery that moves it from queued to posting.
     "consumers": [{ "queue": "wh40k-answers", "max_batch_size": 1, "max_retries": 2 }]
   },
-  // Every 15 minutes: announce changes that just went live and read reactions and replies on answers;
-  // every 30 minutes also register changed slash commands and sync the member roster; on the other runs, pick up
-  // callbacks from public chat (all need DISCORD_BOT_TOKEN).
-  "triggers": { "crons": ["*/15 * * * *"] },
+  // Every 5 minutes: queue follow-up answers to corrections and read reactions and replies on answers;
+  // every 15 minutes also announce changes that just went live; every 30 minutes also register changed slash
+  // commands and sync the member roster, and on the other 15-minute runs pick up callbacks from public chat
+  // (all need DISCORD_BOT_TOKEN).
+  "triggers": { "crons": ["*/5 * * * *"] },
   // Lets GET /health say which version answered, so the deploy workflow checks the new one.
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "vars": {

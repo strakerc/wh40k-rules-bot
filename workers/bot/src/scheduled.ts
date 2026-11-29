@@ -1,5 +1,6 @@
-// The cron trigger (every 15 minutes): announce changes that just went live, pick up callbacks from public chat
-// (on the runs without the roster sync), then read feedback.
+// The cron trigger (every 5 minutes): queue follow-up answers to corrections, then read feedback. Every third run
+// (every 15 minutes) also announces changes that just went live and, on the runs without the roster sync, picks up
+// callbacks from public chat.
 
 import Anthropic from "@anthropic-ai/sdk";
 import { DEFAULT_MODEL } from "./answer";
@@ -8,6 +9,7 @@ import { classifyReply } from "./classify";
 import { d1ChatStore, learnFromChat, pickCallbacks } from "./callbacks";
 import { collectFeedback, type Budget } from "./feedback";
 import { d1FeedbackStore, type ReleaseStore } from "./feedbackStore";
+import { d1FollowupStore, queueFollowups } from "./followups";
 import { d1MemberStore, type MemberStore } from "./members";
 import type { Env } from "./index";
 import { announceReleases, MAX_ITEMS_PER_POST, NotSentError, writeWithClaude, type CastMember } from "./release";
@@ -19,9 +21,10 @@ import { d1Store } from "./store";
 const LOCK = "scheduled";
 /**
  * Longer than a run can take: the feedback job starts nothing new after FEEDBACK_DEADLINE_MS, and every
- * Claude and Discord call has a timeout. A crashed run's lock frees itself after this.
+ * Claude and Discord call has a timeout (the longest run, the roster sync and an announcement written twice, is
+ * about 7 minutes). A crashed run's lock frees itself after this, so it holds up only the next run.
  */
-const LOCK_TTL_MS = 14 * 60 * 1000;
+const LOCK_TTL_MS = 9 * 60 * 1000;
 /**
  * The Workers Free plan allows 50 outbound requests and 50 D1 queries per invocation. Keep a margin, and room
  * for the roster sync that runs first every other time (a few of each). Every statement in a D1 batch is counted.
@@ -34,17 +37,17 @@ const CLAUDE_TIMEOUT_MS = 60 * 1000;
 const RELEASE_TIMEOUT_MS = 3 * 60 * 1000;
 /**
  * No new feedback step starts after this long into the run (counted from before the roster sync). The longest
- * step after it (a reply sort: Claude, then two Discord calls of at most 15 seconds each) still ends well before
- * the lock expires and inside a cron run's 15 minutes.
+ * step after it (a reply sort: Claude, then two Discord calls of at most 15 seconds each) ends about 4.5 minutes
+ * in, so the next run, 5 minutes later, usually finds the lock free. What is left waits for that run.
  */
-const FEEDBACK_DEADLINE_MS = 10 * 60 * 1000;
+const FEEDBACK_DEADLINE_MS = 3 * 60 * 1000;
 /**
  * Learning callbacks from chat runs on the runs without the roster sync, with its own share of the invocation's
  * limits: the room the sync would otherwise use (REQUEST_BUDGET + CHAT_BUDGET stays under 50, and so do queries).
  * It is skipped when announcing took so long that it could push the feedback job past its deadline.
  */
 const CHAT_BUDGET: Budget = { requests: 8, queries: 5 };
-const CHAT_START_BY_MS = 6 * 60 * 1000;
+const CHAT_START_BY_MS = 2 * 60 * 1000;
 const CHAT_CLAUDE_TIMEOUT_MS = 90 * 1000;
 
 /** A callback picked up from chat this recently can earn its member a cameo in an announcement. */
@@ -155,8 +158,21 @@ async function postIn(api: BotApi, channelName: string, content: string): Promis
   }
 }
 
-/** `first` (the roster sync) runs before the jobs, lock or no lock; its failures are logged, never thrown. */
-export async function runScheduled(env: Env, first?: () => Promise<void>): Promise<void> {
+/**
+ * What a cron run at this minute does. The cron fires every 5 minutes: every run does follow-ups and feedback,
+ * the :00/:15/:30/:45 runs also announce, and the :00/:30 ones sync the roster first (the others learn from chat).
+ */
+export function cronPlan(scheduledTimeMs: number): { full: boolean; sync: boolean } {
+  const minute = new Date(scheduledTimeMs).getUTCMinutes();
+  return { full: minute % 15 < 5, sync: minute % 30 < 5 };
+}
+
+/**
+ * `first` (the roster sync) runs before the jobs, lock or no lock; its failures are logged, never thrown.
+ * `full` adds the 15-minute jobs (announcements, chat callbacks) to the 5-minute ones (follow-ups, feedback).
+ */
+export async function runScheduled(env: Env, first?: () => Promise<void>, opts: { full?: boolean } = {}): Promise<void> {
+  const full = opts.full ?? true;
   const started = Date.now();
   const botToken = env.DISCORD_BOT_TOKEN?.trim();
   const guildId = env.ALLOWED_GUILD_ID?.trim();
@@ -166,6 +182,22 @@ export async function runScheduled(env: Env, first?: () => Promise<void>): Promi
   }
   // Before the lock, so a problem in the jobs below (or a run still holding it) never stops the roster sync.
   if (first) await first().catch((err) => console.error(JSON.stringify({ event: "scheduled_sync_failed", error: String(err) })));
+  // Taking and releasing the lock are 2 queries; follow-ups and announcements take what they use, the feedback job the rest.
+  const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 2 };
+  const now = () => new Date().toISOString();
+  // Corrections whose 5-minute window has closed get a follow-up answer, written by the queue consumer. Before the
+  // lock, so a long run before this one never holds them up (a correction is claimed once, so two runs can't queue it twice),
+  // and before the announcements can spend the budget; it takes at most FOLLOWUP_BUDGET. Never throws.
+  await queueFollowups({
+    followups: d1FollowupStore(env.DB),
+    send: async (job) => void (await env.ANSWERS.send(job)),
+    now,
+    nowMs: () => Date.now(),
+    budget,
+  });
+  // A run still going holds the lock and this one does nothing more. If that was a :00/:15/:30/:45 run, its
+  // announcements and chat callbacks wait for the next one: accepted, since the steps after the deadlines below
+  // end well inside 5 minutes on most runs, and an announcement already waits 10 minutes after a deploy.
   const feedback = d1FeedbackStore(env.DB);
   const lock = await feedback.acquireLock(LOCK, Date.now(), LOCK_TTL_MS);
   if (lock === null) {
@@ -177,13 +209,12 @@ export async function runScheduled(env: Env, first?: () => Promise<void>): Promi
     const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: 0 });
     const releaseClient = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: RELEASE_TIMEOUT_MS, maxRetries: 0 });
     const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
-    // Taking and releasing the lock are 2 queries; the announcement job takes what it uses, the feedback job the rest.
-    const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 2 };
-    const now = () => new Date().toISOString();
 
     const channelName = env.RELEASE_CHANNEL?.trim();
     try {
-      if (!liveLongEnough(env.CF_VERSION_METADATA?.timestamp, Date.now())) {
+      if (!full) {
+        // Announcements run every 15 minutes only.
+      } else if (!liveLongEnough(env.CF_VERSION_METADATA?.timestamp, Date.now())) {
         console.log(JSON.stringify({ event: "release_waiting", reason: "this version has only just gone live" }));
       } else {
         await announceReleases({
@@ -209,7 +240,7 @@ export async function runScheduled(env: Env, first?: () => Promise<void>): Promi
       console.error(JSON.stringify({ event: "release_job_failed", error: String(err) }));
     }
 
-    if (!first && Date.now() - started < CHAT_START_BY_MS) {
+    if (full && !first && Date.now() - started < CHAT_START_BY_MS) {
       const chatClient = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CHAT_CLAUDE_TIMEOUT_MS, maxRetries: 0 });
       // Never throws: its own failures are logged and it carries on next run.
       await learnFromChat({

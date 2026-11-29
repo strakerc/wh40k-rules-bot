@@ -3,8 +3,10 @@ import { askClaude, DEFAULT_MODEL } from "./answer";
 import { handleAnnounce } from "./announce";
 import { editOriginal, verifySignature, type Interaction } from "./discord";
 import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
+import { botApi } from "./botApi";
+import { d1FollowupStore, followupJob, isFollowupJob, type FollowupJob } from "./followups";
 import { cloudflareSearch } from "./retrieve";
-import { runScheduled } from "./scheduled";
+import { cronPlan, runScheduled } from "./scheduled";
 import { d1Store } from "./store";
 import { d1MemberStore } from "./members";
 import { d1GlossaryStore } from "./glossaryStore";
@@ -15,7 +17,7 @@ export interface Env {
   AI: Ai;
   VECTORIZE: VectorizeIndex;
   NOTES_INDEX: VectorizeIndex;
-  ANSWERS: Queue<AnswerJob>;
+  ANSWERS: Queue<QueueJob>;
   DISCORD_PUBLIC_KEY: string;
   ANTHROPIC_API_KEY: string;
   CLAUDE_MODEL?: string;
@@ -31,6 +33,9 @@ export interface Env {
   DISCORD_APPLICATION_ID?: string;
   CF_VERSION_METADATA?: { id: string; timestamp?: string };
 }
+
+/** The answers queue carries /rules questions and follow-ups to corrected answers. */
+export type QueueJob = AnswerJob | FollowupJob;
 
 const MAX_BODY_BYTES = 64 * 1024;
 /**
@@ -73,8 +78,8 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
 
 async function health(env: Env): Promise<Response> {
   try {
-    // Both tables exist (the migrations ran); constant cost, whatever their size.
-    await env.DB.prepare("SELECT (SELECT 1 FROM bot_answers LIMIT 1) AS a, (SELECT 1 FROM bot_releases LIMIT 1) AS r").first();
+    // The tables exist (the migrations ran); constant cost, whatever their size.
+    await env.DB.prepare("SELECT (SELECT 1 FROM bot_answers LIMIT 1) AS a, (SELECT 1 FROM bot_releases LIMIT 1) AS r, (SELECT 1 FROM bot_followups LIMIT 1) AS f").first();
     return Response.json({ ok: true, version: env.CF_VERSION_METADATA?.id ?? null });
   } catch {
     return Response.json({ ok: false }, { status: 503 });
@@ -108,20 +113,43 @@ export default {
   },
 
 
-  // Answers /rules questions. One message per batch so nobody waits on someone else's question.
+  // Answers /rules questions and writes follow-ups. One message per batch so nobody waits on someone else's question.
   async queue(batch, env, ctx): Promise<void> {
     const d = deps(env, ctx);
     for (const msg of batch.messages) {
-      await answerJob(msg.body, d); // never throws; failures are posted to Discord
+      const job = msg.body;
+      if (isFollowupJob(job)) {
+        const botToken = env.DISCORD_BOT_TOKEN?.trim();
+        const guildId = env.ALLOWED_GUILD_ID?.trim();
+        // Without the bot token nothing can be posted; the cron finds the job dropped and retries it later.
+        if (botToken && guildId) {
+          const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
+          const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
+          const api = botApi(botToken, guildId);
+          await followupJob(job, {
+            followups: d1FollowupStore(env.DB),
+            store: d.store,
+            search: d.search,
+            glossary: d.glossary,
+            ask: (question, context, followUp) => askClaude(client, question, context, model, followUp),
+            post: (channelId, body) => api.postMessage(channelId, body),
+            now: d.now,
+          }); // never throws; a failure is recorded and retried by the cron
+        }
+      } else {
+        await answerJob(job, d); // never throws; failures are posted to Discord
+      }
       msg.ack();
     }
   },
-  // Every 15 minutes: announce changes that just went live, then read reactions and replies; on the runs without
-  // the roster sync, also pick up callbacks from public chat.
+  // Every 5 minutes: queue follow-ups to corrected answers, then read reactions and replies.
+  // Every 15 minutes, also: announce changes that just went live; on the runs without the roster sync, pick up
+  // callbacks from public chat.
   // Every 30 minutes, first: keep the slash commands registered and the roster in step with the server.
   // Awaited rather than passed to waitUntil, so the run gets a cron trigger's full time limit.
   async scheduled(event, env): Promise<void> {
-    const sync = new Date(event.scheduledTime).getUTCMinutes() % 30 < 15 ? () => scheduledSync(syncDeps(env)) : undefined;
-    await runScheduled(env, sync).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) })));
+    const plan = cronPlan(event.scheduledTime);
+    const sync = plan.sync ? () => scheduledSync(syncDeps(env)) : undefined;
+    await runScheduled(env, sync, { full: plan.full }).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) })));
   },
-} satisfies ExportedHandler<Env, AnswerJob>;
+} satisfies ExportedHandler<Env, QueueJob>;
