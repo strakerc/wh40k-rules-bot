@@ -51,6 +51,8 @@ function loreTag(l: Lore): string {
   return `lore: ${linkText(l.title, 60)}`;
 }
 
+export const LORE_POINTER = "More of the story: `/lore`";
+
 export function loreLine(l: Lore): string {
   return `[Warhammer 40k Fandom wiki: ${linkText(l.title, 100)}](${linkUrl(l.url)})`;
 }
@@ -206,7 +208,8 @@ export function renderAnswer(answerId: string, answer: Answer, ctx: Context): Di
   const embedFields = [
     ...fields("References", cited.map(referenceLine)),
     ...fields("Community corrections used", notes.map(noteLine)),
-    ...fields("Background lore (not rules)", lore.map(loreLine)),
+    // Story questions have their own command, so a /rules answer that used lore points there.
+    ...fields("Background lore (not rules)", lore.length ? [...lore.map(loreLine), LORE_POINTER] : []),
   ].slice(0, 6);
   // Discord rejects a message whose embed text adds up to more than 6000 characters.
   // Keep at least 1500 for the answer itself, dropping trailing reference fields if needed.

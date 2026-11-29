@@ -221,8 +221,9 @@ function armiesIn(text: string, glossary: Glossary): Set<string> {
  * army) it names. Gods count only in a question about the story: in rules questions their names are mostly units
  * and keywords. A plain rules question about one army gets none.
  */
-export function loreFor(question: string, glossary: Glossary = Glossary.builtin): LoreEntry[] {
-  const story = STORY_CUE.test(question);
+export function loreFor(question: string, glossary: Glossary = Glossary.builtin, opts: { story?: boolean } = {}): LoreEntry[] {
+  // /lore is only ever asked about the story, so it needn't say so.
+  const story = opts.story || STORY_CUE.test(question);
   const maybe = story || MAYBE_STORY_CUE.test(question);
   const armies = armiesIn(question, glossary);
   const gods = new Set(maybe ? GODS.filter((g) => named(g.re, question)).map((g) => g.key) : []);
