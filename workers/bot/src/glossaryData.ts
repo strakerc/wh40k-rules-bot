@@ -444,8 +444,8 @@ export const GROUPS: Group[] = [
  * add one of these unless they write it in capitals.
  */
 export const COMMON_WORDS = new Set([
-  "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been", "before", "but", "by", "can",
-  "could", "da", "de", "did", "do", "does", "dr", "er", "each", "for", "from", "get", "go", "got", "had", "has", "have", "he", "her",
+  "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been", "before", "big", "but", "by", "can",
+  "could", "da", "de", "did", "do", "does", "dr", "e", "er", "each", "for", "from", "get", "go", "got", "had", "has", "have", "he", "her",
   "hi", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "like", "lo", "me", "mm", "more", "my", "no", "not",
   "now", "of", "off", "ok", "on", "one", "only", "or", "other", "our", "out", "ow", "pm", "re", "say", "see", "she", "so", "some",
   "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to", "too", "two", "up", "us", "use", "vs",

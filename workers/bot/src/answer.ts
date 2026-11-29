@@ -148,25 +148,31 @@ export async function askClaude(
   };
 }
 
+/** Brackets holding citations only: keys joined by commas, "and", dashes or "to" ("[S1, L1]", "[L1–L2]"). */
+const CITATIONS_ONLY = /^\s*[SNL]\d+(?:\s*(?:[,;&–—-]|and|to)\s*[SNL]\d+)*\s*$/;
+const LORE_NOTE = "(background lore, not rules)";
+
 /**
- * The answer as saved: lore isn't saved with it, so its citations ([L1]) say what they were instead of looking like
- * a rules citation to whoever reads the answer later (feedback sorting, the sheet).
+ * The answer as saved: lore isn't saved with it, so a citation of lore Claude was given ([L1]) says what it was
+ * instead of looking like a rules citation to whoever reads the answer later (feedback sorting, the sheet). Lore keys
+ * it wasn't given are dropped, as in the posted message; the rules keys in the same brackets are kept.
  */
-export function storedAnswerText(answer: string): string {
-  // Brackets holding citations only: keys joined by commas, "and", dashes or "to" ("[S1, L1]", "[L1–L2]").
-  const CITATIONS = /^\s*[SNL]\d+(?:\s*(?:[,;&–—-]|and|to)\s*[SNL]\d+)*\s*$/;
-  const MARK = "\u0000lore\u0000";
-  return answer
-    .replace(/\[([^[\]]{1,200})\]/g, (run, inner: string) => {
-      if (!/\bL\d+\b/.test(inner) || !CITATIONS.test(inner)) return run;
-      // Keep each rules citation (a key or a range like S1–S3) as written; drop the lore ones.
-      const rules = inner.split(/\s*(?:[,;&]|\band\b)\s*/).map((s) => s.trim()).filter((s) => s && !/\bL\d+\b/.test(s));
-      return `${rules.length ? `[${rules.join(", ")}]` : ""}${MARK}`;
-    })
-    // Always a space before the note and one after it unless punctuation follows, so "[S2][L1]" can't read as a link.
-    .replace(/[ \t]*\u0000lore\u0000[ \t]*(?=[.,;:!?)]|$)/gm, " (background lore, not rules)")
-    .replace(/[ \t]*\u0000lore\u0000[ \t]*/g, " (background lore, not rules) ")
-    .trim();
+export function storedAnswerText(answer: string, loreKeys: string[]): string {
+  const known = new Set(loreKeys);
+  return answer.replace(/( *)\[([^[\]]{1,200})\]/g, (run, spaces: string, inner: string, offset: number, whole: string) => {
+    if (!/\bL\d+\b/.test(inner) || !CITATIONS_ONLY.test(inner)) return run;
+    const keys = citationKeys(`[${inner}]`);
+    const rules = keys.filter((k) => !k.startsWith("L"));
+    const lore = keys.some((k) => known.has(k));
+    const piece = [rules.length ? `[${rules.join(", ")}]` : "", lore ? LORE_NOTE : ""].filter(Boolean).join(" ");
+    if (!piece) return "";
+    // A space before the note unless it starts a line, and one after unless punctuation follows, so "[S2][L1]" can't
+    // become "[S2](...)", which reads as a link.
+    const lineStart = offset === 0 || whole[offset - 1] === "\n";
+    const before = spaces || (lineStart || rules.length ? "" : " ");
+    const after = /^[\p{L}\p{N}[(]/u.test(whole[offset + run.length] ?? "") ? " " : "";
+    return `${before}${piece}${after}`;
+  });
 }
 
 /** Ids that exist and were either listed in the JSON or cited inline; made-up ids are dropped. */

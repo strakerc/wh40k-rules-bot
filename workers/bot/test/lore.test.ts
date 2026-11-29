@@ -34,6 +34,9 @@ describe("lore slang in the glossary", () => {
     expect(meanings("WAAAGH!")[0]![1]![0]).toMatch(/^Waaagh! \(the Ork army rule/);
     expect(meanings("Blood God vs She Who Thirsts")).toEqual([["Blood God", ["Khorne"]], ["She Who Thirsts", ["Slaanesh (the Aeldari name)"]]]);
     expect(Glossary.builtin.lookup("Mon-keigh")[0]?.kind).toBe("lore");
+    // "Big E" only as written: "a big e-sports event" isn't the Emperor.
+    expect(meanings("Ask the Big E")).toEqual([["Big E", ["the Emperor of Mankind"]]]);
+    expect(meanings("a big e-sports event")).toEqual([]);
   });
 
   it("keeps lore slang out of the rules search, but rules terms like Waaagh in it", () => {
@@ -147,7 +150,14 @@ describe("lore for answers", () => {
     expect(ids("What's the story with Thousand Sons and cover?")).toEqual([]);
   });
 
+  it("hears a rival or a nemesis as a story question", () => {
+    expect(ids("Who is the Night Lords' main rival?")[0]).toBe("isstvan");
+    expect(ids("Who is the Iron Warriors' nemesis?")[0]).toBe("iron-warriors-fists");
+  });
+
   it("reads gods in rules questions as the units and keywords they mostly are", () => {
+    expect(ids("What's the history of Nurgle's Gift?")).toEqual([]);
+    expect(ids("Tell me about the Khorne Mark on my Lord")).toEqual([]);
     expect(ids("can bloodletters of khorne fight daemonettes of slaanesh first?")).toEqual([]);
     expect(ids("Can a KHORNE unit and a SLAANESH unit be in the same detachment?")).toEqual([]);
     expect(ids("Can a Chaos Undivided Daemon Prince take this enhancement?")).toEqual([]);
@@ -194,17 +204,22 @@ describe("lore for answers", () => {
     expect(citedKeys("Prospero burned [L1].", [], ctx.lore!)).toEqual(["L1"]);
     expect(citedKeys("Nothing cited.", ["L7"], ctx.lore!)).toEqual([]);
     // Saved without the lore, so its citation says what it was.
-    expect(storedAnswerText("Yes [S1]. Prospero burned [L1, L2].")).toBe("Yes [S1]. Prospero burned (background lore, not rules).");
-    expect(storedAnswerText("Yes [S1, L1]. Then [L1–L2], [N1 and L3]. Not [L1 is fun].")).toBe(
+    const lore = ["L1", "L2", "L3"];
+    expect(storedAnswerText("Yes [S1]. Prospero burned [L1, L2].", lore)).toBe("Yes [S1]. Prospero burned (background lore, not rules).");
+    expect(storedAnswerText("Yes [S1, L1]. Then [L1–L2], [N1 and L3]. Not [L1 is fun].", lore)).toBe(
       "Yes [S1] (background lore, not rules). Then (background lore, not rules), [N1] (background lore, not rules). Not [L1 is fun].",
     );
-    // Never "[S2](...)", which reads as a link.
-    expect(storedAnswerText("Yes [S2][L1].")).toBe("Yes [S2] (background lore, not rules).");
-    expect(storedAnswerText("Old grudge [L1][S2] here")).toBe("Old grudge (background lore, not rules) [S2] here");
-    // A range counts every key in it, as the message links them; the rules part of a range survives saving.
+    // Never "[S2](...)", which reads as a link, and no stray space at the start of a line.
+    expect(storedAnswerText("Yes [S2][L1].", lore)).toBe("Yes [S2] (background lore, not rules).");
+    expect(storedAnswerText("Old grudge [L1][S2] here", lore)).toBe("Old grudge (background lore, not rules) [S2] here");
+    expect(storedAnswerText("Ruling [S1].\n[L1] Old grudge.", lore)).toBe("Ruling [S1].\n(background lore, not rules) Old grudge.");
+    // A range counts every key in it, as the message links them; the rules keys of a range survive saving.
     expect(citedKeys("see [S1–S3] and [L1–L2]", ["S1"], [{ key: "S1" }, { key: "S2" }, { key: "S3" }, { key: "L1" }, { key: "L2" }]))
       .toEqual(["S1", "S2", "S3", "L1", "L2"]);
-    expect(storedAnswerText("Yes [S1–S3, L1].")).toBe("Yes [S1–S3] (background lore, not rules).");
+    expect(storedAnswerText("Yes [S1–S3, L1].", lore)).toBe("Yes [S1, S2, S3] (background lore, not rules).");
+    expect(storedAnswerText("Per [S1–L1]. See [S1 to L2].", lore)).toBe("Per [S1] (background lore, not rules). See [S1] (background lore, not rules).");
+    // Lore Claude wasn't given is dropped, as in the posted message.
+    expect(storedAnswerText("Yes [S1][L9]. Burned [L9].", [])).toBe("Yes [S1]. Burned.");
     const body = renderAnswer("a1", { answer: "Old grudge [L1].", sourceKeys: [], noteKeys: [], loreKeys: ["L1"], confidence: "high", model: "m" }, ctx);
     const embed = (body.embeds as any[])[0];
     expect(embed.description).toBe("Old grudge ([lore: Thousand Sons vs Space Wolves](https://warhammer40k.fandom.com/wiki/Battle_of_Prospero)).");

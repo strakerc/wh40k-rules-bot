@@ -150,7 +150,7 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
         .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page, ...(s.unofficial ? { unofficial: true as const } : {}) }));
       const noteIds = ctx.notes.filter((n) => answer.noteKeys.includes(n.key)).map((n) => n.id);
       await deps.store.finishAnswer({
-        id, answer: storedAnswerText(answer.answer), sources, noteIds, confidence: answer.confidence, model: answer.model,
+        id, answer: storedAnswerText(answer.answer, (ctx.lore ?? []).map((l) => l.key)), sources, noteIds, confidence: answer.confidence, model: answer.model,
       });
       body = renderAnswer(id, answer, ctx);
       answered = true;
