@@ -168,12 +168,15 @@ export const LORE: LoreEntry[] = [
 ];
 
 /**
- * What a question says when it asks about the story rather than the rules. Not "enemy" (nearly every rules question
- * has an enemy unit in it), not "background" (it asks about rules just as often), and "hate" or "fear" only in a
- * why- or who-question: "I hate how this rule works" is a rules question. "Tell me about" asks about rules too, but
- * then only an army or god it names (never one inside a unit or rule name) brings in lore.
+ * Words that only ask about the story. Not "enemy" (nearly every rules question has an enemy unit in it), not
+ * "background", and "hate" or "fear" only in a why- or who-question: "I hate how this rule works" is a rules question.
  */
-const LORE_CUE = /\b(?:lore|fluff|story|stories|history|rival(?:s|ry|ries)?|hatred|feuds?|grudges?|beef|tell me about)\b|\b(?:why|who)\b[^?]{0,200}?\b(?:hate[sd]?|fears?|feared)\b/i;
+const STORY_CUE = /\b(?:lore|fluff|rival(?:s|ry|ries)?|hatred|feuds?|grudges?|beef)\b|\b(?:why|who)\b[^?]{0,200}?\b(?:hate[sd]?|fears?|feared)\b/i;
+/**
+ * Words that ask about the story as often as about the rules ("the history of this FAQ", "what's the story with
+ * this rule"): enough to hear a god the question names, never enough for an army on its own.
+ */
+const MAYBE_STORY_CUE = /\b(?:story|stories|history|tell me about)\b/i;
 
 /** Most lore given to one answer, so it can never crowd the rules out. */
 export const MAX_LORE = 3;
@@ -208,19 +211,24 @@ function armiesIn(text: string, glossary: Glossary): Set<string> {
 
 /**
  * The lore that fits a question, most fitting first: entries the question names outright (Prospero, the Blood God),
- * feuds whose both armies it names, and, when it asks about the story, anything about an army or god it names.
- * Gods count only in a question about the story: in rules questions their names are mostly units and keywords.
- * A plain rules question about one army gets none.
+ * feuds whose both armies it names, and, when it asks about the story, anything about a god (or, asked plainly, an
+ * army) it names. Gods count only in a question about the story: in rules questions their names are mostly units
+ * and keywords. A plain rules question about one army gets none.
  */
 export function loreFor(question: string, glossary: Glossary = Glossary.builtin): LoreEntry[] {
-  const cue = LORE_CUE.test(question);
-  const keys = armiesIn(question, glossary);
-  if (cue) for (const g of GODS) if (named(g.re, question)) keys.add(g.key);
+  const story = STORY_CUE.test(question);
+  const maybe = story || MAYBE_STORY_CUE.test(question);
+  const armies = armiesIn(question, glossary);
+  const gods = new Set(maybe ? GODS.filter((g) => named(g.re, question)).map((g) => g.key) : []);
+  const keys = new Set([...armies, ...gods]);
+  // What the question asks the story of: any army or god it names, or only the gods when it might be about rules.
+  const asked = story ? keys : gods;
   return LORE.flatMap((e, order) => {
     const sidesHit = e.sides.filter((s) => s.some((k) => keys.has(k))).length;
     const outright = TRIGGERS.has(e.id) && named(TRIGGERS.get(e.id)!, question);
     const feud = e.sides.length > 1 && sidesHit === e.sides.length;
-    if (!outright && !feud && !(cue && sidesHit)) return [];
+    const about = e.sides.some((s) => s.some((k) => asked.has(k)));
+    if (!outright && !feud && !about) return [];
     // On a tie the narrower entry first: "the lore of Khorne" wants Khorne before the overview of all four gods.
     return [{ e, score: (outright ? 4 : 0) + (feud ? 2 : 0) + sidesHit, width: e.sides.flat().length, order }];
   })

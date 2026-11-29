@@ -184,7 +184,10 @@ export function withQuestion(body: DiscordMessageBody, userId: string, question:
 /** "Read PB as Plaguebearers · ", so members can see (and fix with /glossary add) how their shorthand was read. */
 export function readAs(ctx: Context): string {
   if (!ctx.terms?.length) return "";
-  const parts = ctx.terms.map((t) => `${t.text} = ${t.meanings.map((m) => m.meaning).join(" or ")}`);
+  // Rules readings first: they are the ones worth checking, and lore slang's long meanings would crowd them out.
+  const lore = (t: (typeof ctx.terms)[number]) => t.meanings.every((m) => m.kind === "lore");
+  const terms = [...ctx.terms.filter((t) => !lore(t)), ...ctx.terms.filter(lore)];
+  const parts = terms.map((t) => `${t.text} = ${t.meanings.map((m) => m.meaning).join(" or ")}`);
   return `${truncate(`Read ${parts.join(", ")}`, 300)} · `;
 }
 

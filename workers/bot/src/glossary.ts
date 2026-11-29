@@ -261,7 +261,8 @@ export class Glossary {
   reverseLookup(text: string, limit = 15): GlossaryEntry[] {
     const k = termKey(text);
     if (k.length < 3) return [];
-    return this.all().filter((e) => termKey(e.meaning).includes(k)).slice(0, limit);
+    // Not lore slang: "Mon-keigh" mentions the Aeldari but isn't their shorthand.
+    return this.all().filter((e) => e.kind !== "lore" && termKey(e.meaning).includes(k)).slice(0, limit);
   }
 
   /**

@@ -154,15 +154,22 @@ export async function askClaude(
 export function storedAnswerText(answer: string): string {
   // Brackets holding citations only: keys joined by commas, "and", dashes or "to" ("[S1, L1]", "[L1–L2]").
   const CITATIONS = /^\s*[SNL]\d+(?:\s*(?:[,;&–—-]|and|to)\s*[SNL]\d+)*\s*$/;
-  return answer.replace(/\[([^[\]]{1,200})\]/g, (run, inner: string) => {
-    if (!/\bL\d+\b/.test(inner) || !CITATIONS.test(inner)) return run;
-    const rules = [...inner.matchAll(/\b[SN]\d+\b/g)].map((m) => m[0]);
-    return `${rules.length ? `[${rules.join(", ")}] ` : ""}(background lore, not rules)`;
-  });
+  const MARK = "\u0000lore\u0000";
+  return answer
+    .replace(/\[([^[\]]{1,200})\]/g, (run, inner: string) => {
+      if (!/\bL\d+\b/.test(inner) || !CITATIONS.test(inner)) return run;
+      const rules = [...inner.matchAll(/\b[SN]\d+\b/g)].map((m) => m[0]);
+      return `${rules.length ? `[${rules.join(", ")}]` : ""}${MARK}`;
+    })
+    // Always a space before the note and one after it unless punctuation follows, so "[S2][L1]" can't read as a link.
+    .replace(/[ \t]*\u0000lore\u0000[ \t]*(?=[.,;:!?)]|$)/gm, " (background lore, not rules)")
+    .replace(/[ \t]*\u0000lore\u0000[ \t]*/g, " (background lore, not rules) ")
+    .trim();
 }
 
 /** Ids that exist and were either listed in the JSON or cited inline; made-up ids are dropped. */
 export function citedKeys(answer: string, listed: string[], known: { key: string }[]): string[] {
-  const inline = new Set([...answer.matchAll(/\b([SNL]\d+)\b/g)].map((m) => m[1]!));
+  // Only codes inside brackets: a bare "S4" in the text is usually a Strength value.
+  const inline = new Set([...answer.matchAll(/\[([^[\]]{1,200})\]/g)].flatMap((run) => [...run[1]!.matchAll(/\b([SNL]\d+)\b/g)].map((m) => m[1]!)));
   return known.map((k) => k.key).filter((k) => listed.includes(k) || inline.has(k));
 }

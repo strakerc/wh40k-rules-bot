@@ -5,7 +5,7 @@ import { FACTIONS } from "../src/glossaryData";
 import { handle } from "../src/handlers";
 import { LORE, loreFor, loreJabs, MAX_LORE } from "../src/lore";
 import { bannedWordsIn, buildReleasePrompt } from "../src/release";
-import { renderAnswer } from "../src/render";
+import { readAs, renderAnswer } from "../src/render";
 import type { Context } from "../src/retrieve";
 import { body, chunk, fakeDeps, interaction } from "./fakes";
 
@@ -37,6 +37,8 @@ describe("lore slang in the glossary", () => {
     // Claude still hears what it means, marked as slang.
     const ctx: Context = { sources: [], notes: [], terms: Glossary.builtin.find("Are mon-keigh tasty?") };
     expect(buildUserMessage("Are mon-keigh tasty?", ctx)).toContain('- "mon-keigh": humans (the Aeldari slur for humans and other races they think lesser), lore slang');
+    // The footer shows rules readings first.
+    expect(readAs({ sources: [], notes: [], terms: Glossary.builtin.find("Do mon-keigh PBs get FNP?") })).toMatch(/^Read PBs = Plaguebearers, FNP = Feel No Pain, mon-keigh = /);
   });
 
   it("never lets lore slang say which army a question is about", () => {
@@ -61,6 +63,8 @@ describe("lore slang in the glossary", () => {
     expect((await body(await lookup("Heretic Astartes"))).data.content).toMatch(/^\*\*Heretic Astartes\*\* = traitor Space Marines/);
     // Only the army's name itself, not any text that mentions an army.
     expect((await body(await lookup("Ultramarines Lieutenant thing"))).data.content).toContain("I don't know");
+    // Lore slang that mentions an army isn't that army's shorthand.
+    expect((await body(await lookup("Aeldari"))).data.content).not.toMatch(/Mon-keigh|She Who Thirsts/);
   });
 
   it("knows the traitor Legions as Chaos Space Marines", () => {
@@ -121,6 +125,12 @@ describe("lore for answers", () => {
     expect(ids("what's the story with the followers of nurgle?")[0]).toBe("nurgle");
   });
 
+  it("doesn't take 'history' or 'tell me about' an army's rule as a story question", () => {
+    expect(ids("Tell me about the Thousand Sons Cabal of Sorcerers rule")).toEqual([]);
+    expect(ids("What is the history of the Space Wolves FAQ?")).toEqual([]);
+    expect(ids("What's the story with Thousand Sons and cover?")).toEqual([]);
+  });
+
   it("reads gods in rules questions as the units and keywords they mostly are", () => {
     expect(ids("can bloodletters of khorne fight daemonettes of slaanesh first?")).toEqual([]);
     expect(ids("Can a KHORNE unit and a SLAANESH unit be in the same detachment?")).toEqual([]);
@@ -172,6 +182,11 @@ describe("lore for answers", () => {
     expect(storedAnswerText("Yes [S1, L1]. Then [L1–L2], [N1 and L3]. Not [L1 is fun].")).toBe(
       "Yes [S1] (background lore, not rules). Then (background lore, not rules), [N1] (background lore, not rules). Not [L1 is fun].",
     );
+    // Never "[S2](...)", which reads as a link.
+    expect(storedAnswerText("Yes [S2][L1].")).toBe("Yes [S2] (background lore, not rules).");
+    expect(storedAnswerText("Old grudge [L1][S2] here")).toBe("Old grudge (background lore, not rules) [S2] here");
+    // A bare S4 is a Strength value, not a citation.
+    expect(citedKeys("the weapon is S4, so [S1]", [], [{ key: "S1" }, { key: "S4" }])).toEqual(["S1"]);
     const body = renderAnswer("a1", { answer: "Old grudge [L1].", sourceKeys: [], noteKeys: [], loreKeys: ["L1"], confidence: "high", model: "m" }, ctx);
     const embed = (body.embeds as any[])[0];
     expect(embed.description).toBe("Old grudge ([lore: Thousand Sons vs Space Wolves](https://warhammer40k.fandom.com/wiki/Battle_of_Prospero)).");
