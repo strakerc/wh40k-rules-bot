@@ -207,6 +207,10 @@ describe("lore for answers", () => {
     expect(lore("Ciaphas Cain")[0]).toBe("ciaphas-cain");
     expect(ids("Why does Yarrick hate Ghazghkull?").slice(0, 2).sort()).toEqual(["ghazghkull", "yarrick"]);
     expect(ids("Can Dante deep strike turn one?")).toEqual([]);
+    expect(lore("Luther")[0]).toBe("luther");
+    expect(lore("Ka'Bandha")[0]).toBe("kabandha");
+    expect(ids("Who was Garviel Loken?")[0]).toBe("loken");
+    expect(ids("Does Skulltaker get +1 to wound?")).toEqual([]);
   });
 
   it("puts an army's feuds before its characters", () => {
