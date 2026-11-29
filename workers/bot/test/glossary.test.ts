@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { buildUserMessage } from "../src/answer";
 import { Ids } from "../src/commands";
 import { MANAGE_MESSAGES, ResponseType } from "../src/discord";
@@ -9,13 +9,6 @@ import { buildReleasePrompt } from "../src/release";
 import { body, chunk, fakeDeps, interaction } from "./fakes";
 
 const meanings = (q: string, g = Glossary.builtin) => g.find(q).map((h) => [h.text, h.meanings.map((m) => m.meaning)]);
-
-// The first questions read compile every term's pattern, which takes seconds on a busy machine: done once here, so
-// no single test runs into its timeout.
-beforeAll(() => {
-  for (const q of ["Does 'CSM' get it? Do ‘PBs’ have FNP?", "Can 10 AM Cadians shoot at 9 PM?", "I dread the bugs in this rule"]) Glossary.builtin.find(q);
-}, 60_000);
-
 describe("built-in glossary", () => {
   it("only names armies that exist", () => {
     const keys = new Set(FACTIONS.map((f) => f.key));

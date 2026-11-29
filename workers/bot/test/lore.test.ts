@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ANSWER_SCHEMA, buildUserMessage, citedKeys, storedAnswerText, SYSTEM_PROMPT } from "../src/answer";
 import { Glossary, resolveFaction } from "../src/glossary";
 import { FACTIONS } from "../src/glossaryData";
@@ -11,9 +11,14 @@ import { body, chunk, fakeDeps, interaction } from "./fakes";
 
 const ids = (q: string) => loreFor(q).map((e) => e.id);
 const meanings = (q: string) => Glossary.builtin.find(q).map((h) => [h.text, h.meanings.map((m) => m.meaning)]);
-
-// Reading the first questions compiles every term's pattern (seconds on a busy machine): once, outside any test.
-beforeAll(() => void Glossary.builtin.find("Do mon-keigh PBs get FNP? Can 10 AM Cadians shoot?"), 60_000);
+describe("reading speed", () => {
+  it("reads a question quickly even the first time (no seconds-long pattern compiling on a cold start)", () => {
+    const g = Glossary.withMemberTerms([{ term: "Zog", meaning: "Big Zoggin Boss", kind: "member", factions: [], source: "member", verified: true }]);
+    const t = performance.now();
+    g.find("Does 'CSM' get it? Do ‘PBs’ have FNP? Can 10 AM Cadians shoot at 9 PM?");
+    expect(performance.now() - t).toBeLessThan(2000);
+  });
+});
 
 describe("lore slang in the glossary", () => {
   it("knows the setting's slang and nicknames", () => {

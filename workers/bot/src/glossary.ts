@@ -118,16 +118,50 @@ function exactCase(term: string): boolean {
   return isCommonPhrase(term);
 }
 
-/** The term as a whole word (or words), allowing a plural or possessive after it. */
+/**
+ * The term's words, allowing a plural or possessive after it. That it stands as whole words is checked by
+ * wholeMatches, not by lookarounds here: hundreds of patterns with Unicode lookbehinds took seconds of CPU to
+ * compile on the first question a fresh Worker read.
+ */
 function termPattern(term: string): RegExp {
   const body = escapeRegExp(normalizeQuotes(term).trim()).replace(/\s+/g, "\\s+");
   // Only a plain "s": "PBs", "Smurfs". "es" would turn AP into "apes" and AC into "aces".
   const plural = /s$/i.test(term) ? "" : "s?";
-  // A quote before it is fine ('CSM'), an apostrophe inside a word isn't (T'au). An everyday-word term never
-  // follows a number, so "10 AM" stays a time.
-  const before = exactCase(term) ? "(?<![\\p{L}\\p{N}_])(?<![\\p{L}\\p{N}]')(?<!\\p{N}\\s?)" : "(?<![\\p{L}\\p{N}_])(?<![\\p{L}\\p{N}]')";
   // A possessive is taken whole ("PB's"), so the spelled-out meaning goes after it.
-  return new RegExp(`${before}${body}${plural}(?:'s)?(?![\\p{L}\\p{N}_])`, exactCase(term) ? "gu" : "giu");
+  return new RegExp(`${body}${plural}(?:'s)?`, exactCase(term) ? "gu" : "giu");
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+const DIGIT = /\p{N}/u;
+const SPACE = /\s/u;
+
+/**
+ * Whether text[start..end] stands as whole words. A quote before it is fine ('CSM'), an apostrophe inside a word
+ * isn't (T'au). An everyday-word term (exact) never follows a number, so "10 AM" stays a time.
+ */
+function wholeWord(text: string, start: number, end: number, exact: boolean): boolean {
+  const prev = text[start - 1] ?? "";
+  const prev2 = text[start - 2] ?? "";
+  if (WORD_CHAR.test(prev) || WORD_CHAR.test(text[end] ?? "")) return false;
+  if (prev === "'" && LETTER_OR_DIGIT.test(prev2)) return false;
+  return !(exact && SPACE.test(prev) && DIGIT.test(prev2));
+}
+
+/** Where a term's pattern matches as whole words. A match inside a longer word is skipped, and the search goes on. */
+function wholeMatches(re: RegExp, text: string, exact: boolean): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const end = m.index + m[0].length;
+    if (m[0] && wholeWord(text, m.index, end, exact)) {
+      out.push({ start: m.index, end });
+      re.lastIndex = end;
+    } else {
+      re.lastIndex = m.index + 1;
+    }
+  }
+  return out;
 }
 
 interface Compiled {
@@ -159,7 +193,9 @@ export const BUILTIN_ENTRIES: GlossaryEntry[] = GROUPS.flatMap((g) =>
 
 const BUILTIN = compile(BUILTIN_ENTRIES);
 /** Full army names: they say which army a question is about, but need no expanding. */
-const NAMES: { re: RegExp; faction: string }[] = FACTIONS.flatMap((f) => f.names.map((n) => ({ re: termPattern(n), faction: f.key })));
+const NAMES: { re: RegExp; exact: boolean; faction: string }[] = FACTIONS.flatMap((f) =>
+  f.names.map((n) => ({ re: termPattern(n), exact: exactCase(n), faction: f.key })),
+);
 /**
  * An army's other names ("Heretic Astartes", "Imperial Guard") for /glossary lookup only: questions read them as
  * army names, never spelled out.
@@ -297,10 +333,10 @@ export class Glossary {
     const shouting = isShouting(q);
     for (const group of this.compiled) {
       if (shouting && group.exact) continue;
-      for (const m of q.matchAll(group.re)) spans.push({ start: m.index, end: m.index + m[0].length, group });
+      for (const m of wholeMatches(group.re, q, group.exact)) spans.push({ ...m, group });
     }
     for (const n of NAMES) {
-      for (const m of q.matchAll(n.re)) spans.push({ start: m.index, end: m.index + m[0].length, faction: n.faction });
+      for (const m of wholeMatches(n.re, q, n.exact)) spans.push({ ...m, faction: n.faction });
     }
     // Longest first, so "Sisters of Silence" wins over "Sisters" and "Chaos Space Marines" over "Space Marines".
     // On a tie a term beats a plain army name.
