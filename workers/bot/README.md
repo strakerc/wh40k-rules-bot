@@ -20,6 +20,15 @@ Members write `Can my PBs...` or `Smurfs vs Custards`. Before searching, the bot
 - Members' terms (`bot_glossary_terms`) are used to read questions only once a moderator verifies them: until then they show in `/glossary lookup` and on their card, and nowhere else. Rejected terms are never used and can't be added again (for any army). One member can add 20 a day; terms can't be made of everyday or rules words ("charge", "my unit") or be army names, meanings are plain text (no links), and adding or reviewing only works in `ALLOWED_GUILD_ID`.
 - Wiping a member (`/roster forget`) deletes their unreviewed terms; reviewed ones stay without their name, and the bot takes no new terms from them until they come back with `/me`. (The card already posted in the channel stays, like any message.)
 - Each army also has a few good-natured community jokes (`lore`), which the announcer may use about the armies a member plays (from the roster). They are never used for rulings.
+- Setting slang (`Mon-keigh`, `Blood God`, `She Who Thirsts`, `Corpse Emperor`) has the kind `lore`: Claude is told what it means and that it is not a rules term, and it is never spelled out in the rules search. `Waaagh` is a rules term (the Ork army rule), so it is.
+
+## Lore (flavour, never rules)
+
+`src/lore.ts` holds a little background story, summarised in our own words from the [Warhammer 40k Fandom wiki](https://warhammer40k.fandom.com): the four Chaos Gods and the old feuds (Khorne vs Slaanesh, Nurgle vs Tzeentch, Thousand Sons vs Space Wolves, Ultramarines vs Word Bearers, Night Lords vs Raven Guard, Aeldari vs Slaanesh, and a few more).
+
+- Answers get up to three entries in a `<lore>` block, only when the question asks about the story (lore, fluff, rivals, feuds, history, "why do X hate Y"...), names both armies of a feud, or names an entry outright (Prospero, Calth, the Blood God). Gods count only in a story question, and never inside a unit, rule or keyword name ("Mark of Khorne", "Bloodletters of Khorne", "a KHORNE unit"). A plain rules question about one army gets none. Claude is told lore can never decide or change a ruling; it may answer a lore question from it or add one short aside, citing it as `[L1]`, which renders as a link to the wiki page and a "Background lore (not rules)" field.
+- The announcer gets each feud's jab for the armies the cast plays, with feuds whose both sides are in the cast first.
+- Fix or extend it with a PR. Every side must be an army key from `glossaryData.ts` or a `god:` key (tests check).
 
 ## How it learns
 

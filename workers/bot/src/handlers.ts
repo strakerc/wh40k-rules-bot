@@ -18,7 +18,7 @@ import {
   type Interaction,
 } from "./discord";
 import type { Answer } from "./answer";
-import { RefusedError } from "./answer";
+import { RefusedError, storedAnswerText } from "./answer";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
 import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed, withQuestion } from "./render";
 import type { MemberStore } from "./members";
@@ -150,7 +150,7 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
         .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page, ...(s.unofficial ? { unofficial: true as const } : {}) }));
       const noteIds = ctx.notes.filter((n) => answer.noteKeys.includes(n.key)).map((n) => n.id);
       await deps.store.finishAnswer({
-        id, answer: answer.answer, sources, noteIds, confidence: answer.confidence, model: answer.model,
+        id, answer: storedAnswerText(answer.answer, (ctx.lore ?? []).map((l) => l.key)), sources, noteIds, confidence: answer.confidence, model: answer.model,
       });
       body = renderAnswer(id, answer, ctx);
       answered = true;

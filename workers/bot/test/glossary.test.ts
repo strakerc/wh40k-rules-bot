@@ -9,7 +9,6 @@ import { buildReleasePrompt } from "../src/release";
 import { body, chunk, fakeDeps, interaction } from "./fakes";
 
 const meanings = (q: string, g = Glossary.builtin) => g.find(q).map((h) => [h.text, h.meanings.map((m) => m.meaning)]);
-
 describe("built-in glossary", () => {
   it("only names armies that exist", () => {
     const keys = new Set(FACTIONS.map((f) => f.key));

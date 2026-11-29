@@ -6,7 +6,7 @@
 // 5 minutes) claims the batch once that window has closed and queues it; the queue consumer, which has the time for
 // a Claude call, writes and posts the follow-up. A follow-up is an answer of its own, so it can be corrected in turn.
 
-import { RefusedError, type Answer, type FollowUp } from "./answer";
+import { RefusedError, storedAnswerText, type Answer, type FollowUp } from "./answer";
 import { DiscordHttpError, RateLimitedError } from "./botApi";
 import type { DiscordMessageBody } from "./discord";
 import type { Budget } from "./feedback";
@@ -544,7 +544,7 @@ export async function followupJob(job: FollowupJob, d: FollowupDeps): Promise<vo
       .filter((s) => answer.sourceKeys.includes(s.key))
       .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page, ...(s.unofficial ? { unofficial: true as const } : {}) }));
     const noteIds = ctx.notes.filter((n) => answer.noteKeys.includes(n.key)).map((n) => n.id);
-    await d.store.finishAnswer({ id: newAnswerId, answer: answer.answer, sources, noteIds, confidence: answer.confidence, model: answer.model });
+    await d.store.finishAnswer({ id: newAnswerId, answer: storedAnswerText(answer.answer, (ctx.lore ?? []).map((l) => l.key)), sources, noteIds, confidence: answer.confidence, model: answer.model });
     body = { ...renderAnswer(newAnswerId, answer, ctx), content: followupHeader(fresh.map((r) => r.author_id)) };
   } catch (err) {
     return fail("failed", String(err));

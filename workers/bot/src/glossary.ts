@@ -2,7 +2,7 @@
 // member meant. Built-in terms live in glossaryData.ts; members add their own with /glossary add, and moderators
 // verify or reject those like corrections.
 
-import { COMMON_WORDS, FACTIONS, GROUPS, type Faction, type TermKind } from "./glossaryData";
+import { COMMON_WORDS, FACTIONS, GROUPS, NAME_MEANINGS, type Faction, type TermKind } from "./glossaryData";
 
 export interface GlossaryEntry {
   term: string;
@@ -36,6 +36,10 @@ export interface TermHit {
 
 /** Enough for any real question; a question can't be blown up by a wall of shorthand. */
 export const MAX_HITS = 12;
+/** Lore slang read on top of MAX_HITS: it is never spelled out in the search, only explained to Claude. */
+export const MAX_LORE_HITS = 4;
+/** Readings each glossary remembers (see Glossary.scan). */
+const MAX_CACHED_READINGS = 32;
 const MAX_MEANINGS = 4;
 
 export const TERM_LIMITS = { term: 40, meaning: 100 } as const;
@@ -114,16 +118,50 @@ function exactCase(term: string): boolean {
   return isCommonPhrase(term);
 }
 
-/** The term as a whole word (or words), allowing a plural or possessive after it. */
+/**
+ * The term's words, allowing a plural or possessive after it. That it stands as whole words is checked by
+ * wholeMatches, not by lookarounds here: hundreds of patterns with Unicode lookbehinds took seconds of CPU to
+ * compile on the first question a fresh Worker read.
+ */
 function termPattern(term: string): RegExp {
   const body = escapeRegExp(normalizeQuotes(term).trim()).replace(/\s+/g, "\\s+");
   // Only a plain "s": "PBs", "Smurfs". "es" would turn AP into "apes" and AC into "aces".
   const plural = /s$/i.test(term) ? "" : "s?";
-  // A quote before it is fine ('CSM'), an apostrophe inside a word isn't (T'au). An everyday-word term never
-  // follows a number, so "10 AM" stays a time.
-  const before = exactCase(term) ? "(?<![\\p{L}\\p{N}_])(?<![\\p{L}\\p{N}]')(?<!\\p{N}\\s?)" : "(?<![\\p{L}\\p{N}_])(?<![\\p{L}\\p{N}]')";
   // A possessive is taken whole ("PB's"), so the spelled-out meaning goes after it.
-  return new RegExp(`${before}${body}${plural}(?:'s)?(?![\\p{L}\\p{N}_])`, exactCase(term) ? "gu" : "giu");
+  return new RegExp(`${body}${plural}(?:'s)?`, exactCase(term) ? "gu" : "giu");
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+const DIGIT = /\p{N}/u;
+const SPACE = /\s/u;
+
+/**
+ * Whether text[start..end] stands as whole words. A quote before it is fine ('CSM'), an apostrophe inside a word
+ * isn't (T'au). An everyday-word term (exact) never follows a number, so "10 AM" stays a time.
+ */
+function wholeWord(text: string, start: number, end: number, exact: boolean): boolean {
+  const prev = text[start - 1] ?? "";
+  const prev2 = text[start - 2] ?? "";
+  if (WORD_CHAR.test(prev) || WORD_CHAR.test(text[end] ?? "")) return false;
+  if (prev === "'" && LETTER_OR_DIGIT.test(prev2)) return false;
+  return !(exact && SPACE.test(prev) && DIGIT.test(prev2));
+}
+
+/** Where a term's pattern matches as whole words. A match inside a longer word is skipped, and the search goes on. */
+function wholeMatches(re: RegExp, text: string, exact: boolean): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const end = m.index + m[0].length;
+    if (m[0] && wholeWord(text, m.index, end, exact)) {
+      out.push({ start: m.index, end });
+      re.lastIndex = end;
+    } else {
+      re.lastIndex = m.index + 1;
+    }
+  }
+  return out;
 }
 
 interface Compiled {
@@ -155,7 +193,17 @@ export const BUILTIN_ENTRIES: GlossaryEntry[] = GROUPS.flatMap((g) =>
 
 const BUILTIN = compile(BUILTIN_ENTRIES);
 /** Full army names: they say which army a question is about, but need no expanding. */
-const NAMES: { re: RegExp; faction: string }[] = FACTIONS.flatMap((f) => f.names.map((n) => ({ re: termPattern(n), faction: f.key })));
+const NAMES: { re: RegExp; exact: boolean; faction: string }[] = FACTIONS.flatMap((f) =>
+  f.names.map((n) => ({ re: termPattern(n), exact: exactCase(n), faction: f.key })),
+);
+/**
+ * An army's other names ("Heretic Astartes", "Imperial Guard") for /glossary lookup only: questions read them as
+ * army names, never spelled out.
+ */
+const NAME_ENTRIES: GlossaryEntry[] = FACTIONS.flatMap((f) =>
+  // Not the army's own name in another number ("Space Marine"): looking that up lists the army's shorthand instead.
+  f.names.filter((n) => !termForms(n).some((k) => termForms(f.name).includes(k))).map((n) => ({ term: n, meaning: NAME_MEANINGS[termKey(n)] ?? f.name, kind: "army" as const, factions: [f.key], source: "builtin" as const })),
+);
 
 /** The faction and its main army (Blood Angels → Space Marines too). */
 function withParents(keys: Iterable<string>): Set<string> {
@@ -242,14 +290,15 @@ export class Glossary {
   lookup(term: string): GlossaryEntry[] {
     // Questions read "PBs" and "CSM's" through "PB" and "CSM" as well, so lookups do too.
     const forms = new Set(termForms(term));
-    return this.all().filter((e) => forms.has(termKey(e.term)));
+    return [...this.all(), ...NAME_ENTRIES].filter((e) => forms.has(termKey(e.term)));
   }
 
   /** Entries whose meaning contains the text (for "what's the shorthand for Plaguebearers?"). */
   reverseLookup(text: string, limit = 15): GlossaryEntry[] {
     const k = termKey(text);
     if (k.length < 3) return [];
-    return this.all().filter((e) => termKey(e.meaning).includes(k)).slice(0, limit);
+    // Not lore slang: "Mon-keigh" mentions the Aeldari but isn't their shorthand.
+    return this.all().filter((e) => e.kind !== "lore" && termKey(e.meaning).includes(k)).slice(0, limit);
   }
 
   /**
@@ -261,7 +310,22 @@ export class Glossary {
     return this.scan(question).hits;
   }
 
+  /**
+   * Recent readings, so the same text isn't scanned twice: an answer reads its question for the search and again
+   * for lore, the announcer reads each member's armies for jokes and for feuds. Results are never changed by callers.
+   */
+  private readings = new Map<string, { hits: TermHit[]; named: string[] }>();
+
   private scan(question: string): { hits: TermHit[]; named: string[] } {
+    const cached = this.readings.get(question);
+    if (cached) return cached;
+    const read = this.read(question);
+    if (this.readings.size >= MAX_CACHED_READINGS) this.readings.clear();
+    this.readings.set(question, read);
+    return read;
+  }
+
+  private read(question: string): { hits: TermHit[]; named: string[] } {
     const q = normalizeQuotes(question);
     type Span = { start: number; end: number; group?: Compiled; faction?: string };
     const spans: Span[] = [];
@@ -269,19 +333,22 @@ export class Glossary {
     const shouting = isShouting(q);
     for (const group of this.compiled) {
       if (shouting && group.exact) continue;
-      for (const m of q.matchAll(group.re)) spans.push({ start: m.index, end: m.index + m[0].length, group });
+      for (const m of wholeMatches(group.re, q, group.exact)) spans.push({ ...m, group });
     }
     for (const n of NAMES) {
-      for (const m of q.matchAll(n.re)) spans.push({ start: m.index, end: m.index + m[0].length, faction: n.faction });
+      for (const m of wholeMatches(n.re, q, n.exact)) spans.push({ ...m, faction: n.faction });
     }
     // Longest first, so "Sisters of Silence" wins over "Sisters" and "Chaos Space Marines" over "Space Marines".
     // On a tie a term beats a plain army name.
     spans.sort((a, b) => b.end - b.start - (a.end - a.start) || Number(!!a.faction) - Number(!!b.faction) || a.start - b.start);
-    const taken: (Span & { more?: GlossaryEntry[] })[] = [];
+    const taken: (Span & { more?: GlossaryEntry[]; alsoArmy?: string })[] = [];
     for (const s of spans) {
       const over = taken.find((t) => s.start < t.end && t.start < s.end);
+      const same = over && over.start === s.start && over.end === s.end;
       // Two terms reading exactly the same words ("PB" with its plural, and a member's "PBs") are one reading.
-      if (over && s.group && over.group && over.start === s.start && over.end === s.end) over.more = [...(over.more ?? []), ...s.group.entries];
+      if (same && s.group && over.group) over.more = [...(over.more ?? []), ...s.group.entries];
+      // A term spelled exactly like an army's name (a member's from before it was one) still names that army.
+      else if (same && s.faction && over.group) over.alsoArmy ??= s.faction;
       else if (!over) taken.push(s);
     }
     taken.sort((a, b) => a.start - b.start);
@@ -291,9 +358,11 @@ export class Glossary {
     const mentioned: string[] = [];
     const resolved = taken.flatMap((s) => {
       if (s.faction) { named.push(s.faction); mentioned.push(s.faction); return []; }
+      if (s.alsoArmy) { named.push(s.alsoArmy); mentioned.push(s.alsoArmy); }
       const entries = distinct([...s.group!.entries, ...(s.more ?? [])]);
       const only = entries[0]!;
-      if (entries.length === 1 && only.factions.length === 1) mentioned.push(only.factions[0]!);
+      // Lore slang (Omnissiah, Gue'la) is often a joke in passing, so it never says which army a question is about.
+      if (entries.length === 1 && only.factions.length === 1 && only.kind !== "lore") mentioned.push(only.factions[0]!);
       return [{ span: s, entries }];
     });
     const direct = new Set(mentioned);
@@ -319,21 +388,25 @@ export class Glossary {
       .filter((h) => !h.meanings.some((m) => spelledOut(q, m.meaning, h.start, h.end)));
 
     const seen = new Set<string>();
-    const hits = readings
+    const once = readings
       // "PB vs PBs" is read once.
       .filter((h) => {
         const k = h.meanings.map((m) => sameMeaning(m.meaning)).join("|");
         if (seen.has(k)) return false;
         seen.add(k);
         return true;
-      })
-      .slice(0, MAX_HITS);
+      });
+    // Lore slang has its own small allowance, so chatty nicknames can't push rules shorthand out.
+    const isLore = (h: TermHit) => h.meanings.every((m) => m.kind === "lore");
+    const keep = new Set([...once.filter((h) => !isLore(h)).slice(0, MAX_HITS), ...once.filter(isLore).slice(0, MAX_LORE_HITS)]);
+    const hits = once.filter((h) => keep.has(h));
     return { hits, named };
   }
 
   /**
    * The question with each piece of shorthand spelled out after it, for the embedding search:
    * "Can PBs (Plaguebearers) ..." finds the Plaguebearers datasheet where "PBs" alone finds nothing.
+   * Lore slang is still among the hits (Claude is told what it means), just not spelled out in the search text.
    */
   expand(question: string): { text: string; hits: TermHit[] } {
     const hits = this.find(question);
@@ -342,7 +415,10 @@ export class Glossary {
     for (const h of hits) {
       // Keep the search text well inside what the embedding model reads.
       if (text.length > MAX_EXPANDED_CHARS) break;
-      text += `${question.slice(last, h.end)} (${h.meanings.map((m) => m.meaning).join(" or ")})`;
+      // Setting slang (Mon-keigh, Blood God) isn't rules text: spelled out, it would only pull the search off the rules.
+      const rules = h.meanings.filter((m) => m.kind !== "lore");
+      if (!rules.length) continue;
+      text += `${question.slice(last, h.end)} (${rules.map((m) => m.meaning).join(" or ")})`;
       last = h.end;
     }
     return { text: text + question.slice(last), hits };
@@ -363,7 +439,8 @@ export class Glossary {
   }
 }
 
-function resolveFactionByName(input: string): Faction | null {
+/** The army whose name (or one of its other names) this is, exactly: "Night Lords", "Imperial Guard". */
+export function resolveFactionByName(input: string): Faction | null {
   const k = termKey(input);
   return FACTIONS.find((f) => termKey(f.name) === k || f.key === k || f.names.some((n) => termKey(n) === k)) ?? null;
 }
