@@ -200,7 +200,7 @@ function inName(text: string, start: number, end: number): boolean {
   return RULE_BEFORE.test(text.slice(0, start)) || RULE_AFTER.test(rest) || NAMED_POSSESSIVE.test(rest);
 }
 // Known rule and unit names only, in any case, so "the lore of Khorne" and "followers of Nurgle" still name the god.
-const RULE_BEFORE = /(?<![\p{L}\p{N}])(?:mark|icon|blessings?|gifts?|favou?red|heralds?|daemon\s+princes?|exalted\s+champions?|bloodletters|bloodcrushers|flesh\s+hounds|horrors|flamers|screamers|plaguebearers|nurglings|plague\s+drones|daemonettes|seekers|fiends|beasts|(?:burning\s+|seeker\s+|exalted\s+)?chariots?)\s+of\s+(?:the\s+)?$/iu;
+const RULE_BEFORE = /(?<![\p{L}\p{N}])(?:mark|icon|blessings?|gifts?|favou?red|heralds?|daemon\s+princes?|exalted\s+champions?|bloodletters|bloodcrushers|flesh\s+hounds|horrors|flamers|screamers|plaguebearers|nurglings|plague\s+drones|daemonettes|seekers|fiends|beasts|bloodthirsters?|lords?\s+of\s+change|great\s+unclean\s+ones?|keepers?\s+of\s+secrets|lords?\s+of\s+skulls|(?:burning\s+|seeker\s+|exalted\s+)?chariots?)\s+of\s+(?:the\s+)?$/iu;
 // Not "Khorne Daemons": "why do Khorne Daemons hate Slaanesh Daemons?" asks about the gods.
 const RULE_AFTER = /^(?:['’]s)?\s+(?:berzerkers?|lords?\s+of\s+skulls|daemon\s+princes?|juggernauts?|chosen|legionaries|terminators?|possessed|sorcerers?|helbrutes?|defilers?|units?|models?|keywords?|characters?|detachments?|gifts?|blessings?|boons?|legions?|champions?|favou?r|icons?|marks?)(?![\p{L}\p{N}])/iu;
 // A capitalised name after a possessive: "Nurgle's Gift", "Khorne's Bloodthirsters" (not "Khorne's followers").

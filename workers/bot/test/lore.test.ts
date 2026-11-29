@@ -157,6 +157,7 @@ describe("lore for answers", () => {
 
   it("reads gods in rules questions as the units and keywords they mostly are", () => {
     expect(ids("What's the history of Nurgle's Gift?")).toEqual([]);
+    expect(ids("Does the Bloodthirster of the Blood God get +1 to hit?")).toEqual([]);
     expect(ids("What's the history of the Beasts of Nurgle points change?")).toEqual([]);
     expect(ids("Is the Burning Chariot of Tzeentch's story mission good?")).toEqual([]);
     // Nemesis wargear isn't a story question.
@@ -224,6 +225,7 @@ describe("lore for answers", () => {
     expect(storedAnswerText("Per [S1–L1]. See [S1 to L2].", lore)).toBe("Per [S1] (background lore, not rules). See [S1] (background lore, not rules).");
     // Lore Claude wasn't given is dropped, as in the posted message.
     expect(storedAnswerText("Yes [S1][L9]. Burned [L9].", [])).toBe("Yes [S1]. Burned.");
+    expect(storedAnswerText("Charge first [L5] then fight [L5][S2].", [])).toBe("Charge first then fight [S2].");
     const body = renderAnswer("a1", { answer: "Old grudge [L1].", sourceKeys: [], noteKeys: [], loreKeys: ["L1"], confidence: "high", model: "m" }, ctx);
     const embed = (body.embeds as any[])[0];
     expect(embed.description).toBe("Old grudge ([lore: Thousand Sons vs Space Wolves](https://warhammer40k.fandom.com/wiki/Battle_of_Prospero)).");

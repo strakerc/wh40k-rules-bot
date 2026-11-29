@@ -165,7 +165,8 @@ export function storedAnswerText(answer: string, loreKeys: string[]): string {
     const rules = keys.filter((k) => !k.startsWith("L"));
     const lore = keys.some((k) => known.has(k));
     const piece = [rules.length ? `[${rules.join(", ")}]` : "", lore ? LORE_NOTE : ""].filter(Boolean).join(" ");
-    if (!piece) return "";
+    // Dropped whole, but never gluing the words around it together ("first [L5] then" → "first then").
+    if (!piece) return spaces && /^[\p{L}\p{N}[(]/u.test(whole[offset + run.length] ?? "") ? " " : "";
     // A space before the note unless it starts a line, and one after unless punctuation follows, so "[S2][L1]" can't
     // become "[S2](...)", which reads as a link.
     const lineStart = offset === 0 || whole[offset - 1] === "\n";
