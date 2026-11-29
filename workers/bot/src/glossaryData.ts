@@ -189,11 +189,9 @@ export const GROUPS: Group[] = [
   army("astra-militarum", [["AM", "Astra Militarum"], ["IG", "Astra Militarum (Imperial Guard)"], ["Guardsmen", "Astra Militarum infantry"]]),
   army("imperial-knights", [["IK", "Imperial Knights"]]),
   army("agents-of-the-imperium", [["AoI", "Agents of the Imperium"]]),
-  army("chaos-space-marines", [
-    ["CSM", "Chaos Space Marines"], ["Spiky Marines", "Chaos Space Marines"], ["Spikey Marines", "Chaos Space Marines"],
-    // Also the Faction keyword that Death Guard, Thousand Sons, World Eaters and Emperor's Children units share.
-    ["Heretic Astartes", "Chaos Space Marines (traitor Space Marines)"],
-  ]),
+  // "Heretic Astartes" is one of Chaos Space Marines' names, not shorthand: it is also the Faction keyword Death Guard,
+  // Thousand Sons, World Eaters and Emperor's Children units share, so spelling it out as one army would mislead.
+  army("chaos-space-marines", [["CSM", "Chaos Space Marines"], ["Spiky Marines", "Chaos Space Marines"], ["Spikey Marines", "Chaos Space Marines"]]),
   army("death-guard", [["DG", "Death Guard"]]),
   army("thousand-sons", [["TS", "Thousand Sons"], ["TSons", "Thousand Sons"], ["1KSons", "Thousand Sons"], ["1K Sons", "Thousand Sons"]]),
   army("world-eaters", [["WE", "World Eaters"]]),

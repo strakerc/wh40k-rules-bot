@@ -20,7 +20,8 @@ export interface LoreEntry {
   page: string;
   /**
    * Who it is about, as faction keys from glossaryData.ts or "god:<name>". A feud has two sides; a god or an
-   * overview has one.
+   * overview has one. Chaos Daemons are on every god's side but no feud's: one army that serves all four gods
+   * isn't either side of their quarrels.
    */
   sides: string[][];
   /** Names that bring it into an answer on their own (a battle, an epithet), matched as whole words. */
@@ -47,7 +48,7 @@ export const LORE: LoreEntry[] = [
     text: "Four great Chaos Gods live in the Warp, made and fed by mortal emotion: Khorne (rage and slaughter), Tzeentch (change, ambition and sorcery), Nurgle (disease, decay and grim endurance) and Slaanesh (excess and perfection). They compete in an endless Great Game and only rarely act together. The two deepest feuds are Khorne against Slaanesh and Nurgle against Tzeentch.",
     jab: "four gods who agree on nothing except that everyone else should suffer",
     page: "Chaos_Gods",
-    sides: [[KHORNE, TZEENTCH, NURGLE, SLAANESH]],
+    sides: [[KHORNE, TZEENTCH, NURGLE, SLAANESH, "chaos-daemons"]],
     triggers: ["Chaos Gods", "Ruinous Powers", "Dark Gods", "Chaos Undivided", "Great Game"],
   },
   {
@@ -56,7 +57,7 @@ export const LORE: LoreEntry[] = [
     text: "Khorne, the Blood God, is the oldest and strongest Chaos God: war, rage and killing, but also a brutal sense of martial honour. Khorne wants blood and skulls, not suffering, and has no time for sorcery or scheming. The World Eaters, Khorne Berzerkers, Bloodletters and Bloodthirsters are his.",
     jab: "Khorne cares where the blood comes from, not whose it is",
     page: "Khorne",
-    sides: [[KHORNE, "world-eaters"]],
+    sides: [[KHORNE, "world-eaters", "chaos-daemons"]],
     triggers: ["Blood God"],
   },
   {
@@ -65,7 +66,7 @@ export const LORE: LoreEntry[] = [
     text: "Tzeentch, the Changer of Ways, is the Chaos God of change, ambition, sorcery and endless plots, and feeds on hope. Every scheme is said to be part of a bigger one, and Tzeentch is usually the one who brokers the rare times the gods work together. The Thousand Sons, Pink and Blue Horrors and Lords of Change are his.",
     jab: "everything went just as Tzeentch planned, including this",
     page: "Tzeentch",
-    sides: [[TZEENTCH, "thousand-sons"]],
+    sides: [[TZEENTCH, "thousand-sons", "chaos-daemons"]],
     triggers: ["Changer of Ways", "Architect of Fate"],
   },
   {
@@ -74,7 +75,7 @@ export const LORE: LoreEntry[] = [
     text: "Nurgle, Grandfather Nurgle or the Plague God, is the Chaos God of disease, decay and rebirth, and feeds on despair. He dotes on his followers like a rotting grandparent, and his gifts let them shrug off pain. The Death Guard, Plaguebearers and Great Unclean Ones are his.",
     jab: "Grandfather Nurgle loves everyone, which is the problem",
     page: "Nurgle",
-    sides: [[NURGLE, "death-guard"]],
+    sides: [[NURGLE, "death-guard", "chaos-daemons"]],
     triggers: ["Plague God", "Grandfather Nurgle", "Papa Nurgle", "Grandpa Nurgle"],
   },
   {
@@ -83,7 +84,7 @@ export const LORE: LoreEntry[] = [
     text: "Slaanesh, the Dark Prince (She Who Thirsts to the Aeldari), is the youngest Chaos God: pleasure, pain, excess and the pursuit of perfection. Slaanesh was born from the decadence of the ancient Aeldari empire. The Emperor's Children, Daemonettes and Keepers of Secrets are its own.",
     jab: "Slaanesh wants it perfect, and then a bit more than perfect",
     page: "Slaanesh",
-    sides: [[SLAANESH, "emperors-children"]],
+    sides: [[SLAANESH, "emperors-children", "chaos-daemons"]],
     triggers: ["Dark Prince", "Prince of Pleasure", "She Who Thirsts"],
   },
   {
@@ -127,6 +128,7 @@ export const LORE: LoreEntry[] = [
     jab: "both of them think the other one copied the black paint scheme",
     page: "Night_Lords",
     sides: [["night-lords"], ["raven-guard"]],
+    triggers: ["Isstvan", "Istvaan", "Drop Site Massacre"],
   },
   {
     id: "fall-of-the-aeldari",
@@ -152,7 +154,7 @@ export const LORE: LoreEntry[] = [
     jab: "the Iron Hands swapped their feelings for bionics, except the grudge against Fulgrim",
     page: "Ferrus_Manus",
     sides: [["iron-hands"], ["emperors-children", SLAANESH]],
-    triggers: ["Isstvan", "Istvaan"],
+    triggers: ["Isstvan", "Istvaan", "Drop Site Massacre"],
   },
   {
     id: "dulan",
@@ -166,8 +168,9 @@ export const LORE: LoreEntry[] = [
 ];
 
 /** What a question wants when it asks about the story rather than the rules. */
-// Not "enemy": nearly every rules question has an enemy unit in it.
-const LORE_CUE = /\b(?:lore|fluff|background|story|stories|history|rival(?:s|ry|ries)?|hate[sd]?|hatred|feuds?|grudges?|beef|tell me about)\b/i;
+// Words of the story, not of the rules. Not "enemy" (nearly every rules question has an enemy unit in it), and not
+// "tell me about" or "background", which ask about rules just as often.
+const LORE_CUE = /\b(?:lore|fluff|story|stories|history|rival(?:s|ry|ries)?|hate[sd]?|hatred|feuds?|grudges?|beef)\b/i;
 
 /** Most lore given to one answer, so it can never crowd the rules out. */
 export const MAX_LORE = 3;
@@ -177,13 +180,24 @@ function phrase(words: string[]): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{N}])(?:${body})(?![\\p{L}\\p{N}])`, "iu");
 }
 
-const GODS = GOD_NAMES.map(([key, names]) => ({ key, re: phrase(names) }));
+const GODS = GOD_NAMES.map(([key, names]) => ({ key, re: new RegExp(phrase(names).source, "giu") }));
 const TRIGGERS = new Map(LORE.filter((e) => e.triggers?.length).map((e) => [e.id, phrase(e.triggers!)]));
+
+/**
+ * The god's name is part of a unit or rule's name: "Mark of Khorne", "Blessings of Khorne", "Khorne Berzerkers",
+ * "Khorne Lord of Skulls". Those questions are about the rules, not the god.
+ */
+function inName(text: string, start: number, end: number): boolean {
+  // A capitalised word before "of" ("Mark of"), not "the lore of Khorne".
+  return /(?<![\p{L}\p{N}])\p{Lu}\p{L}*\s+of\s+$/u.test(text.slice(0, start)) || /^(?:['’]s)?\s+\p{Lu}/u.test(text.slice(end));
+}
 
 /** The armies and gods a piece of text names, as the keys lore entries use. */
 function keysIn(text: string, glossary: Glossary): Set<string> {
   const keys = new Set(glossary.factionsIn(text).map((f) => f.key));
-  for (const g of GODS) if (g.re.test(text)) keys.add(g.key);
+  for (const g of GODS) {
+    if ([...text.matchAll(g.re)].some((m) => !inName(text, m.index, m.index + m[0].length))) keys.add(g.key);
+  }
   return keys;
 }
 
@@ -200,9 +214,10 @@ export function loreFor(question: string, glossary: Glossary = Glossary.builtin)
     const named = TRIGGERS.get(e.id)?.test(question) ?? false;
     const feud = e.sides.length > 1 && sidesHit === e.sides.length;
     if (!named && !feud && !(cue && sidesHit)) return [];
-    return [{ e, score: (named ? 4 : 0) + (feud ? 2 : 0) + sidesHit, order }];
+    // On a tie the narrower entry first: "the lore of Khorne" wants Khorne before the overview of all four gods.
+    return [{ e, score: (named ? 4 : 0) + (feud ? 2 : 0) + sidesHit, width: e.sides.flat().length, order }];
   })
-    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .sort((a, b) => b.score - a.score || a.width - b.width || a.order - b.order)
     .slice(0, MAX_LORE)
     .map((x) => x.e);
 }
@@ -228,7 +243,6 @@ export function loreJabs(cast: LoreCast[]): string[] {
   // Each side lists its god's legion too, so a World Eaters player is on Khorne's side.
   const playing = cast.map((c) => keysIn(c.armies ?? "", Glossary.builtin));
   const lines = LORE.flatMap((e, order) => {
-    if (e.id === "chaos-gods") return [];
     const players = e.sides.map((s) => new Set(playing.flatMap((keys, i) => (s.some((k) => keys.has(k)) ? [i] : []))));
     if (!players.some((p) => p.size)) return [];
     // Both sides are in the cast only when different people play them.

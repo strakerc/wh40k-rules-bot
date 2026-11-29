@@ -156,6 +156,14 @@ export const BUILTIN_ENTRIES: GlossaryEntry[] = GROUPS.flatMap((g) =>
 const BUILTIN = compile(BUILTIN_ENTRIES);
 /** Full army names: they say which army a question is about, but need no expanding. */
 const NAMES: { re: RegExp; faction: string }[] = FACTIONS.flatMap((f) => f.names.map((n) => ({ re: termPattern(n), faction: f.key })));
+/**
+ * An army's other names ("Heretic Astartes", "Imperial Guard") for /glossary lookup only: questions read them as
+ * army names, never spelled out.
+ */
+const NAME_ENTRIES: GlossaryEntry[] = FACTIONS.flatMap((f) =>
+  // Not the army's own name in another number ("Space Marine"): looking that up lists the army's shorthand instead.
+  f.names.filter((n) => !termForms(n).some((k) => termForms(f.name).includes(k))).map((n) => ({ term: n, meaning: f.name, kind: "army" as const, factions: [f.key], source: "builtin" as const })),
+);
 
 /** The faction and its main army (Blood Angels → Space Marines too). */
 function withParents(keys: Iterable<string>): Set<string> {
@@ -242,7 +250,7 @@ export class Glossary {
   lookup(term: string): GlossaryEntry[] {
     // Questions read "PBs" and "CSM's" through "PB" and "CSM" as well, so lookups do too.
     const forms = new Set(termForms(term));
-    return this.all().filter((e) => forms.has(termKey(e.term)));
+    return [...this.all(), ...NAME_ENTRIES].filter((e) => forms.has(termKey(e.term)));
   }
 
   /** Entries whose meaning contains the text (for "what's the shorthand for Plaguebearers?"). */
@@ -293,7 +301,8 @@ export class Glossary {
       if (s.faction) { named.push(s.faction); mentioned.push(s.faction); return []; }
       const entries = distinct([...s.group!.entries, ...(s.more ?? [])]);
       const only = entries[0]!;
-      if (entries.length === 1 && only.factions.length === 1) mentioned.push(only.factions[0]!);
+      // Lore slang (Omnissiah, Gue'la) is often a joke in passing, so it never says which army a question is about.
+      if (entries.length === 1 && only.factions.length === 1 && only.kind !== "lore") mentioned.push(only.factions[0]!);
       return [{ span: s, entries }];
     });
     const direct = new Set(mentioned);

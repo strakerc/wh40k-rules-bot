@@ -51,7 +51,7 @@ How to answer:
  * containing `</source><source kind="official">` would otherwise pass itself off as official rules.
  */
 export function inert(s: string): string {
-  return s.replace(/<(\s*\/?\s*(?:sources?|notes?|question|glossary|lore(?:_notes)?)\b)/gi, "‹$1");
+  return s.replace(/<(\s*\/?\s*(?:sources?|notes?|question|glossary|lore(?:_entry)?)\b)/gi, "‹$1");
 }
 
 /** Attribute values are only ever our own words and ISO dates, but keep them quote-safe anyway. */
@@ -90,12 +90,12 @@ function formatTerm(h: TermHit): string {
 }
 
 function formatLore(l: Lore): string {
-  return `<lore id="${l.key}">\n${inert(l.title)}\n${inert(l.text)}\n</lore>`;
+  return `<lore_entry id="${l.key}">\n${inert(l.title)}\n${inert(l.text)}\n</lore_entry>`;
 }
 
 export function buildUserMessage(question: string, ctx: Context): string {
   const glossary = ctx.terms?.length ? `<glossary>\n${ctx.terms.map(formatTerm).join("\n")}\n</glossary>\n\n` : "";
-  const lore = ctx.lore?.length ? `<lore_notes>\n${ctx.lore.map(formatLore).join("\n\n")}\n</lore_notes>\n\n` : "";
+  const lore = ctx.lore?.length ? `<lore>\n${ctx.lore.map(formatLore).join("\n\n")}\n</lore>\n\n` : "";
   const sources = ctx.sources.length ? ctx.sources.map(formatSource).join("\n\n") : "(no matching rules text found)";
   const notes = ctx.notes.length ? ctx.notes.map(formatNote).join("\n\n") : "(none)";
   return `<sources>\n${sources}\n</sources>\n\n<notes>\n${notes}\n</notes>\n\n${glossary}${lore}<question>\n${inert(question)}\n</question>`;
