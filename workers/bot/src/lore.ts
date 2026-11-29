@@ -151,7 +151,7 @@ export const LORE: LoreEntry[] = [
     id: "ferrus-fulgrim",
     title: "Iron Hands vs Emperor's Children",
     text: "Ferrus Manus and Fulgrim were once close friends. At the Drop Site Massacre on Isstvan V Fulgrim beheaded him with a daemon sword, a step on his road to becoming a Daemon Prince of Slaanesh, and the leaderless Iron Hands have hated the Emperor's Children ever since.",
-    jab: "the Iron Hands swapped their feelings for bionics, except the grudge against Fulgrim",
+    jab: "the Iron Hands swapped their feelings for bionics, except the grudge against the Emperor's Children",
     page: "Ferrus_Manus",
     sides: [["iron-hands"], ["emperors-children", SLAANESH]],
     triggers: ["Isstvan", "Istvaan", "Drop Site Massacre"],
@@ -185,14 +185,17 @@ const GODS = GOD_NAMES.map(([key, names]) => ({ key, re: new RegExp(phrase(names
 const TRIGGERS = new Map(LORE.filter((e) => e.triggers?.length).map((e) => [e.id, phrase(e.triggers!)]));
 
 /**
- * The god's name is part of a unit or rule's name: "Mark of Khorne", "Blessings of Khorne", "Khorne Berzerkers",
+ * The god's name is part of a unit or rule's name: "Mark of Khorne", "Pink Horrors of Tzeentch", "Khorne Berzerkers",
  * "Khorne Lord of Skulls". Those questions are about the rules, not the god.
  */
 function inName(text: string, start: number, end: number): boolean {
-  return RULE_BEFORE.test(text.slice(0, start)) || UNIT_AFTER.test(text.slice(end));
+  const before = OF_NAME.exec(text.slice(0, start));
+  return (!!before && !STORY_WORDS.test(before[1]!)) || UNIT_AFTER.test(text.slice(end));
 }
-// Only known rule and unit names, so "the lore of Khorne" and "Khorne Daemons" still name the god.
-const RULE_BEFORE = /(?<![\p{L}\p{N}])(?:mark|icon|blessings?|gifts?|favou?red|herald|daemon\s+princes?)\s+of\s+(?:the\s+)?$/iu;
+// A capitalised word before "of": a unit or rule name ("Bloodletters of Khorne"), unless the word asks about the
+// story ("Lore of Tzeentch", "History of Nurgle").
+const OF_NAME = /(?<![\p{L}\p{N}])(\p{Lu}[\p{L}'’-]*)\s+of\s+(?:the\s+)?$/u;
+const STORY_WORDS = /^(?:lore|history|story|fluff|legend|legends|origins?|tales?)$/i;
 const UNIT_AFTER = /^(?:['’]s)?\s+(?:berzerkers?|lords?\s+of\s+skulls|daemon\s+princes?|juggernauts?|chosen|legionaries|terminators?|possessed|sorcerers?|helbrutes?|defilers?)(?![\p{L}\p{N}])/iu;
 
 /** The armies and gods a piece of text names, as the keys lore entries use. */

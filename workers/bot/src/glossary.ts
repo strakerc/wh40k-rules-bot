@@ -36,6 +36,10 @@ export interface TermHit {
 
 /** Enough for any real question; a question can't be blown up by a wall of shorthand. */
 export const MAX_HITS = 12;
+/** Lore slang read on top of MAX_HITS: it is never spelled out in the search, only explained to Claude. */
+export const MAX_LORE_HITS = 4;
+/** Readings each glossary remembers (see Glossary.scan). */
+const MAX_CACHED_READINGS = 32;
 const MAX_MEANINGS = 4;
 
 export const TERM_LIMITS = { term: 40, meaning: 100 } as const;
@@ -269,7 +273,22 @@ export class Glossary {
     return this.scan(question).hits;
   }
 
+  /**
+   * Recent readings, so the same text isn't scanned twice: an answer reads its question for the search and again
+   * for lore, the announcer reads each member's armies for jokes and for feuds. Results are never changed by callers.
+   */
+  private readings = new Map<string, { hits: TermHit[]; named: string[] }>();
+
   private scan(question: string): { hits: TermHit[]; named: string[] } {
+    const cached = this.readings.get(question);
+    if (cached) return cached;
+    const read = this.read(question);
+    if (this.readings.size >= MAX_CACHED_READINGS) this.readings.clear();
+    this.readings.set(question, read);
+    return read;
+  }
+
+  private read(question: string): { hits: TermHit[]; named: string[] } {
     const q = normalizeQuotes(question);
     type Span = { start: number; end: number; group?: Compiled; faction?: string };
     const spans: Span[] = [];
@@ -328,15 +347,18 @@ export class Glossary {
       .filter((h) => !h.meanings.some((m) => spelledOut(q, m.meaning, h.start, h.end)));
 
     const seen = new Set<string>();
-    const hits = readings
+    const once = readings
       // "PB vs PBs" is read once.
       .filter((h) => {
         const k = h.meanings.map((m) => sameMeaning(m.meaning)).join("|");
         if (seen.has(k)) return false;
         seen.add(k);
         return true;
-      })
-      .slice(0, MAX_HITS);
+      });
+    // Lore slang has its own small allowance, so chatty nicknames can't push rules shorthand out.
+    const isLore = (h: TermHit) => h.meanings.every((m) => m.kind === "lore");
+    const keep = new Set([...once.filter((h) => !isLore(h)).slice(0, MAX_HITS), ...once.filter(isLore).slice(0, MAX_LORE_HITS)]);
+    const hits = once.filter((h) => keep.has(h));
     return { hits, named };
   }
 

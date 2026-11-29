@@ -147,6 +147,14 @@ export async function askClaude(
   };
 }
 
+/**
+ * The answer as saved: lore isn't saved with it, so its citations ([L1]) say what they were instead of looking like
+ * a rules citation to whoever reads the answer later (feedback sorting, the sheet).
+ */
+export function storedAnswerText(answer: string): string {
+  return answer.replace(/\[\s*L\d+(?:\s*(?:[,;&]|and)\s*L\d+)*\s*\]/g, "(background lore, not rules)");
+}
+
 /** Ids that exist and were either listed in the JSON or cited inline; made-up ids are dropped. */
 export function citedKeys(answer: string, listed: string[], known: { key: string }[]): string[] {
   const inline = new Set([...answer.matchAll(/\b([SNL]\d+)\b/g)].map((m) => m[1]!));

@@ -72,6 +72,12 @@ async function lookup(i: Interaction, deps: GlossaryDeps): Promise<Response> {
     return true;
   });
   if (!found.length) {
+    // An army's own name isn't shorthand, and can't be added as one.
+    const army = resolveFaction(term);
+    if (army) {
+      const parent = army.parent ? factionName(army.parent) : null;
+      return ephemeral(`**${escapeMarkdown(army.name)}** is an army I know${parent ? `, played as ${escapeMarkdown(parent)}` : ""}.`);
+    }
     return ephemeral(`I don't know "${escapeMarkdown(truncate(term, 40))}" yet. If you do, teach me with \`/glossary add\`.`);
   }
   const lines = found.slice(0, 15).map(describe);
