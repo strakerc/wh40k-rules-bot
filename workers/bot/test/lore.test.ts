@@ -199,6 +199,10 @@ describe("lore for answers", () => {
     expect(ids("Tell me about the Red Terror")[0]).toBe("red-terror");
     expect(ids("What's the story of Eldrad?")[0]).toBe("eldrad");
     expect(ids("Can Abaddon fight first against Ghazghkull?")).toEqual([]);
+    expect(lore("Avatar of Khaine")[0]).toBe("avatar-of-khaine");
+    expect(lore("Mad Dok")[0]).toBe("grotsnik");
+    expect(ids("Who was Maugan-Ra?")[0]).toBe("maugan-ra");
+    expect(ids("Does the Patriarch get a 4++ save?")).toEqual([]);
   });
 
   it("puts an army's feuds before its characters", () => {
@@ -330,7 +334,7 @@ describe("lore for the announcer", () => {
     expect(lines.some((l) => l.startsWith("- Tzeentch:"))).toBe(true);
     // One member playing both sides isn't a feud in the cast.
     expect(loreJabs([{ name: "Al", armies: "World Eaters, Emperor's Children" }]).join("\n")).not.toContain("both sides");
-    expect(loreJabs([{ name: "Al", armies: "Genestealer Cults" }])).toEqual([]);
+    expect(loreJabs([{ name: "Al", armies: "Chaos Knights" }])).toEqual([]);
     // Daemons serve all four gods, so they get the gods together but no side of the gods' feuds.
     const daemons = loreJabs([{ name: "Bo", armies: "Chaos Daemons" }]).map((l) => l.split(":")[0]!);
     expect(daemons[0]).toBe("- The Chaos Gods");
