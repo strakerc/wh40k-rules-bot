@@ -305,11 +305,14 @@ export class Glossary {
     // Longest first, so "Sisters of Silence" wins over "Sisters" and "Chaos Space Marines" over "Space Marines".
     // On a tie a term beats a plain army name.
     spans.sort((a, b) => b.end - b.start - (a.end - a.start) || Number(!!a.faction) - Number(!!b.faction) || a.start - b.start);
-    const taken: (Span & { more?: GlossaryEntry[] })[] = [];
+    const taken: (Span & { more?: GlossaryEntry[]; alsoArmy?: string })[] = [];
     for (const s of spans) {
       const over = taken.find((t) => s.start < t.end && t.start < s.end);
+      const same = over && over.start === s.start && over.end === s.end;
       // Two terms reading exactly the same words ("PB" with its plural, and a member's "PBs") are one reading.
-      if (over && s.group && over.group && over.start === s.start && over.end === s.end) over.more = [...(over.more ?? []), ...s.group.entries];
+      if (same && s.group && over.group) over.more = [...(over.more ?? []), ...s.group.entries];
+      // A term spelled exactly like an army's name (a member's from before it was one) still names that army.
+      else if (same && s.faction && over.group) over.alsoArmy ??= s.faction;
       else if (!over) taken.push(s);
     }
     taken.sort((a, b) => a.start - b.start);
@@ -319,6 +322,7 @@ export class Glossary {
     const mentioned: string[] = [];
     const resolved = taken.flatMap((s) => {
       if (s.faction) { named.push(s.faction); mentioned.push(s.faction); return []; }
+      if (s.alsoArmy) { named.push(s.alsoArmy); mentioned.push(s.alsoArmy); }
       const entries = distinct([...s.group!.entries, ...(s.more ?? [])]);
       const only = entries[0]!;
       // Lore slang (Omnissiah, Gue'la) is often a joke in passing, so it never says which army a question is about.

@@ -168,15 +168,16 @@ export const LORE: LoreEntry[] = [
 ];
 
 /**
- * Words that only ask about the story. Not "enemy" (nearly every rules question has an enemy unit in it), not
- * "background", and "hate" or "fear" only in a why- or who-question: "I hate how this rule works" is a rules question.
+ * Phrasings that only ask about the story. Not "enemy" (nearly every rules question has an enemy unit in it), not
+ * "background", and "hate" or "fear" only in a why-question: "I hate how this rule works" is a rules question.
+ * "Lore" only as the story ("the lore of", "in the lore", "Night Lords lore?"), not "which lore can my sorcerer pick".
  */
-const STORY_CUE = /\b(?:lore|fluff|rival(?:s|ry|ries)?|hatred|feuds?|grudges?|beef)\b|\b(?:why|who)\b[^?]{0,200}?\b(?:hate[sd]?|fears?|feared)\b/i;
+const STORY_CUE = /\b(?:fluff|rival(?:s|ry|ries)|feuds?|beef)\b|\b(?:the|in|their|its)\s+lore\b|\blore\s+(?:of|behind|between|for|about)\b|\blore\s*[?.!]*\s*$|\bwhy\b[^?]{0,200}?\b(?:hate[sd]?|fears?|feared)\b/i;
 /**
  * Words that ask about the story as often as about the rules ("the history of this FAQ", "what's the story with
- * this rule"): enough to hear a god the question names, never enough for an army on its own.
+ * this rule", Leagues of Votann grudges): enough to hear a god the question names, never enough for an army alone.
  */
-const MAYBE_STORY_CUE = /\b(?:story|stories|history|tell me about)\b/i;
+const MAYBE_STORY_CUE = /\b(?:lore|story|stories|history|hatred|grudges?|tell me about)\b/i;
 
 /** Most lore given to one answer, so it can never crowd the rules out. */
 export const MAX_LORE = 3;

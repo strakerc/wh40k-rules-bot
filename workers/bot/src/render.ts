@@ -69,6 +69,11 @@ const KEY_LIST = String.raw`${KEY}(?:\s*(?:[,;&]|and|[-–—]|to)\s*${KEY})*`;
  */
 const CITATION_RUN = new RegExp(String.raw`( *)((?:\[\s*${KEY_LIST}\s*\])+)`, "g");
 
+/** Every key cited in an answer's bracketed runs, ranges like [S1–S3] expanded: what readableCitations links. */
+export function citationKeys(text: string): string[] {
+  return [...new Set([...text.matchAll(CITATION_RUN)].flatMap((m) => keysIn(m[2]!)))];
+}
+
 /** The keys in a run, with ranges like S1–S3 expanded. */
 function keysIn(run: string): string[] {
   const keys: string[] = [];

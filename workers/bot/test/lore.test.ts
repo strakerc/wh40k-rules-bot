@@ -42,8 +42,11 @@ describe("lore slang in the glossary", () => {
   });
 
   it("never lets lore slang say which army a question is about", () => {
-    // "DW" would mean Deathwatch in a Space Marines question, but a passing "Firstborn" doesn't make it one.
-    expect(meanings("Do Firstborn get DW?").find((m) => m[0] === "DW")?.[1]).toEqual(["Deathwatch", "Devastating Wounds"]);
+    // An Adeptus Mechanicus question would rule out Deathwatch for "DW", but a passing "Omnissiah" doesn't make it one.
+    expect(meanings("Does the Omnissiah give DW?").find((m) => m[0] === "DW")?.[1]).toEqual(["Deathwatch", "Devastating Wounds"]);
+    expect(meanings("Does AdMech give DW?").find((m) => m[0] === "DW")?.[1]).toEqual(["Devastating Wounds"]);
+    // Devoted-to-a-god words are the god's keyword, so they are searched for.
+    expect(Glossary.builtin.expand("Do Khornate units get +1?").text).toBe("Do Khornate (Khorne (the KHORNE keyword)) units get +1?");
   });
 
   it("gives lore slang its own allowance, so it can't crowd out rules shorthand", () => {
@@ -125,7 +128,15 @@ describe("lore for answers", () => {
     expect(ids("what's the story with the followers of nurgle?")[0]).toBe("nurgle");
   });
 
-  it("doesn't take 'history' or 'tell me about' an army's rule as a story question", () => {
+  it("still sees an army whose name a member had already taught as shorthand", () => {
+    const g = Glossary.withMemberTerms([{ term: "Night Lords", meaning: "Chaos Space Marines (Night Lords)", kind: "member", factions: [], source: "member", verified: true }]);
+    expect(g.factionsIn("Night Lords vs Raven Guard").map((f) => f.key).sort()).toEqual(["night-lords", "raven-guard"]);
+    expect(loreFor("Night Lords vs Raven Guard lore?", g).map((e) => e.id)[0]).toBe("isstvan");
+  });
+
+  it("doesn't take 'history', 'tell me about' or a psychic lore in a rules question as a story question", () => {
+    expect(ids("Which lore can my Thousand Sons sorcerer pick from?")).toEqual([]);
+    expect(ids("Do Votann grudges work against Space Wolves?")).toEqual([]);
     expect(ids("Tell me about the Thousand Sons Cabal of Sorcerers rule")).toEqual([]);
     expect(ids("What is the history of the Space Wolves FAQ?")).toEqual([]);
     expect(ids("What's the story with Thousand Sons and cover?")).toEqual([]);
@@ -185,8 +196,10 @@ describe("lore for answers", () => {
     // Never "[S2](...)", which reads as a link.
     expect(storedAnswerText("Yes [S2][L1].")).toBe("Yes [S2] (background lore, not rules).");
     expect(storedAnswerText("Old grudge [L1][S2] here")).toBe("Old grudge (background lore, not rules) [S2] here");
-    // A bare S4 is a Strength value, not a citation.
-    expect(citedKeys("the weapon is S4, so [S1]", [], [{ key: "S1" }, { key: "S4" }])).toEqual(["S1"]);
+    // A range counts every key in it, as the message links them; the rules part of a range survives saving.
+    expect(citedKeys("see [S1–S3] and [L1–L2]", ["S1"], [{ key: "S1" }, { key: "S2" }, { key: "S3" }, { key: "L1" }, { key: "L2" }]))
+      .toEqual(["S1", "S2", "S3", "L1", "L2"]);
+    expect(storedAnswerText("Yes [S1–S3, L1].")).toBe("Yes [S1–S3] (background lore, not rules).");
     const body = renderAnswer("a1", { answer: "Old grudge [L1].", sourceKeys: [], noteKeys: [], loreKeys: ["L1"], confidence: "high", model: "m" }, ctx);
     const embed = (body.embeds as any[])[0];
     expect(embed.description).toBe("Old grudge ([lore: Thousand Sons vs Space Wolves](https://warhammer40k.fandom.com/wiki/Battle_of_Prospero)).");
