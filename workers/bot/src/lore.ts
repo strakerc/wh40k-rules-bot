@@ -1,4 +1,5 @@
-// Background lore: the four Chaos Gods and the setting's best-known feuds, summarised in our own words from the
+// Background lore: the four Chaos Gods, the setting's best-known feuds and its major characters (the primarchs so
+// far), summarised in our own words from the
 // Warhammer 40k Fandom wiki (warhammer40k.fandom.com). Flavour only, never rules: answers get the entries that fit
 // a question in a <lore> block that Claude is told can never decide or change a ruling, and the announcer gets the
 // jabs to tease members about the armies they play. Lore slang (Mon-keigh, Blood God) is in glossaryData.ts.
@@ -26,6 +27,12 @@ export interface LoreEntry {
   sides: string[][];
   /** Names that bring it into an answer on their own (a battle, an epithet), matched as whole words. */
   triggers?: string[];
+  /**
+   * About people: a named character, or the primarchs as a whole. Most big names are also datasheets ("Can
+   * Guilliman's aura reach…"), so a character's names bring it in only when the question might be about the story
+   * or asks who they were, and on a tie it comes after gods and feuds.
+   */
+  character?: boolean;
 }
 
 const KHORNE = "god:khorne";
@@ -165,6 +172,208 @@ export const LORE: LoreEntry[] = [
     sides: [["space-wolves"], ["dark-angels"]],
     triggers: ["Dulan"],
   },
+
+  // The primarchs: the Emperor's twenty sons, one per Legion, in Legion order.
+  {
+    id: "primarchs",
+    title: "The Primarchs",
+    text: "The primarchs were the Emperor's twenty engineered demigod sons, made to be the generals of his Great Crusade to reunite humanity. Each one's genes were the template for a Space Marine Legion. Scattered across the galaxy as infants, they were found one by one during the Crusade; in the Horus Heresy nine of them, Horus included, turned on their father.",
+    jab: "twenty sons, and the family dinners were a disaster",
+    page: "Primarch",
+    sides: [["space-marines", "chaos-space-marines"]],
+    triggers: ["Primarch", "Primarchs", "Daemon Primarch", "Daemon Primarchs"],
+    character: true,
+  },
+  {
+    id: "lion",
+    title: "Lion El'Jonson",
+    text: "Lion El'Jonson, the Lion, was primarch of the First Legion, the Dark Angels. Coming home to Caliban after the Heresy, he found his old mentor Luther had turned to Chaos; their fight destroyed the planet, and the traitors who escaped became the Fallen that the Dark Angels still hunt in secret. The Lion was lost for ten thousand years before he finally woke and returned.",
+    jab: "the Lion's family secret is ten thousand years old and still nobody is allowed to mention it",
+    page: "Lion_El'Jonson",
+    sides: [["dark-angels"]],
+    triggers: ["Lion El'Jonson", "El'Jonson", "the Lion", "Luther"],
+    character: true,
+  },
+  {
+    id: "fulgrim",
+    title: "Fulgrim",
+    text: "Fulgrim, the Phoenician, was primarch of the Emperor's Children and obsessed with perfection in everything. A daemon in his sword led him to Slaanesh, and at the Drop Site Massacre he beheaded his closest friend Ferrus Manus. He is now a four-armed, serpentine Daemon Prince of Slaanesh.",
+    jab: "Fulgrim got the perfect body: four arms and a snake tail",
+    page: "Fulgrim",
+    sides: [["emperors-children"]],
+    triggers: ["Fulgrim", "Phoenician"],
+    character: true,
+  },
+  {
+    id: "perturabo",
+    title: "Perturabo",
+    text: "Perturabo, the Lord of Iron, was primarch of the Iron Warriors: a cold, brilliant siege master who saw the Great Crusade as a chore. His Legion was handed the grimmest garrison and siege work and never thanked for it, and that bitterness, with his rivalry with Rogal Dorn, took him to Horus' side. He is now a Daemon Prince of Chaos.",
+    jab: "Perturabo never got a thank-you note, so he knocked the walls down instead",
+    page: "Perturabo",
+    sides: [["iron-warriors"]],
+    triggers: ["Perturabo", "Lord of Iron"],
+    character: true,
+  },
+  {
+    id: "jaghatai",
+    title: "Jaghatai Khan",
+    text: "Jaghatai Khan, the Great Khan or Warhawk, was primarch of the White Scars, the Legion of lightning-fast hunters from Chogoris. He fought on for decades after the Heresy, then vanished into the Webway chasing a Drukhari raider. The White Scars believe he is still out there, and hate the Drukhari for it.",
+    jab: "the Khan went out for a quick ride in the Webway and is still not back",
+    page: "Jaghatai_Khan",
+    sides: [["white-scars"]],
+    triggers: ["Jaghatai Khan", "Jaghatai", "Great Khan", "Warhawk"],
+    character: true,
+  },
+  {
+    id: "leman-russ",
+    title: "Leman Russ",
+    text: "Leman Russ, the Wolf King, was primarch of the Space Wolves and called himself the Emperor's executioner. He despised sorcery, which is why he was the one sent to Prospero. Nearly two centuries after the Heresy he said he was dying and left with his bodyguard, promising to return at the Wolftime.",
+    jab: "Leman Russ promised to come back, and the Wolves have been leaving the door open ever since",
+    page: "Leman_Russ",
+    sides: [["space-wolves"]],
+    triggers: ["Leman Russ", "Wolf King", "Wolftime"],
+    character: true,
+  },
+  {
+    id: "rogal-dorn",
+    title: "Rogal Dorn",
+    text: "Rogal Dorn, the Praetorian of Terra, was primarch of the Imperial Fists: stern, unbending and the Imperium's greatest builder of defences. He fortified the Emperor's Palace and held it through the Siege of Terra. After the Heresy he split his Legion into Chapters such as the Black Templars, and later fell in battle with only his hand ever found.",
+    jab: "Rogal Dorn's answer to every problem was a wall, and it usually worked",
+    page: "Rogal_Dorn",
+    sides: [["imperial-fists", "black-templars"]],
+    triggers: ["Rogal Dorn", "Praetorian of Terra"],
+    character: true,
+  },
+  {
+    id: "konrad-curze",
+    title: "Konrad Curze",
+    text: "Konrad Curze, who called himself the Night Haunter, was primarch of the Night Lords. Tortured all his life by visions of the future, he ruled through terror and turned to Horus. He foresaw his own death and let the Imperial assassin M'Shen kill him on Tsagualsa.",
+    jab: "the Night Haunter saw the ending coming and just waited for it",
+    page: "Konrad_Curze",
+    sides: [["night-lords"]],
+    triggers: ["Konrad Curze", "Curze", "Night Haunter"],
+    character: true,
+  },
+  {
+    id: "sanguinius",
+    title: "Sanguinius",
+    text: "Sanguinius, the Great Angel, was primarch of the Blood Angels: winged, noble and loved even by his brothers. At the end of the Siege of Terra Horus killed him aboard the Vengeful Spirit, but legend says the wound Sanguinius gave him let the Emperor win. His sons still carry his Red Thirst and Black Rage.",
+    jab: "Sanguinius was so nice his sons have been angry about it for ten thousand years",
+    page: "Sanguinius",
+    sides: [["blood-angels"]],
+    triggers: ["Sanguinius", "Great Angel"],
+    character: true,
+  },
+  {
+    id: "ferrus-manus",
+    title: "Ferrus Manus",
+    text: "Ferrus Manus, the Gorgon, was primarch of the Iron Hands and a master smith whose hands were living metal. He forged weapons for his brothers, including the sword he gave his closest friend Fulgrim. At the Drop Site Massacre on Isstvan V Fulgrim cut off his head.",
+    jab: "Ferrus made his best friend a lovely sword, which turned out to be a mistake",
+    page: "Ferrus_Manus",
+    sides: [["iron-hands"]],
+    triggers: ["Ferrus Manus", "Ferrus"],
+    character: true,
+  },
+  {
+    id: "angron",
+    title: "Angron",
+    text: "Angron, the Red Angel, was primarch of the World Eaters. The Emperor took him from the gladiator pits of Nuceria before he could die with his fellow slaves, and he never forgave it; the Butcher's Nails in his skull left him only rage. He became a Daemon Prince of Khorne, started the First War of Armageddon, and has been loose again since the Great Rift.",
+    jab: "Angron's anger management course is going about as well as you'd think",
+    page: "Angron",
+    sides: [["world-eaters"]],
+    triggers: ["Angron", "Red Angel"],
+    character: true,
+  },
+  {
+    id: "guilliman",
+    title: "Roboute Guilliman",
+    text: "Roboute Guilliman, the Avenging Son, is primarch of the Ultramarines: a statesman and organiser as much as a warrior, and author of the Codex Astartes. Fulgrim nearly killed him after the Heresy and he lay in stasis for ten thousand years. Revived, he now rules the Imperium as Lord Commander and Regent.",
+    jab: "Guilliman woke up after ten thousand years and the first thing he did was paperwork",
+    page: "Roboute_Guilliman",
+    sides: [["ultramarines"]],
+    triggers: ["Roboute Guilliman", "Guilliman", "Avenging Son"],
+    character: true,
+  },
+  {
+    id: "mortarion",
+    title: "Mortarion",
+    text: "Mortarion, the Death Lord, was primarch of the Death Guard, raised on the poisoned world of Barbarus. Trapped in the Warp with his Legion during the Heresy and dying of plague, he gave himself to Nurgle and is now the Plague God's greatest Daemon Prince. He recently led Nurgle's invasion of Ultramar in the Plague Wars.",
+    jab: "Mortarion hated poison so much he became it",
+    page: "Mortarion",
+    sides: [["death-guard"]],
+    triggers: ["Mortarion", "Death Lord", "Pale King"],
+    character: true,
+  },
+  {
+    id: "magnus",
+    title: "Magnus the Red",
+    text: "Magnus the Red, the Crimson King, was primarch of the Thousand Sons and the mightiest psyker of the primarchs. His reckless sorcery, and a desperate warning spell that wrecked the Emperor's secret work beneath Terra, brought Leman Russ to burn Prospero. He is now a Daemon Prince of Tzeentch.",
+    jab: "Magnus tried to help once and look what happened",
+    page: "Magnus_the_Red",
+    sides: [["thousand-sons"]],
+    triggers: ["Magnus the Red", "Magnus", "Crimson King", "Red Cyclops"],
+    character: true,
+  },
+  {
+    id: "horus",
+    title: "Horus",
+    text: "Horus Lupercal was primarch of the Luna Wolves, later the Sons of Horus, the Emperor's favourite son and first Warmaster. Corrupted by Chaos, he started the Horus Heresy, the civil war that nearly destroyed the Imperium. The Emperor killed him at the Siege of Terra but was so badly hurt that he has sat on the Golden Throne ever since; Horus' Legion became the Black Legion.",
+    jab: "Horus was the favourite son, which went exactly as well as it usually does",
+    page: "Horus",
+    sides: [["black-legion"]],
+    triggers: ["Horus", "Horus Lupercal", "Lupercal", "Warmaster Horus", "Sons of Horus", "Luna Wolves"],
+    character: true,
+  },
+  {
+    id: "lorgar",
+    title: "Lorgar",
+    text: "Lorgar Aurelian was primarch of the Word Bearers and wanted to worship the Emperor as a god. When the Emperor shamed him for it at Monarchia, he found new gods in Chaos and became the first primarch to fall. He set up the plot that corrupted Horus, and is now a Daemon Prince of Chaos Undivided.",
+    jab: "Lorgar just really needed something to believe in, and chose badly",
+    page: "Lorgar",
+    sides: [["word-bearers"]],
+    triggers: ["Lorgar", "Urizen"],
+    character: true,
+  },
+  {
+    id: "vulkan",
+    title: "Vulkan",
+    text: "Vulkan was primarch of the Salamanders, a smith and the most humane of the primarchs, from the volcanic world of Nocturne. He was a Perpetual who could return from any death, as he found out after the Drop Site Massacre. His sons protect ordinary people as well as fight for the Imperium.",
+    jab: "Vulkan kept dying and kept coming back, which is very Salamanders of him",
+    page: "Vulkan",
+    sides: [["salamanders"]],
+    triggers: ["Vulkan"],
+    character: true,
+  },
+  {
+    id: "corax",
+    title: "Corvus Corax",
+    text: "Corvus Corax, the Raven Lord, was primarch of the Raven Guard and led a slave revolt on his prison world before the Emperor found him. His Legion was nearly wiped out at the Drop Site Massacre, and rebuilding it with flawed gene-seed made monsters. Ashamed, he disappeared into the Eye of Terror.",
+    jab: "Corax left so quietly the Raven Guard are still not sure he's gone",
+    page: "Corax",
+    sides: [["raven-guard"]],
+    triggers: ["Corvus Corax", "Corax", "Raven Lord"],
+    character: true,
+  },
+  {
+    id: "alpharius",
+    title: "Alpharius Omegon",
+    text: "Alpharius Omegon, primarch of the Alpha Legion, was secretly identical twins, Alpharius and Omegon. They were the last primarchs found and the most secretive, fighting through deception and hidden agents. Nobody, including the Imperium, can agree whether either is still alive.",
+    jab: "I am Alpharius, said everyone, including Omegon",
+    page: "Alpharius",
+    sides: [["alpha-legion"]],
+    triggers: ["Alpharius Omegon", "Alpharius", "Omegon"],
+    character: true,
+  },
+  {
+    id: "lost-primarchs",
+    title: "The Lost Primarchs",
+    text: "Two of the twenty primarchs, those of the Second and Eleventh Legions, were wiped from every Imperial record, along with their Legions, before the Horus Heresy. Why, and what happened to them, is unknown.",
+    jab: "two primarchs are missing and the Imperium would rather you stopped asking",
+    page: "Lost_Primarchs",
+    sides: [["space-marines"]],
+    triggers: ["Lost Primarchs", "Lost Primarch", "Missing Primarchs", "Second Legion", "Eleventh Legion"],
+    character: true,
+  },
 ];
 
 /**
@@ -179,12 +388,15 @@ const STORY_CUE = /\b(?:fluff|rival(?:s|ry|ries)?|arch-?enem(?:y|ies)|arch-?neme
  * this rule", Leagues of Votann grudges): enough to hear a god the question names, never enough for an army alone.
  */
 const MAYBE_STORY_CUE = /\b(?:lore|story|stories|history|hatred|grudges?|tell me about)\b/i;
+/** Asking who someone is, right before their name: "Who was Horus?", not "Who is affected by Guilliman's aura?". */
+const WHO_BEFORE = /\b(?:who\s+(?:is|was|were)|what\s+happened\s+to)\s+(?:the\s+)?$/i;
 
 /** Most lore given to one answer, so it can never crowd the rules out. */
 export const MAX_LORE = 3;
 
 function phrase(words: string[]): RegExp {
-  const body = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")).join("|");
+  // Either apostrophe, as phones type them: "El'Jonson" or "El’Jonson".
+  const body = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+").replace(/['’]/g, "['’]")).join("|");
   return new RegExp(`(?<![\\p{L}\\p{N}])(?:${body})(?![\\p{L}\\p{N}])`, "iu");
 }
 
@@ -210,6 +422,13 @@ function named(re: RegExp, text: string): boolean {
   return [...text.matchAll(re)].some((m) => !inName(text, m.index, m.index + m[0].length));
 }
 
+/** A character asked about by name: in a question that might be about the story, or right after "who was". */
+function characterNamed(re: RegExp, text: string, maybe: boolean): boolean {
+  return [...text.matchAll(re)].some(
+    (m) => !inName(text, m.index, m.index + m[0].length) && (maybe || WHO_BEFORE.test(text.slice(0, m.index))),
+  );
+}
+
 /** The armies a piece of text names, as the keys lore entries use. */
 function armiesIn(text: string, glossary: Glossary): Set<string> {
   return new Set(glossary.factionsIn(text).map((f) => f.key));
@@ -232,14 +451,17 @@ export function loreFor(question: string, glossary: Glossary = Glossary.builtin,
   const asked = story ? keys : gods;
   return LORE.flatMap((e, order) => {
     const sidesHit = e.sides.filter((s) => s.some((k) => keys.has(k))).length;
-    const outright = TRIGGERS.has(e.id) && named(TRIGGERS.get(e.id)!, question);
+    const re = TRIGGERS.get(e.id);
+    const outright = !!re && (e.character ? characterNamed(re, question, maybe) : named(re, question));
     const feud = e.sides.length > 1 && sidesHit === e.sides.length;
     const about = e.sides.some((s) => s.some((k) => asked.has(k)));
     if (!outright && !feud && !about) return [];
-    // On a tie the narrower entry first: "the lore of Khorne" wants Khorne before the overview of all four gods.
-    return [{ e, score: (outright ? 4 : 0) + (feud ? 2 : 0) + sidesHit, width: e.sides.flat().length, order }];
+    // On a tie the gods and feuds before an army's characters, then the narrower entry: "the lore of Khorne" wants
+    // Khorne before the overview of all four gods.
+    const minor = e.character && !outright ? 1 : 0;
+    return [{ e, score: (outright ? 4 : 0) + (feud ? 2 : 0) + sidesHit, minor, width: e.sides.flat().length, order }];
   })
-    .sort((a, b) => b.score - a.score || a.width - b.width || a.order - b.order)
+    .sort((a, b) => b.score - a.score || a.minor - b.minor || a.width - b.width || a.order - b.order)
     .slice(0, MAX_LORE)
     .map((x) => x.e);
 }
