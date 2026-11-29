@@ -157,6 +157,10 @@ describe("lore for answers", () => {
 
   it("reads gods in rules questions as the units and keywords they mostly are", () => {
     expect(ids("What's the history of Nurgle's Gift?")).toEqual([]);
+    expect(ids("What's the history of the Beasts of Nurgle points change?")).toEqual([]);
+    expect(ids("Is the Burning Chariot of Tzeentch's story mission good?")).toEqual([]);
+    // Nemesis wargear isn't a story question.
+    expect(ids("Does my Nemesis Dreadknight get +1 to wound against Thousand Sons?")).toEqual([]);
     expect(ids("Tell me about the Khorne Mark on my Lord")).toEqual([]);
     expect(ids("can bloodletters of khorne fight daemonettes of slaanesh first?")).toEqual([]);
     expect(ids("Can a KHORNE unit and a SLAANESH unit be in the same detachment?")).toEqual([]);

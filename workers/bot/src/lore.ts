@@ -172,7 +172,8 @@ export const LORE: LoreEntry[] = [
  * "background", and "hate" or "fear" only in a why-question: "I hate how this rule works" is a rules question.
  * "Lore" only as the story ("the lore of", "in the lore", "Night Lords lore?"), not "which lore can my sorcerer pick".
  */
-const STORY_CUE = /\b(?:fluff|rival(?:s|ry|ries)?|nemes[ie]s|arch-?enem(?:y|ies)|feuds?|beef)\b|\b(?:the|in|their|its)\s+lore\b|\blore\s+(?:of|behind|between|for|about)\b|\blore\s*[?.!]*\s*$|\bwhy\b[^?]{0,200}?\b(?:hate[sd]?|fears?|feared)\b/i;
+// "Nemesis" only as an enemy ("the Iron Warriors' nemesis"): it is also Grey Knights wargear (Nemesis Dreadknight).
+const STORY_CUE = /\b(?:fluff|rival(?:s|ry|ries)?|arch-?enem(?:y|ies)|arch-?nemes[ie]s|feuds?|beef)\b|['’]s?\s+nemes[ie]s\b|\bnemes[ie]s\s+of\b|\b(?:the|in|their|its)\s+lore\b|\blore\s+(?:of|behind|between|for|about)\b|\blore\s*[?.!]*\s*$|\bwhy\b[^?]{0,200}?\b(?:hate[sd]?|fears?|feared)\b/i;
 /**
  * Words that ask about the story as often as about the rules ("the history of this FAQ", "what's the story with
  * this rule", Leagues of Votann grudges): enough to hear a god the question names, never enough for an army alone.
@@ -199,7 +200,8 @@ function inName(text: string, start: number, end: number): boolean {
   return RULE_BEFORE.test(text.slice(0, start)) || RULE_AFTER.test(rest) || NAMED_POSSESSIVE.test(rest);
 }
 // Known rule and unit names only, in any case, so "the lore of Khorne" and "followers of Nurgle" still name the god.
-const RULE_BEFORE = /(?<![\p{L}\p{N}])(?:mark|icon|blessings?|gifts?|favou?red|heralds?|daemon\s+princes?|exalted\s+champions?|bloodletters|bloodcrushers|flesh\s+hounds|horrors|flamers|screamers|plaguebearers|nurglings|plague\s+drones|daemonettes|seekers|fiends)\s+of\s+(?:the\s+)?$/iu;
+const RULE_BEFORE = /(?<![\p{L}\p{N}])(?:mark|icon|blessings?|gifts?|favou?red|heralds?|daemon\s+princes?|exalted\s+champions?|bloodletters|bloodcrushers|flesh\s+hounds|horrors|flamers|screamers|plaguebearers|nurglings|plague\s+drones|daemonettes|seekers|fiends|beasts|(?:burning\s+|seeker\s+|exalted\s+)?chariots?)\s+of\s+(?:the\s+)?$/iu;
+// Not "Khorne Daemons": "why do Khorne Daemons hate Slaanesh Daemons?" asks about the gods.
 const RULE_AFTER = /^(?:['’]s)?\s+(?:berzerkers?|lords?\s+of\s+skulls|daemon\s+princes?|juggernauts?|chosen|legionaries|terminators?|possessed|sorcerers?|helbrutes?|defilers?|units?|models?|keywords?|characters?|detachments?|gifts?|blessings?|boons?|legions?|champions?|favou?r|icons?|marks?)(?![\p{L}\p{N}])/iu;
 // A capitalised name after a possessive: "Nurgle's Gift", "Khorne's Bloodthirsters" (not "Khorne's followers").
 const NAMED_POSSESSIVE = /^['’]s\s+\p{Lu}/u;
