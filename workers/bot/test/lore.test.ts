@@ -168,7 +168,7 @@ describe("lore for answers", () => {
     expect(ids("Can a KHORNE unit and a SLAANESH unit be in the same detachment?")).toEqual([]);
     expect(ids("Can a Chaos Undivided Daemon Prince take this enhancement?")).toEqual([]);
     expect(ids("Do Bloodletters of the Blood God get +1 to wound?")).toEqual([]);
-    expect(ids("Chaos Daemons lore")).toEqual(["chaos-gods"]);
+    expect(ids("Chaos Daemons lore")[0]).toBe("chaos-gods");
   });
 
   it("knows the primarchs by name and epithet, in story questions", () => {
@@ -186,6 +186,19 @@ describe("lore for answers", () => {
     expect(ids("Can Magnus the Red cast two psychic powers?")).toEqual([]);
     expect(ids("Who is affected by Guilliman's aura?")).toEqual([]);
     expect(ids("Who is eligible for the Lion's ability?")).toEqual([]);
+  });
+
+  it("knows the big names of every faction, however members spell them", () => {
+    const lore = (q: string) => loreFor(q, Glossary.builtin, { story: true }).map((e) => e.id);
+    expect(lore("Erebus")[0]).toBe("erebus");
+    expect(ids("Who was Erebus?")[0]).toBe("erebus");
+    expect(lore("Ghazkull")[0]).toBe("ghazghkull");
+    expect(lore("Kharn the Betrayer")[0]).toBe("kharn");
+    expect(lore("Uthar")[0]).toBe("uthar");
+    expect(lore("Belakor")[0]).toBe("belakor");
+    expect(ids("Tell me about the Red Terror")[0]).toBe("red-terror");
+    expect(ids("What's the story of Eldrad?")[0]).toBe("eldrad");
+    expect(ids("Can Abaddon fight first against Ghazghkull?")).toEqual([]);
   });
 
   it("puts an army's feuds before its characters", () => {
@@ -317,9 +330,11 @@ describe("lore for the announcer", () => {
     expect(lines.some((l) => l.startsWith("- Tzeentch:"))).toBe(true);
     // One member playing both sides isn't a feud in the cast.
     expect(loreJabs([{ name: "Al", armies: "World Eaters, Emperor's Children" }]).join("\n")).not.toContain("both sides");
-    expect(loreJabs([{ name: "Al", armies: "Necrons" }])).toEqual([]);
+    expect(loreJabs([{ name: "Al", armies: "Genestealer Cults" }])).toEqual([]);
     // Daemons serve all four gods, so they get the gods together but no side of the gods' feuds.
-    expect(loreJabs([{ name: "Bo", armies: "Chaos Daemons" }]).map((l) => l.split(":")[0])).toEqual(["- The Chaos Gods"]);
+    const daemons = loreJabs([{ name: "Bo", armies: "Chaos Daemons" }]).map((l) => l.split(":")[0]!);
+    expect(daemons[0]).toBe("- The Chaos Gods");
+    expect(daemons.filter((l) => ["- Khorne", "- Tzeentch", "- Nurgle", "- Slaanesh"].includes(l) || l.includes(" vs "))).toEqual([]);
   });
 
   it("puts the lore in the announcement prompt", () => {
