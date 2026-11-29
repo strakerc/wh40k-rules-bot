@@ -91,7 +91,7 @@ describe("lore for answers", () => {
     const keys = new Set([...FACTIONS.map((f) => f.key), "god:khorne", "god:tzeentch", "god:nurgle", "god:slaanesh"]);
     for (const e of LORE) {
       for (const side of e.sides) for (const k of side) expect(keys.has(k), `${e.id}: ${k}`).toBe(true);
-      expect(e.page).toMatch(/^[A-Za-z0-9_'-]+$/);
+      expect(e.page).toMatch(/^[A-Za-z0-9_'.-]+$/);
       expect(e.text.length, e.id).toBeLessThan(500);
     }
     expect(new Set(LORE.map((e) => e.id)).size).toBe(LORE.length);
@@ -203,6 +203,10 @@ describe("lore for answers", () => {
     expect(lore("Mad Dok")[0]).toBe("grotsnik");
     expect(ids("Who was Maugan-Ra?")[0]).toBe("maugan-ra");
     expect(ids("Does the Patriarch get a 4++ save?")).toEqual([]);
+    expect(ids("Who was Malcador?")[0]).toBe("malcador");
+    expect(lore("Ciaphas Cain")[0]).toBe("ciaphas-cain");
+    expect(ids("Why does Yarrick hate Ghazghkull?").slice(0, 2).sort()).toEqual(["ghazghkull", "yarrick"]);
+    expect(ids("Can Dante deep strike turn one?")).toEqual([]);
   });
 
   it("puts an army's feuds before its characters", () => {
