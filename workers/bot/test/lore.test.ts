@@ -91,7 +91,7 @@ describe("lore for answers", () => {
     const keys = new Set([...FACTIONS.map((f) => f.key), "god:khorne", "god:tzeentch", "god:nurgle", "god:slaanesh"]);
     for (const e of LORE) {
       for (const side of e.sides) for (const k of side) expect(keys.has(k), `${e.id}: ${k}`).toBe(true);
-      expect(e.page).toMatch(/^[A-Za-z0-9_'.-]+$/);
+      expect(e.page).toMatch(/^[A-Za-z0-9_'.%-]+$/);
       expect(e.text.length, e.id).toBeLessThan(500);
     }
     expect(new Set(LORE.map((e) => e.id)).size).toBe(LORE.length);
@@ -215,6 +215,10 @@ describe("lore for answers", () => {
     expect(ids("Who was Tycho?")[0]).toBe("tycho");
     expect(ids("Do my gaunts get cover? What is the story of Ibram Gaunt?")[0]).toBe("ibram-gaunt");
     expect(ids("Can gaunts shoot after advancing?")).toEqual([]);
+    expect(lore("Lady Malys")[0]).toBe("poisoned-tongue");
+    expect(lore("Puretide")[0]).toBe("puretide");
+    expect(ids("What's the story of the Squats?")[0]).toBe("votann");
+    expect(ids("Can my Kahl join a unit of Hearthkyn?")).toEqual([]);
   });
 
   it("puts an army's feuds before its characters", () => {
@@ -346,7 +350,7 @@ describe("lore for the announcer", () => {
     expect(lines.some((l) => l.startsWith("- Tzeentch:"))).toBe(true);
     // One member playing both sides isn't a feud in the cast.
     expect(loreJabs([{ name: "Al", armies: "World Eaters, Emperor's Children" }]).join("\n")).not.toContain("both sides");
-    expect(loreJabs([{ name: "Al", armies: "Chaos Knights" }])).toEqual([]);
+    expect(loreJabs([{ name: "Al", armies: "Deathwatch" }])).toEqual([]);
     // Daemons serve all four gods, so they get the gods together but no side of the gods' feuds.
     const daemons = loreJabs([{ name: "Bo", armies: "Chaos Daemons" }]).map((l) => l.split(":")[0]!);
     expect(daemons[0]).toBe("- The Chaos Gods");
