@@ -118,9 +118,13 @@ export function sectionNumber(heading: string | null): string | null {
 /**
  * Whether a raw heading is set in the Core Rules' section style (backspaces for spaces). An unnumbered heading in
  * that style is a subsection ("STARTING\bAN\bACTION" under 16.01), so it takes the number of the section it is in.
- * A heading in any other style (a chapter title, an example's name) ends the section.
+ * A heading in any other style (a chapter title, an example's name) ends the section, and so do these, which are
+ * set in the same style but aren't part of the section:
+ * - "See also" boxes. The section titles listed under one ("MEASURING\bDISTANCES" next to 01.07 is 01.04) then get
+ *   no number either, because the heading in force (the box) has none to pass on (see chunkPages);
+ * - a phase's overview strip ("1. Start of Charge Phase 2. Charge 3. End of Charge Phase");
+ * - updates and FAQs headings, which start their own part of a page (store.ts looks for them at the start).
  */
 export function isSubsection(raw: string, clean: string): boolean {
-  // Updates and FAQs headings start their own section of a page (store.ts looks for them at the start).
-  return raw.includes(BACKSPACE) && !/^(?:updates?|faqs?|errata)\b/i.test(clean);
+  return raw.includes(BACKSPACE) && !/^(?:see also|updates?|faqs?|errata)\b|^\d{1,2}\. /i.test(clean);
 }
