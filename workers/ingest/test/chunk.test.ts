@@ -77,6 +77,51 @@ describe("chunkPages", () => {
     expect(chunks[0]!.heading).toBe("Lone Operative");
   });
 
+  it("cleans Core Rules headings and gives unnumbered subsections their section's number", () => {
+    // The Core Rules PDF sets section headings with backspaces for spaces and the number after the title.
+    const sub = (text: string) => ({ text: text.replace(/_/g, "\u0008"), size: 10 });
+    const rules: PageText[] = [
+      {
+        page: 58,
+        lines: [
+          big("ACTIONS"), sub("PERFORMING_ACTIONS_16.01"),
+          body("Some rules enable units to perform actions."),
+          sub("STARTING_AN_ACTION"),
+          body("Each action will specify when it can be\u0008started."),
+        ],
+      },
+      { page: 59, lines: [sub("COMPLETING_AN_ACTION"), body("If a unit performing an action makes a move, it fails.")] },
+      { page: 60, lines: [sub("SEE_ALSO_ USING_STRATAGEMS"), body("Stratagems can be used in any phase.")] },
+      // A heading in another style (here an example action's name) ends the section.
+      { page: 61, lines: [sub("DEPLOY DEVICE"), body("This is an example action for a mission."), sub("MOVING_VERTICALLY"), body("Models can move up and down terrain.")] },
+    ];
+    const { chunks, lastHeading } = chunkPages(DOC, "v", rules, 9, null);
+    expect(chunks.map((c) => [c.page, c.heading])).toEqual([
+      [58, "16.01 Performing Actions"],
+      [58, "16.01 Starting an Action"],
+      [59, "16.01 Completing an Action"],
+      [60, "16.01 See also: Using Stratagems"],
+      [61, "Deploy Device"],
+      [61, "Moving Vertically"],
+    ]);
+    expect(chunks[1]!.text).toBe("Each action will specify when it can be started.");
+    expect(lastHeading).toBe("Moving Vertically");
+
+    // Split into one job per page, with each job's last heading carried into the next, the headings are the same.
+    let carry: string | null = null;
+    const split = rules.flatMap((p) => {
+      const r = chunkPages(DOC, "v", [p], 9, carry);
+      carry = r.lastHeading;
+      return r.chunks.map((c) => [c.page, c.heading]);
+    });
+    expect(split).toEqual(chunks.map((c) => [c.page, c.heading]));
+  });
+
+  it("drops a chapter title set larger above a numbered section", () => {
+    const { chunks } = chunkPages(DOC, "v", [{ page: 24, lines: [big("SHOOTING"), { text: "VISIBILITY 06.01", size: 10 }, body("Models can see.")] }], 9, null);
+    expect(chunks.map((c) => c.heading)).toEqual(["06.01 Visibility"]);
+  });
+
   it("drops tiny fragments such as page numbers", () => {
     const { chunks } = chunkPages(DOC, "v", [{ page: 1, lines: [body("7")] }], 9, null);
     expect(chunks).toEqual([]);

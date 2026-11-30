@@ -3,6 +3,7 @@
 import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind } from "./authority";
 import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
+import { cleanHeading } from "../../shared/heading";
 import type { ChunkRow, CorrectionRow, Store } from "./store";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
@@ -151,7 +152,9 @@ function toSource(c: ChunkRow, i: number): Source {
     docTitle: c.title,
     docVersion: c.doc_version,
     page: c.page,
-    heading: c.heading,
+    // Chunks indexed before headings were cleaned at indexing time still hold the PDF's raw characters. Cleaning here
+    // fixes those, but only re-indexing gives an unnumbered subsection its section's number.
+    heading: cleanHeading(c.heading),
     text: c.text,
     url: webPage ? c.url : pageUrl(c.url, c.page),
     ...(unofficial ? { unofficial: true } : {}),

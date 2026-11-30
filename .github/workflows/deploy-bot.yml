@@ -10,6 +10,7 @@ on:
     branches: [main]
     paths:
       - "workers/bot/**"
+      - "workers/shared/**"
       - "migrations/**"
       - "package.json"
       - "package-lock.json"

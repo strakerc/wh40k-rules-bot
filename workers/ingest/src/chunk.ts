@@ -1,6 +1,7 @@
 // Splits extracted pages into searchable chunks, each under one rule or section heading.
 
 import type { Line, PageText } from "./extract";
+import { cleanHeading, cleanPdfText, isSubsection, sectionNumber } from "../../shared/heading";
 
 export interface Chunk {
   id: string; // "<doc key>:<version token>:<page>:<n>", also the Vectorize id
@@ -35,6 +36,9 @@ export function bodySize(pages: PageText[]): number {
   for (const [size, w] of weight) if (w > bestWeight || (w === bestWeight && size < best)) [best, bestWeight] = [size, w];
   return best;
 }
+
+/** A Core Rules section number, such as 16.01. */
+const NUMBERED = /(?<![\d.])\d{2}\.\d{2}(?![\d.])/;
 
 const letters = (s: string) => s.replace(/[^A-Za-z]/g, "");
 
@@ -83,10 +87,18 @@ export function chunkId(docId: string, docVersion: string, page: number, n: numb
   return id;
 }
 
-/** Normalises spacing and caps the length of a heading used in citations. */
-export function tidyHeading(text: string): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > 120 ? clean.slice(0, 119) + "…" : clean;
+/**
+ * The heading for a run of heading lines, as citations show it. A chapter title set larger above a numbered
+ * section is dropped ("SHOOTING" over "VISIBILITY 06.01"). An unnumbered subsection takes the number of the section
+ * it is in, so "STARTING\u0008AN\u0008ACTION" under 16.01 is cited as "16.01 Starting an Action".
+ */
+export function nextHeading(lines: Line[], section: string | null): string | null {
+  const numbered = lines.findIndex((l) => NUMBERED.test(l.text));
+  const own = numbered > 0 && lines.slice(0, numbered).every((l) => l.size > lines[numbered]!.size) ? lines.slice(numbered) : lines;
+  const raw = own.map((l) => l.text).join(" ");
+  const clean = cleanHeading(raw);
+  if (!clean || sectionNumber(clean) || !section || !isSubsection(raw, clean)) return clean;
+  return cleanHeading(`${section} ${clean}`);
 }
 
 /**
@@ -103,13 +115,18 @@ export function chunkPages(
   opts: ChunkOptions = DEFAULT_CHUNK_OPTIONS,
 ): { chunks: Chunk[]; lastHeading: string | null } {
   const chunks: Chunk[] = [];
-  let heading = carryHeading;
+  let heading = cleanHeading(carryHeading);
+  // The heading in force alone decides the section number a subsection takes, so a document split across jobs
+  // gets the same headings as one chunked in a single run.
+  const setHeading = (lines: Line[]) => {
+    heading = nextHeading(lines, sectionNumber(heading));
+  };
 
   for (const { page, lines } of pages) {
     let n = 0;
     let buf: string[] = [];
     let bufLen = 0;
-    let pendingHeading: string[] = [];
+    let pendingHeading: Line[] = [];
 
     const emit = () => {
       const text = buf.join("\n").trim();
@@ -127,22 +144,24 @@ export function chunkPages(
     for (const line of lines) {
       if (isHeading(line, body)) {
         if (!pendingHeading.length) emit();
-        pendingHeading.push(line.text);
+        pendingHeading.push(line);
         continue;
       }
       if (pendingHeading.length) {
         // Consecutive heading lines are one heading set over two lines.
-        heading = tidyHeading(pendingHeading.join(" "));
+        setHeading(pendingHeading);
         pendingHeading = [];
       }
-      if (bufLen + line.text.length > opts.maxChars && buf.length) emit();
-      buf.push(line.text);
-      bufLen += line.text.length + 1;
+      const text = cleanPdfText(line.text);
+      if (!text) continue;
+      if (bufLen + text.length > opts.maxChars && buf.length) emit();
+      buf.push(text);
+      bufLen += text.length + 1;
     }
     if (pendingHeading.length) {
       // A heading at the foot of a page introduces the next page's text.
       emit();
-      heading = tidyHeading(pendingHeading.join(" "));
+      setHeading(pendingHeading);
     } else {
       emit();
     }

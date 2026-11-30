@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildUserMessage, SYSTEM_PROMPT } from "../src/answer";
 import { classifyChunk, ruleTerms, termMatches } from "../src/authority";
 import { MAX_EXTRA_AMENDMENTS, RULES_TOP_K, retrieve } from "../src/retrieve";
+import { citationLabel } from "../src/render";
 import { d1Store, type ChunkRow } from "../src/store";
 import { sqliteD1 } from "./d1-sqlite";
 import { chunk, FakeSearch, MemoryStore } from "./fakes";
@@ -70,7 +71,7 @@ describe("ruleTerms", () => {
 
   it("splits joined headings, cleans PDF debris and drops generic ones", () => {
     expect(ruleTerms(["CONTAGION ENGINES DETACHMENT RULES WARPED AND RUSTED ANIMUS"])).toEqual(["CONTAGION ENGINES", "WARPED AND RUSTED ANIMUS"]);
-    expect(ruleTerms(["3�\bFIGHT\b12.04", "DATASHEETS", "ABILITIES", "FAQS", null, "WA R HA M M E R L E G E N D S DAEMONHOST"])).toEqual([
+    expect(ruleTerms(["3\ufffd\bFIGHT\b12.04", "DATASHEETS", "ABILITIES", "FAQS", null, "WA R HA M M E R L E G E N D S DAEMONHOST"])).toEqual([
       "12.04", "FIGHT", "DAEMONHOST",
     ]);
   });
@@ -92,6 +93,13 @@ describe("retrieve with conflicting rules", () => {
     return { store, search };
   }
 
+  it("cites chunks indexed with the PDF's raw heading characters as section number and title", async () => {
+    const raw = core("36:2", { page: 36, heading: "2\ufffd\u0008CHARGE\u000811.02" });
+    const { store, search } = setup([raw], [raw.id]);
+    const ctx = await retrieve("How far can I charge?", search, store);
+    expect(citationLabel(ctx.sources[0]!)).toBe("Core Rules, p. 36, 11.02 Charge");
+  });
+
   it("adds the rules update that rewrote a stratagem, even when the vector search missed it", async () => {
     const { store, search } = setup([baseStratagem, update, faq, core("40:5")], [baseStratagem.id]);
     const ctx = await retrieve("What does Stinking Mire do?", search, store);
@@ -101,8 +109,8 @@ describe("retrieve with conflicting rules", () => {
     ]);
 
     const msg = buildUserMessage("What does Stinking Mire do?", ctx);
-    expect(msg).toContain('<source id="S1" kind="faction-rules" updated="2026-09-30">\nFaction Pack: Death Guard | page 2 | STINKING MIRE 1CP');
-    expect(msg).toContain('<source id="S2" kind="rules-update" updated="2026-09-30">\nFaction Pack: Death Guard | page 7 | MORTARION’S HAMMER DETACHMENT');
+    expect(msg).toContain('<source id="S1" kind="faction-rules" updated="2026-09-30">\nFaction Pack: Death Guard | page 2 | Stinking Mire 1CP');
+    expect(msg).toContain('<source id="S2" kind="rules-update" updated="2026-09-30">\nFaction Pack: Death Guard | page 7 | Mortarion’s Hammer Detachment');
   });
 
   it("keeps rules updates and FAQs from lower vector hits, but not other lower hits", async () => {
