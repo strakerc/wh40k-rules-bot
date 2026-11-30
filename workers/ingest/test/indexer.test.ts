@@ -54,9 +54,9 @@ describe("indexRange", () => {
   it("indexes a short document in one job, with headings and vectors", async () => {
     const env = fakeEnv(doc, await rulesPdf(3));
     expect(await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 })).toBe("done");
-    expect([...env.chunks.values()].map((c) => [c.page, c.heading])).toEqual([[1, "RULE 1"], [2, "RULE 2"], [3, "RULE 3"]]);
+    expect([...env.chunks.values()].map((c) => [c.page, c.heading])).toEqual([[1, "Rule 1"], [2, "Rule 2"], [3, "Rule 3"]]);
     expect(env.vectors.get(idFor("v2.pdf", 2))).toEqual({ doc_id: DOC, page: 2 });
-    expect(env.embedded[0]).toMatch(/^Faction Pack: Death Guard\nRULE 1\n/);
+    expect(env.embedded[0]).toMatch(/^Faction Pack: Death Guard\nRule 1\n/);
     expect(env.job()).toMatchObject({ status: "done", chunks: 3 });
   });
 
