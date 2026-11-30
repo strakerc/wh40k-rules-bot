@@ -77,10 +77,12 @@ describe("cleanPdfText", () => {
 });
 
 describe("isSubsection", () => {
-  it("is a backspace-style heading, but not an updates or FAQs heading", () => {
+  it("is a backspace-style heading, but not a See also box, an overview strip, or an updates or FAQs heading", () => {
     expect(isSubsection(raw("STARTING_AN_ACTION"), "Starting an Action")).toBe(true);
     expect(isSubsection("DEPLOY DEVICE", "Deploy Device")).toBe(false);
     expect(isSubsection(raw("FAQS_"), "FAQs")).toBe(false);
+    expect(isSubsection(raw("SEE_ALSO_ USING_STRATAGEMS"), "See also: Using Stratagems")).toBe(false);
+    expect(isSubsection(raw("1#_ HIT_ROLLS 2#_ WOUND_ROLLS"), "1. Hit Rolls 2. Wound Rolls")).toBe(false);
   });
 });
 

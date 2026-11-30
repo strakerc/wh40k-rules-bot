@@ -91,7 +91,8 @@ describe("chunkPages", () => {
         ],
       },
       { page: 59, lines: [sub("COMPLETING_AN_ACTION"), body("If a unit performing an action makes a move, it fails.")] },
-      { page: 60, lines: [sub("SEE_ALSO_ USING_STRATAGEMS"), body("Stratagems can be used in any phase.")] },
+      // A "See also" box lists other sections by title: they aren't part of this one.
+      { page: 60, lines: [sub("SEE_ALSO_ USING_STRATAGEMS"), body("Stratagems can be used in any phase."), sub("MEASURING_DISTANCES"), body("▪ Core Concepts 01.04")] },
       // A heading in another style (here an example action's name) ends the section.
       { page: 61, lines: [sub("DEPLOY DEVICE"), body("This is an example action for a mission."), sub("MOVING_VERTICALLY"), body("Models can move up and down terrain.")] },
     ];
@@ -100,7 +101,8 @@ describe("chunkPages", () => {
       [58, "16.01 Performing Actions"],
       [58, "16.01 Starting an Action"],
       [59, "16.01 Completing an Action"],
-      [60, "16.01 See also: Using Stratagems"],
+      [60, "See also: Using Stratagems"],
+      [60, "Measuring Distances"],
       [61, "Deploy Device"],
       [61, "Moving Vertically"],
     ]);
@@ -115,6 +117,13 @@ describe("chunkPages", () => {
       return r.chunks.map((c) => [c.page, c.heading]);
     });
     expect(split).toEqual(chunks.map((c) => [c.page, c.heading]));
+  });
+
+  it("gives a phase's overview strip no section number", () => {
+    const sub = (text: string) => ({ text: text.replace(/_/g, "\u0008").replace(/#/g, "\ufffd"), size: 10 });
+    const lines = [sub("3#_END_OF_CHARGE_PHASE_11.03"), body("Charge phase ends."), sub("1#_ START_OF_FIGHT_PHASE 2#_ FIGHT"), body("The fight phase, step by step.")];
+    const { chunks } = chunkPages(DOC, "v", [{ page: 38, lines }], 9, null);
+    expect(chunks.map((c) => c.heading)).toEqual(["11.03 End of Charge Phase", "1. Start of Fight Phase 2. Fight"]);
   });
 
   it("drops a chapter title set larger above a numbered section", () => {
