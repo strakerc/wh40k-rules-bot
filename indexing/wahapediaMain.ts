@@ -12,6 +12,7 @@ import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Cloudflare } from "./cloudflare";
 import { restDeps, restJobStore } from "./deps";
+import { dailyCapFrom, restLedger } from "./embeddingBudget";
 import { runIndexing, summary } from "./run";
 import { CATEGORY } from "./wahapedia";
 import { docLoader, reconcile, restWahaStore, syncWahapedia } from "./wahapediaSync";
@@ -24,6 +25,8 @@ function required(name: string): string {
 
 const budget = Number(process.env.CHUNK_BUDGET || "2000");
 if (!Number.isSafeInteger(budget) || budget <= 0) throw new Error("CHUNK_BUDGET must be a positive whole number");
+// Shared with the other indexing workflow: both together stay under Workers AI's free daily allowance.
+const dailyCap = dailyCapFrom(process.env.DAILY_CHUNK_CAP);
 // "sync": read Wahapedia now and allow large removals; "reindex": also re-embed every Wahapedia document.
 const force = process.env.FORCE?.trim() || "";
 if (force && force !== "sync" && force !== "reindex" && !/^wp::[a-z]+::[A-Za-z0-9-]+$/.test(force)) {
@@ -60,6 +63,7 @@ try {
 
 const report = await runIndexing(restDeps(cf, docLoader(dataDir, manifest)), restJobStore(cf, { category: CATEGORY, only: true }), {
   chunkBudget: budget,
+  dailyCap: { ledger: restLedger(cf), cap: dailyCap },
   force: force === "reindex" ? "all" : force.startsWith("wp::") ? force : undefined,
   log: (line) => console.log(oneLine(line)),
 });

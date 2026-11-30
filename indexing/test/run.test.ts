@@ -5,7 +5,9 @@ import type { IndexDeps, IndexDoc, JobState, PlanRow } from "../../workers/inges
 import { makePdf } from "../../workers/ingest/test/pdf-fixture";
 import { BudgetError } from "../cloudflare";
 import type { JobStore } from "../deps";
+import { restLedger, type DailyCap } from "../embeddingBudget";
 import { runIndexing, summary } from "../run";
+import { sqliteCf } from "./sqlite";
 
 interface Job extends JobState { attempts: number; error: string | null }
 
@@ -23,6 +25,11 @@ function world(docs: IndexDoc[], pdfs: Record<string, Uint8Array>) {
   const chunks = new Map<string, Chunk>();
   const log: string[] = [];
   let embedFails: Error | null = null;
+  let embedded = 0;
+  const ledgerDb = sqliteCf();
+  const ledger = restLedger(ledgerDb);
+  const clock = { now: new Date("2026-11-30T04:20:00Z") };
+  const cap = (n = 10_000): DailyCap => ({ ledger, cap: n, now: () => clock.now });
   const deps: Omit<IndexDeps, "enqueue"> = {
     getDocument: async (id) => docs.find((d) => d.objectId === id) ?? null,
     getJob: async (id) => jobs.get(id) ?? null,
@@ -33,6 +40,7 @@ function world(docs: IndexDoc[], pdfs: Record<string, Uint8Array>) {
     },
     embed: async (texts) => {
       if (embedFails) throw embedFails;
+      embedded += texts.length;
       return texts.map(() => [0.5]);
     },
     upsertVectors: async () => {},
@@ -70,7 +78,11 @@ function world(docs: IndexDoc[], pdfs: Record<string, Uint8Array>) {
     },
     titles: async () => new Map(docs.map((d) => [d.objectId, d.title])),
   };
-  return { deps, store, jobs, chunks, log, failEmbedding: (e: Error | null) => (embedFails = e) };
+  return {
+    deps, store, jobs, chunks, log, ledger, ledgerDb, clock, cap,
+    embedded: () => embedded,
+    failEmbedding: (e: Error | null) => (embedFails = e),
+  };
 }
 
 const doc = (n: number): IndexDoc => ({
@@ -82,22 +94,22 @@ const index = { pagesPerJob: 2, embedBatch: 50, samplePages: 12 };
 describe("runIndexing", () => {
   it("indexes every document that needs it", async () => {
     const w = world([doc(1), doc(2)], { "entry::1::english": await rulesPdf(3), "entry::2::english": await rulesPdf(1) });
-    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, index });
+    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index });
     expect(r.done).toEqual(["Doc 1", "Doc 2"]);
     expect(r.chunks).toBe(4);
     expect(w.jobs.get("entry::1::english")).toMatchObject({ status: "done", chunks: 3 });
     // A second run has nothing to do.
-    expect((await runIndexing(w.deps, w.store, { chunkBudget: 100, index })).chunks).toBe(0);
+    expect((await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index })).chunks).toBe(0);
   });
 
   it("pauses on its budget and resumes there next run without counting an attempt", async () => {
     const w = world([doc(1), doc(2)], { "entry::1::english": await rulesPdf(5), "entry::2::english": await rulesPdf(1) });
-    const first = await runIndexing(w.deps, w.store, { chunkBudget: 2, index });
+    const first = await runIndexing(w.deps, w.store, { chunkBudget: 2, dailyCap: w.cap(), index });
     expect(first).toMatchObject({ chunks: 2, paused: ["Doc 1"], stoppedOnBudget: true, done: [] });
     expect(w.jobs.get("entry::1::english")).toMatchObject({ status: "paused", nextPage: 3, attempts: 0 });
     expect(w.jobs.has("entry::2::english")).toBe(false); // not started, so untouched
 
-    const second = await runIndexing(w.deps, w.store, { chunkBudget: 100, index });
+    const second = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index });
     expect(second.done).toEqual(["Doc 1", "Doc 2"]); // the half-done document goes first
     expect(w.jobs.get("entry::1::english")).toMatchObject({ status: "done", chunks: 5, attempts: 0 });
   });
@@ -105,14 +117,14 @@ describe("runIndexing", () => {
   it("pauses when Workers AI's daily allowance runs out", async () => {
     const w = world([doc(1)], { "entry::1::english": await rulesPdf(1) });
     w.failEmbedding(new BudgetError("Workers AI daily allowance used up"));
-    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, index });
+    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index });
     expect(r).toMatchObject({ paused: ["Doc 1"], stoppedOnBudget: true, failed: [] });
     expect(w.jobs.get("entry::1::english")).toMatchObject({ status: "paused", nextPage: 1 });
   });
 
   it("records a failure, carries on with the next document, and retries next run", async () => {
     const w = world([doc(1), doc(2)], { "entry::2::english": await rulesPdf(1) });
-    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, index });
+    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index });
     expect(r.failed).toEqual([{ title: "Doc 1", error: "PDF download returned HTTP 404" }]);
     expect(r.done).toEqual(["Doc 2"]);
     expect(w.jobs.get("entry::1::english")).toMatchObject({ status: "failed", attempts: 1 });
@@ -121,8 +133,78 @@ describe("runIndexing", () => {
 
   it("rebuilds everything when forced", async () => {
     const w = world([doc(1)], { "entry::1::english": await rulesPdf(1) });
-    await runIndexing(w.deps, w.store, { chunkBudget: 100, index });
-    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, index, force: "all" });
+    await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index });
+    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index, force: "all" });
     expect(r.done).toEqual(["Doc 1"]);
+  });
+
+  it("embeds and reserves nothing when nothing changed since the last run", async () => {
+    const w = world([doc(1), doc(2)], { "entry::1::english": await rulesPdf(3), "entry::2::english": await rulesPdf(1) });
+    await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index });
+    expect(await w.ledger.used("2026-11-30")).toBe(4);
+    const embedded = w.embedded();
+    const reserves = w.ledgerDb.statements.length;
+
+    const again = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index });
+    expect(again).toMatchObject({ chunks: 0, done: [], paused: [] });
+    expect(w.embedded()).toBe(embedded);
+    expect(w.ledgerDb.statements.length).toBe(reserves); // not even a lookup
+    expect(await w.ledger.used("2026-11-30")).toBe(4);
+  });
+
+  it("stops at the daily cap, leaving the document paused, and resumes after 00:00 UTC", async () => {
+    const w = world([doc(1), doc(2)], { "entry::1::english": await rulesPdf(5), "entry::2::english": await rulesPdf(1) });
+    const lines: string[] = [];
+    const first = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(3), index, log: (l) => lines.push(l) });
+    expect(first).toMatchObject({ paused: ["Doc 1"], done: [], stoppedOnBudget: true, dailyCap: { used: 2, cap: 3 } });
+    expect(w.embedded()).toBe(2); // the refused batch was never sent
+    expect(w.jobs.get("entry::1::english")).toMatchObject({ status: "paused", nextPage: 3, attempts: 0 });
+    expect(w.jobs.has("entry::2::english")).toBe(false);
+    expect(lines).toContain("Paused Doc 1 at page 3: Daily embedding cap reached: 2 of 3 used today");
+    expect(summary(first, 0)).toContain("- Daily embedding cap reached: 2 of 3 used today");
+
+    // Another job the same day (the Wahapedia workflow, say) shares the cap and embeds nothing.
+    const other = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(3), index });
+    expect(other).toMatchObject({ chunks: 0, paused: ["Doc 1"], dailyCap: { used: 2, cap: 3 } });
+    expect(w.embedded()).toBe(2);
+
+    w.clock.now = new Date("2026-12-01T00:20:00Z");
+    const next = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(10), index });
+    expect(next.done).toEqual(["Doc 1", "Doc 2"]);
+    expect(next.dailyCap).toBeUndefined();
+    expect(w.jobs.get("entry::1::english")).toMatchObject({ status: "done", chunks: 5, attempts: 0 });
+    expect(await w.ledger.used("2026-12-01")).toBe(4);
+  });
+
+  it("stops before downloading anything when today's cap is already spent", async () => {
+    const w = world([doc(1)], { "entry::1::english": await rulesPdf(1) });
+    await w.ledger.reserve("2026-11-30", 3, 3, "t");
+    const lines: string[] = [];
+    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(3), index, log: (l) => lines.push(l) });
+    expect(r).toMatchObject({ chunks: 0, paused: [], stoppedOnBudget: true, dailyCap: { used: 3, cap: 3 } });
+    expect(w.jobs.has("entry::1::english")).toBe(false); // not started, so picked up next run as before
+    expect(w.chunks.size).toBe(0);
+    expect(lines).toContain("Daily embedding cap reached: 3 of 3 used today");
+  });
+
+  it("reserves a range whole, so a refused range saves and embeds nothing", async () => {
+    const w = world([doc(1)], { "entry::1::english": await rulesPdf(4) });
+    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(3), index: { ...index, embedBatch: 1 } });
+    expect(r).toMatchObject({ chunks: 2, paused: ["Doc 1"] });
+    expect(w.chunks.size).toBe(2); // the second range was refused before it was saved
+    expect(w.embedded()).toBe(2);
+    expect(await w.ledger.used("2026-11-30")).toBe(2);
+  });
+
+  it("pauses, rather than fails, when the ledger can't be reached", async () => {
+    const w = world([doc(1)], { "entry::1::english": await rulesPdf(1) });
+    const broken: DailyCap = {
+      cap: 100,
+      ledger: { reserve: async () => { throw new Error("D1 query: HTTP 503"); }, used: async () => { throw new Error("D1 query: HTTP 503"); } },
+    };
+    const r = await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: broken, index });
+    expect(r).toMatchObject({ chunks: 0, paused: ["Doc 1"], failed: [], stoppedOnBudget: true });
+    expect(w.jobs.get("entry::1::english")).toMatchObject({ status: "paused", attempts: 0 });
+    expect(w.embedded()).toBe(0);
   });
 });

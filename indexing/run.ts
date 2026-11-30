@@ -7,10 +7,13 @@
 import { indexRange, planIndexing, DEFAULT_INDEX_OPTIONS, type IndexDeps, type IndexMessage, type IndexOptions } from "../workers/ingest/src/indexer";
 import { BudgetError } from "./cloudflare";
 import type { JobStore } from "./deps";
+import { DailyCapError, capReached, reserveOrStop, type DailyCap } from "./embeddingBudget";
 
 export interface RunOptions {
   /** Most chunks to embed in one run, to stay inside Workers AI's free daily allowance. */
   chunkBudget: number;
+  /** The cap shared by every indexing job in a UTC day; each embedding batch is reserved against it first. */
+  dailyCap: DailyCap;
   force?: string;
   index?: IndexOptions;
   log?: (line: string) => void;
@@ -23,19 +26,32 @@ export interface RunReport {
   gaveUp: string[];
   chunks: number;
   stoppedOnBudget: boolean;
+  /** Set when the run stopped on the shared daily cap. */
+  dailyCap?: { used: number | null; cap: number };
 }
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Wraps deps so every saved chunk counts against the run's budget. */
-function counting(deps: Omit<IndexDeps, "enqueue">, onChunks: (n: number) => void, enqueue: (m: IndexMessage) => void): IndexDeps {
+/**
+ * Wraps deps so each range's chunks are reserved against the shared daily cap, all at once, before
+ * they are saved and embedded (indexRange saves a range just before embedding it). A range is then
+ * either embedded whole or not started, so a pause never leaves embedded batches to embed again.
+ * A reservation is not given back if embedding then fails: the shared count errs high, which keeps
+ * it under the allowance. Chunks count against the run's own budget once embedded.
+ */
+function counting(deps: Omit<IndexDeps, "enqueue">, cap: DailyCap, onChunks: (n: number) => void, enqueue: (m: IndexMessage) => void): IndexDeps {
   return {
     ...deps,
     async saveChunks(chunks) {
+      await reserveOrStop(cap, chunks.length);
       await deps.saveChunks(chunks);
-      onChunks(chunks.length);
+    },
+    async embed(texts) {
+      const vectors = await deps.embed(texts);
+      onChunks(texts.length);
+      return vectors;
     },
     async enqueue(msg) {
       enqueue(msg);
@@ -54,7 +70,7 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
   log(`${actions.length} document(s) to work on`);
 
   const queued: { next: IndexMessage | null } = { next: null };
-  const d = counting(deps, (n) => (report.chunks += n), (m) => (queued.next = m));
+  const d = counting(deps, opts.dailyCap, (n) => (report.chunks += n), (m) => (queued.next = m));
 
   // Bookkeeping that fails (D1 down past its retries) is logged, not thrown, so the run
   // still reaches its summary. A job left "pending" is picked up again later.
@@ -66,6 +82,7 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
     }
   };
 
+  let capChecked = false;
   for (const action of actions) {
     if (action.kind === "give-up") {
       await safely(`giving up on ${title(action.objectId)}`, () => jobs.giveUp(action));
@@ -77,6 +94,19 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
     if (report.stoppedOnBudget || report.chunks >= opts.chunkBudget) {
       report.stoppedOnBudget = true;
       break;
+    }
+
+    // Once a day's cap is spent, later runs that day stop here rather than download and chunk
+    // a range only to be refused. Once per run: after this, a refusal ends the run.
+    if (!capChecked) {
+      capChecked = true;
+      const full = await capReached(opts.dailyCap).catch(() => null); // unknown: the reservation decides
+      if (full) {
+        report.dailyCap = full;
+        report.stoppedOnBudget = true;
+        log(`Daily embedding cap reached: ${full.used} of ${full.cap} used today`);
+        break;
+      }
     }
 
     const name = title(action.msg.objectId);
@@ -106,6 +136,7 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
       }
     } catch (err) {
       if (err instanceof BudgetError) {
+        if (err instanceof DailyCapError) report.dailyCap = { used: err.used, cap: err.cap };
         await safely(`the pause of ${name}`, () => jobs.pause(msg.objectId, msg.file, msg.fromPage));
         report.paused.push(name);
         report.stoppedOnBudget = true;
@@ -130,7 +161,8 @@ export function summary(r: RunReport, requests: number): string {
     `- Documents finished: ${r.done.length}`,
   ];
   if (r.paused.length) lines.push(`- Paused until the next run: ${r.paused.join(", ")}`);
-  if (r.stoppedOnBudget) lines.push("- Stopped on this run's budget; the next scheduled run carries on.");
+  if (r.dailyCap) lines.push(`- Daily embedding cap reached: ${r.dailyCap.used ?? "?"} of ${r.dailyCap.cap} used today; the next run after 00:00 UTC carries on.`);
+  else if (r.stoppedOnBudget) lines.push("- Stopped on this run's budget; the next scheduled run carries on.");
   if (r.failed.length) lines.push("", "### Failed", ...r.failed.map((f) => `- ${f.title}: ${f.error}`));
   if (r.gaveUp.length) lines.push("", "### Gave up (3 attempts)", ...r.gaveUp.map((t) => `- ${t}`));
   return lines.join("\n") + "\n";
