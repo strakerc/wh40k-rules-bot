@@ -47,7 +47,7 @@ export const MAX_SECTION_CHARS = 2_500;
 const MIN_SECTION_CHARS = 40;
 /** A listing this short after a full one means the site changed, not that most articles went. */
 const MAX_REMOVED_SHARE = 0.5;
-const MAX_RESPONSE_BYTES = 5_000_000;
+export const MAX_RESPONSE_BYTES = 5_000_000;
 
 export interface Section {
   heading: string | null;
@@ -57,6 +57,7 @@ export interface Section {
 export interface Article {
   url: string;
   source: string;
+  sourceName: string;
   title: string;
   published: string | null;
   sections: Section[];
@@ -160,6 +161,8 @@ export function sectionsOf(html: string): Section[] {
   return sections;
 }
 
+const KEEP_PARAMS = new Set(["p", "page_id"]);
+
 interface WpPost {
   link?: unknown;
   date_gmt?: unknown;
@@ -179,7 +182,8 @@ export function toArticle(source: CommunitySource, post: WpPost): Article | null
   const home = new URL(source.base);
   if (url.protocol !== "https:" || url.host !== home.host) return null;
   url.hash = "";
-  url.search = "";
+  // Tracking parameters go; a plain-permalink site's post id (?p=123) is the article's address, so it stays.
+  for (const key of [...url.searchParams.keys()]) if (!KEEP_PARAMS.has(key)) url.searchParams.delete(key);
   const title = text(typeof post.title?.rendered === "string" ? post.title.rendered : "").slice(0, 300);
   const html = typeof post.content?.rendered === "string" ? post.content.rendered : "";
   if (!title || !html || post.content?.protected === true) return null;
@@ -189,7 +193,7 @@ export function toArticle(source: CommunitySource, post: WpPost): Article | null
   const date = typeof post.date_gmt === "string" && /^\d{4}-\d{2}-\d{2}/.test(post.date_gmt) ? post.date_gmt.slice(0, 10) : null;
   const joined = [title, ...sections.map((s) => `${s.heading ?? ""}\n${s.body}`)].join("\n\n");
   return {
-    url: url.toString(), source: source.id, title, published: date, sections,
+    url: url.toString(), source: source.id, sourceName: source.name, title, published: date, sections,
     hash: createHash("sha256").update(joined).digest("hex"),
   };
 }
@@ -197,6 +201,32 @@ export function toArticle(source: CommunitySource, post: WpPost): Article | null
 // ---- fetching ----
 
 export type Get = (url: string) => Promise<{ status: number; body: string; finalUrl: string }>;
+
+/** A response body as text, refusing to read past `max` bytes. */
+async function cappedText(res: Response, url: string, max: number): Promise<string> {
+  if (Number(res.headers.get("content-length") ?? 0) > max) throw new Error(`${url} is larger than ${max} bytes`);
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`${url} is larger than ${max} bytes`);
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
 
 /** One polite request: our user agent, a timeout, a size cap, and at least a second since the last one. */
 export function politeGet(get: typeof fetch = fetch, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Get {
@@ -206,9 +236,7 @@ export function politeGet(get: typeof fetch = fetch, sleep: (ms: number) => Prom
     if (last && wait > 0) await sleep(wait);
     last = Date.now();
     const res = await get(url, { headers: { "user-agent": USER_AGENT, accept: "application/json, text/plain" }, signal: AbortSignal.timeout(30_000) });
-    const body = await res.text();
-    if (body.length > MAX_RESPONSE_BYTES) throw new Error(`${url} returned more than ${MAX_RESPONSE_BYTES} bytes`);
-    return { status: res.status, body, finalUrl: res.url || url };
+    return { status: res.status, body: await cappedText(res, url, MAX_RESPONSE_BYTES), finalUrl: res.url || url };
   };
 }
 
@@ -223,26 +251,40 @@ async function getJson(get: Get, source: CommunitySource, allowed: Allowed, url:
   // Only ever read this source's own site, even if a request is redirected.
   if (new URL(res.finalUrl).host !== new URL(source.base).host) throw new Error(`${url} redirected off ${source.name}`);
   if (res.status !== 200) throw new Error(`${url} returned HTTP ${res.status}`);
-  return JSON.parse(res.body) as unknown;
+  try {
+    return JSON.parse(res.body) as unknown;
+  } catch {
+    // Never the parser's message: it quotes the body, which is article text, into the public logs.
+    throw new Error(`${source.name} returned invalid JSON (${res.body.length} characters)`);
+  }
 }
 
-/** The listing URL for a source, after looking up its tag's id when it lists by tag. */
+/** Posts per listing request: a page of long reviews stays well under MAX_RESPONSE_BYTES. */
+export const PAGE_SIZE = 10;
+
+/** The listing URL for a source (without its page number), after looking up its tag's id when it lists by tag. */
 async function listingUrl(get: Get, source: CommunitySource, allowed: Allowed): Promise<string> {
   const api = `${source.base}/wp-json/wp/v2`;
   if (source.tag) {
     const tags = await getJson(get, source, allowed, `${api}/tags?slug=${encodeURIComponent(source.tag)}&_fields=id`);
     const id = Array.isArray(tags) ? (tags[0] as { id?: unknown } | undefined)?.id : undefined;
     if (typeof id !== "number") throw new Error(`${source.name} has no tag "${source.tag}"`);
-    return `${api}/posts?tags=${id}&per_page=${MAX_ARTICLES}&orderby=date&order=desc&_fields=${POST_FIELDS}`;
+    return `${api}/posts?tags=${id}&per_page=${PAGE_SIZE}&orderby=date&order=desc&_fields=${POST_FIELDS}`;
   }
   if (source.search) {
-    return `${api}/posts?search=${encodeURIComponent(source.search)}&per_page=${MAX_ARTICLES}&orderby=date&order=desc&_fields=${POST_FIELDS}`;
+    return `${api}/posts?search=${encodeURIComponent(source.search)}&per_page=${PAGE_SIZE}&orderby=date&order=desc&_fields=${POST_FIELDS}`;
   }
   throw new Error(`${source.name} has neither a tag nor a search`);
 }
 
-/** Every article a source lists, newest first. Throws if robots.txt or the site says no. */
-export async function readSource(get: Get, source: CommunitySource): Promise<Article[]> {
+export interface Listing {
+  articles: Article[];
+  /** The source lists more than MAX_ARTICLES: older articles past the cap were not read, not taken down. */
+  truncated: boolean;
+}
+
+/** The articles a source lists, newest first, up to MAX_ARTICLES. Throws if robots.txt or the site says no. */
+export async function readSource(get: Get, source: CommunitySource): Promise<Listing> {
   const robots = await get(`${source.base}/robots.txt`);
   // RFC 9309: an unreachable robots.txt (5xx) means stay away; a missing one (4xx) means no rules.
   if (robots.status >= 500) throw new Error(`${source.name} robots.txt returned HTTP ${robots.status}`);
@@ -251,18 +293,34 @@ export async function readSource(get: Get, source: CommunitySource): Promise<Art
     const u = new URL(url);
     return robotsAllows(rules, u.pathname + u.search);
   };
-  const posts = await getJson(get, source, allowed, await listingUrl(get, source, allowed));
-  if (!Array.isArray(posts)) throw new Error(`${source.name} returned no article list`);
+  const listing = await listingUrl(get, source, allowed);
   const seen = new Set<string>();
   const articles: Article[] = [];
-  for (const p of posts) {
-    const a = toArticle(source, p as WpPost);
-    if (a && !seen.has(a.url)) {
-      seen.add(a.url);
-      articles.push(a);
+  let truncated = false;
+  for (let page = 1; ; page++) {
+    if ((page - 1) * PAGE_SIZE >= MAX_ARTICLES) {
+      truncated = true;
+      break;
     }
+    let posts: unknown;
+    try {
+      posts = await getJson(get, source, allowed, `${listing}&page=${page}`);
+    } catch (err) {
+      // WordPress answers a page past the last with HTTP 400: the listing ended exactly on a full page.
+      if (page > 1 && err instanceof Error && / HTTP 400$/.test(err.message)) break;
+      throw err;
+    }
+    if (!Array.isArray(posts)) throw new Error(`${source.name} returned no article list`);
+    for (const p of posts) {
+      const a = toArticle(source, p as WpPost);
+      if (a && !seen.has(a.url)) {
+        seen.add(a.url);
+        articles.push(a);
+      }
+    }
+    if (posts.length < PAGE_SIZE) break;
   }
-  return articles;
+  return { articles, truncated };
 }
 
 // ---- storing ----
@@ -272,8 +330,11 @@ export interface CommunityStore {
   recordCheck(source: string, at: string, articles: number, error: string | null): Promise<void>;
   /** Inserts or updates an article and its sections; returns true when its text is new or changed. */
   save(article: Article, at: string): Promise<boolean>;
-  /** Marks a source's articles not in `keep` as removed (and drops their sections), unless that's more than maxShare of them. */
-  removeOthers(source: string, keep: string[], at: string, maxShare: number): Promise<number>;
+  /**
+   * Marks a source's articles not in `keep` as removed (and drops their sections), unless that's more than maxShare of
+   * them. With `since`, only articles published on or after it: older ones fell off the end of a capped listing.
+   */
+  removeOthers(source: string, keep: string[], at: string, maxShare: number, since?: string | null): Promise<number>;
 }
 
 export interface CommunityReport {
@@ -304,11 +365,14 @@ export async function checkCommunity(store: CommunityStore, opts: CheckOptions =
     }
     const at = now().toISOString();
     try {
-      const articles = await readSource(get, source);
+      const { articles, truncated } = await readSource(get, source);
       let changed = 0;
       for (const a of articles) if (await store.save(a, at)) changed++;
+      // A capped listing only speaks for the articles as old as its oldest one: anything older wasn't read.
+      const dates = articles.map((a) => a.published).filter((d): d is string => !!d).sort();
+      const since = truncated ? (dates[0] ?? "9999") : null;
       // An empty listing is a site change or a renamed tag, never "every article was taken down".
-      const removed = articles.length ? await store.removeOthers(source.id, articles.map((a) => a.url), at, MAX_REMOVED_SHARE) : 0;
+      const removed = articles.length ? await store.removeOthers(source.id, articles.map((a) => a.url), at, MAX_REMOVED_SHARE, since) : 0;
       await store.recordCheck(source.id, at, articles.length, articles.length ? null : "listed no articles");
       report.checked.push({ source: source.name, articles: articles.length, changed, removed });
       log(`${source.name}: ${articles.length} articles, ${changed} new or changed, ${removed} removed`);
@@ -356,22 +420,30 @@ export function restCommunityStore(cf: { query<Row>(sql: string, params?: unknow
         await cf.query(`INSERT INTO community_sections (url, n, title, heading, body) VALUES ${values}`, params);
       }
       await cf.query(
-        `INSERT INTO community_articles (url, source, title, published, hash, fetched_at, removed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
-         ON CONFLICT (url) DO UPDATE SET source = excluded.source, title = excluded.title, published = excluded.published,
-           hash = excluded.hash, fetched_at = excluded.fetched_at, removed_at = NULL`,
-        [a.url, a.source, a.title, a.published, a.hash, at],
+        `INSERT INTO community_articles (url, source, source_name, title, published, hash, fetched_at, removed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+         ON CONFLICT (url) DO UPDATE SET source = excluded.source, source_name = excluded.source_name, title = excluded.title,
+           published = excluded.published, hash = excluded.hash, fetched_at = excluded.fetched_at, removed_at = NULL`,
+        [a.url, a.source, a.sourceName, a.title, a.published, a.hash, at],
       );
       return true;
     },
 
-    async removeOthers(source, keep, at, maxShare) {
-      const live = await cf.query<{ url: string }>("SELECT url FROM community_articles WHERE source = ?1 AND removed_at IS NULL", [source]);
+    async removeOthers(source, keep, at, maxShare, since) {
+      // Articles with no date can't be placed in a capped listing's window, so only an uncapped one removes them.
+      const live = await cf.query<{ url: string }>(
+        since
+          ? "SELECT url FROM community_articles WHERE source = ?1 AND removed_at IS NULL AND published >= ?2"
+          : "SELECT url FROM community_articles WHERE source = ?1 AND removed_at IS NULL",
+        since ? [source, since] : [source],
+      );
       const kept = new Set(keep);
       const gone = live.map((r) => r.url).filter((u) => !kept.has(u));
       if (gone.length > Math.max(3, live.length * maxShare)) throw new Error(`would remove ${gone.length} of ${live.length} articles; not removing any`);
       for (const url of gone) {
-        await cf.query("DELETE FROM community_sections WHERE url = ?1", [url]);
+        // Marked removed first: if the delete then fails, save() rewrites the sections when the article comes back.
         await cf.query("UPDATE community_articles SET removed_at = ?1 WHERE url = ?2", [at, url]);
+        await cf.query("DELETE FROM community_sections WHERE url = ?1", [url]);
       }
       return gone.length;
     },

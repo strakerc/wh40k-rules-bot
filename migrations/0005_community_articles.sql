@@ -5,6 +5,7 @@
 CREATE TABLE IF NOT EXISTS community_articles (
   url         TEXT PRIMARY KEY,           -- the article's own page, linked in answers
   source      TEXT NOT NULL,              -- e.g. goonhammer, tabletop-battles (indexing/community.ts SOURCES)
+  source_name TEXT NOT NULL,              -- shown in answers, e.g. Goonhammer
   title       TEXT NOT NULL,
   published   TEXT,                       -- ISO date the site gives, when it gives one
   hash        TEXT NOT NULL,              -- sha256 of the parsed text; sections are rewritten only when it changes

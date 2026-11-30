@@ -14,8 +14,8 @@ import { body, fakeDeps, interaction } from "./fakes";
 function seeded() {
   const { d1, raw } = sqliteD1();
   const article = (url: string, source: string, title: string, sections: [string | null, string][], removed: string | null = null) => {
-    raw.prepare("INSERT INTO community_articles (url, source, title, published, hash, fetched_at, removed_at) VALUES (?, ?, ?, '2026-06-12', 'h', '2026-11-30', ?)")
-      .run(url, source, title, removed);
+    raw.prepare("INSERT INTO community_articles (url, source, source_name, title, published, hash, fetched_at, removed_at) VALUES (?, ?, ?, ?, '2026-06-12', 'h', '2026-11-30', ?)")
+      .run(url, source, source === "goonhammer" ? "Goonhammer" : "Tabletop Battles", title, removed);
     sections.forEach(([heading, text], n) =>
       raw.prepare("INSERT INTO community_sections (url, n, title, heading, body) VALUES (?, ?, ?, ?, ?)").run(url, n, title, heading, text));
   };
@@ -24,7 +24,7 @@ function seeded() {
     ["Hardest matchups", "Purge the Foe punishes Disruption armies that spread out too early."],
     ["Easiest matchups", "Take and Hold gives Disruption time to set up its plan."],
   ]);
-  article("https://tb.example/take-and-hold/", "tabletop-battles", "Force Disposition Review: Take and Hold", [
+  article("https://tb.example/take-and-hold/", "tabletop-battles", "Force Disposition Review: Take & Hold", [
     ["Matchups", "Take and Hold enjoys facing Reconnaissance, and finds Disruption annoying."],
   ]);
   article("https://gh.example/old/", "goonhammer", "Removed article about Disruption", [["Gone", "Disruption text that was taken down."]], "2026-11-29");
@@ -34,8 +34,8 @@ function seeded() {
 describe("ftsQuery", () => {
   it("searches named dispositions as phrases, then the other words", () => {
     expect(ftsQuery("What are the hardest matchups for Disruption?")).toBe('"disruption" OR "hardest" OR "matchups"');
-    expect(ftsQuery("Is T&H good into PtF and recon?")).toBe('"take and hold" OR "purge the foe" OR "reconnaissance"');
-    expect(ftsQuery("how does priority assets do vs take and hold")).toBe('"take and hold" OR "priority assets"');
+    expect(ftsQuery("Is T&H good into PtF and recon?")).toBe('"take and hold" OR "take hold" OR "purge the foe" OR "reconnaissance"');
+    expect(ftsQuery("how does priority assets do vs take and hold")).toBe('"take and hold" OR "take hold" OR "priority assets"');
   });
 
   it("can't be broken by quotes or FTS syntax, and gives up on empty questions", () => {
@@ -48,9 +48,23 @@ describe("d1CommunityArticles", () => {
   it("finds the best sections of live articles with full-text search", async () => {
     const articles = d1CommunityArticles(seeded().d1);
     const hits = await articles.search(ftsQuery("What are the hardest matchups for Disruption?")!, 30);
-    expect(hits[0]).toMatchObject({ url: "https://gh.example/disruption/", heading: "Hardest matchups", source: "goonhammer", n: 1 });
+    expect(hits[0]).toMatchObject({ url: "https://gh.example/disruption/", heading: "Hardest matchups", source: "Goonhammer", n: 1 });
     expect(hits.some((h) => h.url === "https://gh.example/old/")).toBe(false);
     expect(await articles.count()).toBe(2);
+  });
+
+  it("finds \"Take & Hold\" when asked about T&H", async () => {
+    const hits = await d1CommunityArticles(seeded().d1).search(ftsQuery("Is T&H any good?")!, 30);
+    expect(hits[0]!.url).toBe("https://tb.example/take-and-hold/");
+  });
+
+  it("remembers posted replies for a day", async () => {
+    const articles = d1CommunityArticles(seeded().d1);
+    await articles.markPosted("old", "2026-11-28T00:00:00.000Z");
+    await articles.markPosted("i1", "2026-11-30T00:00:00.000Z");
+    expect(await articles.posted("i1")).toBe(true);
+    expect(await articles.posted("old")).toBe(false);
+    expect(await articles.posted("i2")).toBe(false);
   });
 
   it("counts nothing before any article is read", async () => {
@@ -59,7 +73,7 @@ describe("d1CommunityArticles", () => {
 });
 
 const hit = (url: string, n: number, body = "x".repeat(100)): SectionHit =>
-  ({ url, n, title: `Title ${url}`, source: "goonhammer", published: "2026-06-12", heading: `H${n}`, body });
+  ({ url, n, title: `Title ${url}`, source: "Goonhammer", published: "2026-06-12", heading: `H${n}`, body });
 
 describe("pickArticles", () => {
   it("groups sections into articles, a few per article, and caps the total", () => {
@@ -77,8 +91,8 @@ describe("pickArticles", () => {
 });
 
 const articles: ArticleContext[] = [
-  { key: "A1", url: "https://gh.example/disruption (1)/", title: "Disruption [review]", source: "goonhammer", published: "2026-06-12", sections: [{ heading: "Hardest", body: "B" }] },
-  { key: "A2", url: "https://tb.example/th/", title: "T&H", source: "tabletop-battles", published: null, sections: [{ heading: null, body: "C" }] },
+  { key: "A1", url: "https://gh.example/disruption (1)/", title: "Disruption [review]", source: "Goonhammer", published: "2026-06-12", sections: [{ heading: "Hardest", body: "B" }] },
+  { key: "A2", url: "https://tb.example/th/", title: "T&H", source: "Tabletop Battles", published: null, sections: [{ heading: null, body: "C" }] },
 ];
 
 describe("prompt and rendering", () => {
@@ -92,6 +106,9 @@ describe("prompt and rendering", () => {
   it("turns [A#] citations into linked source names and drops unknown keys", () => {
     expect(linkCitations("Hard into Purge [A1, A2]. Also [A7].", articles)).toBe(
       "Hard into Purge ([Goonhammer](https://gh.example/disruption%20%281%29/); [Tabletop Battles](https://tb.example/th/)). Also.",
+    );
+    expect(linkCitations("Both agree [A1 and A2], mostly [A2, and A1].", articles)).toBe(
+      "Both agree ([Goonhammer](https://gh.example/disruption%20%281%29/); [Tabletop Battles](https://tb.example/th/)), mostly ([Tabletop Battles](https://tb.example/th/); [Goonhammer](https://gh.example/disruption%20%281%29/)).",
     );
   });
 
@@ -147,6 +164,14 @@ describe("matchupJob", () => {
     const refused = deps({ ask: async () => { throw new RefusedError("no"); } });
     await matchupJob(job, refused.d);
     expect(refused.edits[0]!.content).not.toContain("asked:");
+  });
+
+  it("answers once, even when the queue delivers the job twice", async () => {
+    const { d, edits, asked } = deps();
+    await matchupJob(job, d);
+    await matchupJob(job, d);
+    expect(asked).toHaveLength(1);
+    expect(edits).toHaveLength(1);
   });
 
   it("does nothing once the interaction token has expired", async () => {

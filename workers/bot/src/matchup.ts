@@ -32,19 +32,16 @@ export function isMatchupInteraction(i: Interaction): boolean {
 export const MATCHUP_FOOTER = "Community opinion from strategy articles, summarised. Not rules: ask for rulings with /rules.";
 const TOKEN_LIFETIME_MS = 14 * 60 * 1000;
 
-/** Display names for indexing/community.ts's source ids. */
-const SOURCE_NAMES: Record<string, string> = { goonhammer: "Goonhammer", "tabletop-battles": "Tabletop Battles" };
-export const sourceName = (id: string) => SOURCE_NAMES[id] ?? id;
-
 // ---- search ----
 
-/** The five dispositions and what members call them. Multi-word names are searched as phrases. */
-const DISPOSITIONS: [string, RegExp][] = [
-  ["take and hold", /\b(?:take\s*(?:and|&|n)\s*hold|t&h|tnh)\b/i],
-  ["disruption", /\bdisrupt(?:ion)?\b/i],
-  ["purge the foe", /\b(?:purge\s+the\s+foe|ptf)\b/i],
-  ["priority assets", /\bpriority\s+assets?\b/i],
-  ["reconnaissance", /\b(?:reconnaissance|recon)\b/i],
+/** The five dispositions, the phrases articles write them as, and what members call them. */
+const DISPOSITIONS: [string[], RegExp][] = [
+  // The tokenizer drops "&", so an article's "Take & Hold" is the phrase "take hold".
+  [["take and hold", "take hold"], /\b(?:take\s*(?:and|&|n)\s*hold|t&h|tnh)\b/i],
+  [["disruption"], /\bdisrupt(?:ion)?\b/i],
+  [["purge the foe"], /\b(?:purge\s+the\s+foe|ptf)\b/i],
+  [["priority assets"], /\bpriority\s+assets?\b/i],
+  [["reconnaissance"], /\b(?:reconnaissance|recon)\b/i],
 ];
 
 const STOPWORDS = new Set((
@@ -57,9 +54,9 @@ const STOPWORDS = new Set((
 export function ftsQuery(question: string): string | null {
   const terms: string[] = [];
   let rest = question.toLowerCase();
-  for (const [name, re] of DISPOSITIONS) {
+  for (const [phrases, re] of DISPOSITIONS) {
     if (re.test(rest)) {
-      terms.push(`"${name}"`);
+      terms.push(...phrases.map((p) => `"${p}"`));
       rest = rest.replace(new RegExp(re.source, "gi"), " ");
     }
   }
@@ -75,6 +72,7 @@ export interface SectionHit {
   url: string;
   n: number;
   title: string;
+  /** The site's name, e.g. Goonhammer. */
   source: string;
   published: string | null;
   heading: string | null;
@@ -86,6 +84,9 @@ export interface CommunityArticles {
   search(query: string, limit: number): Promise<SectionHit[]>;
   /** How many live articles there are; 0 means none have been read yet. */
   count(): Promise<number>;
+  /** Whether this interaction's reply was already posted (a queue message delivered twice). */
+  posted(interactionId: string): Promise<boolean>;
+  markPosted(interactionId: string, at: string): Promise<void>;
 }
 
 export function d1CommunityArticles(db: D1Database): CommunityArticles {
@@ -94,7 +95,7 @@ export function d1CommunityArticles(db: D1Database): CommunityArticles {
       // Title and heading matches count double: a section headed "Disruption" is about Disruption.
       const { results } = await db.prepare(
         `SELECT community_sections.url AS url, community_sections.n AS n, community_sections.heading AS heading,
-                community_sections.body AS body, a.title AS title, a.source AS source, a.published AS published
+                community_sections.body AS body, a.title AS title, a.source_name AS source, a.published AS published
          FROM community_sections JOIN community_articles a ON a.url = community_sections.url
          WHERE community_sections MATCH ?1 AND a.removed_at IS NULL
          ORDER BY bm25(community_sections, 0.0, 0.0, 2.0, 2.0, 1.0) LIMIT ?2`,
@@ -104,6 +105,16 @@ export function d1CommunityArticles(db: D1Database): CommunityArticles {
     async count() {
       const row = await db.prepare("SELECT COUNT(*) AS n FROM community_articles WHERE removed_at IS NULL").first<{ n: number }>();
       return row?.n ?? 0;
+    },
+    async posted(interactionId) {
+      return !!(await db.prepare("SELECT 1 AS x FROM bot_matchups WHERE interaction_id = ?1").bind(interactionId).first());
+    },
+    async markPosted(interactionId, at) {
+      const dayAgo = new Date(Date.parse(at) - 24 * 3600_000).toISOString();
+      await db.batch([
+        db.prepare("INSERT OR IGNORE INTO bot_matchups (interaction_id, posted_at) VALUES (?1, ?2)").bind(interactionId, at),
+        db.prepare("DELETE FROM bot_matchups WHERE posted_at < ?1").bind(dayAgo),
+      ]);
     },
   };
 }
@@ -166,7 +177,7 @@ export function buildMatchupMessage(question: string, articles: ArticleContext[]
   const body = articles.map((a) => {
     const date = a.published ? ` published="${a.published.replace(/[^\d-]/g, "")}"` : "";
     const sections = a.sections.map((s) => `<section>\n${s.heading ? `${inertText(s.heading)}\n` : ""}${inertText(s.body)}\n</section>`).join("\n");
-    return `<article id="${a.key}" source="${sourceName(a.source).replace(/[^\w .-]/g, "")}"${date}>\n${inertText(a.title)}\n${sections}\n</article>`;
+    return `<article id="${a.key}" source="${a.source.replace(/[^\w .-]/g, "")}"${date}>\n${inertText(a.title)}\n${sections}\n</article>`;
   }).join("\n\n");
   return `<articles>\n${body}\n</articles>\n\n<question>\n${inertText(question)}\n</question>`;
 }
@@ -206,7 +217,8 @@ export async function askMatchup(client: Anthropic, question: string, articles: 
 
 // ---- rendering ----
 
-const CITATION_RUN = /( *)\[\s*(A\d+(?:\s*[,;&]\s*A\d+)*)\s*\]/g;
+const SEPARATOR = String.raw`\s*(?:,?\s+and|[,;&])\s*`;
+const CITATION_RUN = new RegExp(String.raw`( *)\[\s*(A\d+(?:${SEPARATOR}A\d+)*)\s*\]`, "g");
 const EMBED_COLOR = 0x2e8b57;
 
 /** Escapes text going inside a Markdown link's label. */
@@ -216,9 +228,9 @@ const label = (s: string, max: number) => truncate(s.replace(/[[\]\\]/g, ""), ma
 export function linkCitations(text: string, articles: ArticleContext[]): string {
   const byKey = new Map(articles.map((a) => [a.key, a]));
   return text.replace(CITATION_RUN, (_, spaces: string, keys: string) => {
-    const links = [...new Set(keys.split(/\s*[,;&]\s*/))].flatMap((k) => {
+    const links = [...new Set(keys.split(new RegExp(SEPARATOR)))].flatMap((k) => {
       const a = byKey.get(k);
-      return a ? [`[${label(sourceName(a.source), 40)}](${linkUrl(a.url)})`] : [];
+      return a ? [`[${label(a.source, 40)}](${linkUrl(a.url)})`] : [];
     });
     return links.length ? `${spaces ? " " : ""}(${links.join("; ")})` : "";
   });
@@ -226,7 +238,7 @@ export function linkCitations(text: string, articles: ArticleContext[]): string 
 
 export function articleLine(a: ArticleContext): string {
   const date = a.published ? ` (${a.published})` : "";
-  return `[${label(`${sourceName(a.source)}: ${a.title}`, 150)}](${linkUrl(a.url)})${date}`;
+  return `[${label(`${a.source}: ${a.title}`, 150)}](${linkUrl(a.url)})${date}`;
 }
 
 export function renderMatchup(answer: MatchupAnswer, articles: ArticleContext[]): DiscordMessageBody {
@@ -284,6 +296,8 @@ export async function matchupJob(job: MatchupJob, deps: MatchupDeps): Promise<vo
     console.error(JSON.stringify({ event: "matchup_expired", interaction: id }));
     return;
   }
+  // Queues deliver at least once: a reply already posted is left as it is.
+  if (await deps.articles.posted(id).catch(() => false)) return;
   let body: DiscordMessageBody;
   let refused = false;
   try {
@@ -302,6 +316,8 @@ export async function matchupJob(job: MatchupJob, deps: MatchupDeps): Promise<vo
   }
   try {
     await deps.editOriginal(job.applicationId, job.token, refused ? body : withQuestion(body, job.userId, question));
+    await deps.articles.markPosted(id, new Date(deps.nowMs()).toISOString())
+      .catch((err) => console.error(JSON.stringify({ event: "matchup_mark_failed", interaction: id, error: String(err) })));
   } catch (err) {
     console.error(JSON.stringify({ event: "matchup_edit_failed", interaction: id, error: String(err) }));
     await deps.editOriginal(job.applicationId, job.token, renderError("please try again in a minute."))

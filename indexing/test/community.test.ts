@@ -111,8 +111,10 @@ describe("readSource", () => {
       "https://www.example-hammer.com/wp-json/wp/v2/tags?slug=force-dispositions": { body: [{ id: 7 }] },
       "https://www.example-hammer.com/wp-json/wp/v2/posts?tags=7&": { body: [post("https://www.example-hammer.com/a/", "A"), post("https://www.example-hammer.com/a/", "A again")] },
     });
-    const articles = await readSource(get, GH);
+    const { articles, truncated } = await readSource(get, GH);
     expect(articles.map((a) => a.title)).toEqual(["A"]);
+    expect(articles[0]!.sourceName).toBe("Hammer Site");
+    expect(truncated).toBe(false);
     expect(get.urls[0]).toBe("https://www.example-hammer.com/robots.txt");
   });
 
@@ -122,13 +124,42 @@ describe("readSource", () => {
         body: [post("https://www.example-battles.com/d/", "Force Disposition Review: Disruption"), post("https://www.example-battles.com/x/", "Painting tips")],
       },
     });
-    expect((await readSource(get, TB)).map((a) => a.title)).toEqual(["Force Disposition Review: Disruption"]);
+    expect((await readSource(get, TB)).articles.map((a) => a.title)).toEqual(["Force Disposition Review: Disruption"]);
   });
 
   it("refuses when robots.txt disallows the API or is unreachable", async () => {
     await expect(readSource(site({ "https://www.example-hammer.com/robots.txt": { body: "User-agent: *\nDisallow: /wp-json/" } }), GH))
       .rejects.toThrow(/robots.txt disallows/);
     await expect(readSource(site({ "https://www.example-hammer.com/robots.txt": { status: 503, body: "" } }), GH)).rejects.toThrow(/HTTP 503/);
+  });
+
+  it("pages through the listing, stopping at a short page, WordPress's 400 past the end, or the cap", async () => {
+    const posts = (from: number, n: number) => Array.from({ length: n }, (_, i) => post(`https://www.example-battles.com/d${from + i}/`, `Disposition ${from + i}`));
+    const two = site({
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=1": { body: posts(0, 10) },
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=2": { body: posts(10, 3) },
+    });
+    expect((await readSource(two, TB)).articles).toHaveLength(13);
+    const exact = site({
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=1": { body: posts(0, 10) },
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=2": { status: 400, body: { code: "rest_post_invalid_page_number" } },
+    });
+    expect((await readSource(exact, TB)).articles).toHaveLength(10);
+    const endless = site({ "https://www.example-battles.com/wp-json/wp/v2/posts?search": { body: [] } });
+    let n = 0;
+    const many: Get = async (url) => (url.includes("/posts?") ? { status: 200, body: JSON.stringify(posts(n++ * 10, 10)), finalUrl: url } : endless(url));
+    const capped = await readSource(many, TB);
+    expect(capped.articles).toHaveLength(50);
+    expect(capped.truncated).toBe(true);
+  });
+
+  it("keeps a plain-permalink post id but drops tracking parameters", () => {
+    expect(toArticle(GH, post("https://www.example-hammer.com/?p=101&utm_source=x", "Disruption"))!.url).toBe("https://www.example-hammer.com/?p=101");
+  });
+
+  it("never puts the response body in a JSON error", async () => {
+    const get = site({ "https://www.example-battles.com/wp-json/wp/v2/posts": { body: '[{"content":"<p>secret article text' } });
+    await expect(readSource(get, TB)).rejects.toThrow("Battles Site returned invalid JSON (35 characters)");
   });
 
   it("refuses a listing redirected to another site, and a missing tag", async () => {
@@ -145,6 +176,13 @@ describe("checkCommunity with the D1 store", () => {
     "https://www.example-battles.com/wp-json/wp/v2/posts": { body: titles.map((t) => post(`https://www.example-battles.com/${t.replace(/\W+/g, "-").toLowerCase()}/`, t)) },
   });
   const at = (iso: string) => () => new Date(iso);
+  const listingOf = (posts: unknown[]) => site({ "https://www.example-battles.com/wp-json/wp/v2/posts": { body: posts } });
+  /** A listing that goes on past the cap: every page is full, and repeats the given posts. */
+  const cappedListing = (posts: unknown[]): Get => async (url) => {
+    const page = Number(/page=(\d+)$/.exec(url)?.[1] ?? 1);
+    const filler = Array.from({ length: 10 - posts.length }, () => posts[0]);
+    return { status: 200, body: JSON.stringify(page === 1 ? [...posts, ...filler] : Array.from({ length: 10 }, () => posts[0])), finalUrl: url };
+  };
 
   it("saves articles and their sections, searchable with full-text search", async () => {
     const cf = db();
@@ -179,6 +217,33 @@ describe("checkCommunity with the D1 store", () => {
     const empty = await checkCommunity(store, { get: listing([]), sources: [TB], now: at("2026-12-01T05:00:00Z") });
     expect(empty.checked[0]).toEqual({ source: "Battles Site", articles: 0, changed: 0, removed: 0 });
     expect(cf.db.prepare("SELECT COUNT(*) AS n FROM community_articles WHERE removed_at IS NULL").get()).toEqual({ n: 8 });
+  });
+
+  it("doesn't remove articles that only fell off the end of a capped listing", async () => {
+    const cf = db();
+    const store = restCommunityStore(cf);
+    const dated = (i: number, day: string) => post(`https://www.example-battles.com/d${i}/`, `Disposition ${i}`, { date_gmt: `${day}T10:00:00` });
+    // Five articles, then a capped listing of the newest three (and one new one): the oldest two weren't read.
+    await checkCommunity(store, { get: listingOf([dated(1, "2026-06-01"), dated(2, "2026-06-02"), dated(3, "2026-06-03"), dated(4, "2026-06-04"), dated(5, "2026-06-05")]), sources: [TB], now: at("2026-11-28T05:00:00Z") });
+    const removed: unknown[] = [];
+    const watched = { ...store, removeOthers: (...args: Parameters<typeof store.removeOthers>) => { removed.push(args[4]); return store.removeOthers(...args); } };
+    const r = await checkCommunity(watched, { get: cappedListing([dated(6, "2026-06-06"), dated(5, "2026-06-05"), dated(3, "2026-06-03")]), sources: [TB], now: at("2026-11-29T05:00:00Z") });
+    expect(removed).toEqual(["2026-06-03"]);
+    expect(r.checked[0]!.removed).toBe(1); // only d4, which is newer than the oldest listed
+    expect(cf.db.prepare("SELECT url FROM community_articles WHERE removed_at IS NOT NULL").all().map((x) => x.url)).toEqual(["https://www.example-battles.com/d4/"]);
+  });
+
+  it("marks an article removed before dropping its sections, so a failed delete heals when it comes back", async () => {
+    const cf = db();
+    const store = restCommunityStore(cf);
+    await checkCommunity(store, { get: listing(["Disposition A", "Disposition B"]), sources: [TB], now: at("2026-11-28T05:00:00Z") });
+    const failing = { ...cf, query: async <Row>(sql: string, params?: unknown[]) => {
+      if (sql.startsWith("DELETE FROM community_sections") && String(params?.[0]).includes("disposition-b")) throw new Error("D1 down");
+      return cf.query<Row>(sql, params);
+    } };
+    await checkCommunity(restCommunityStore(failing), { get: listing(["Disposition A"]), sources: [TB], now: at("2026-11-29T05:00:00Z") });
+    await checkCommunity(store, { get: listing(["Disposition A", "Disposition B"]), sources: [TB], now: at("2026-11-30T05:00:00Z") });
+    expect(cf.db.prepare("SELECT COUNT(*) AS n FROM community_sections WHERE url LIKE '%disposition-b/'").get()).toEqual({ n: 3 });
   });
 
   it("records a failed source so it isn't retried until tomorrow, and carries on with the next", async () => {
