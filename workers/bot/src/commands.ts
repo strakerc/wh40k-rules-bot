@@ -6,6 +6,7 @@ export const ROSTER_COMMAND = "roster";
 export const ME_COMMAND = "me";
 export const GLOSSARY_COMMAND = "glossary";
 export const LORE_COMMAND = "lore";
+export const MATCHUP_COMMAND = "matchup";
 
 const SUB = 1, STRING = 3, INTEGER = 4, USER = 6;
 const member = { name: "member", description: "The server member", type: USER, required: true };
@@ -44,6 +45,15 @@ export const commands = [
     description: "Ask about 40k background: the Chaos Gods, old army feuds (story, never rules)",
     options: [
       { name: "question", description: "e.g. Why do Khorne and Slaanesh hate each other?", type: STRING, required: true, max_length: 300 },
+      { name: "private", description: "Only show the answer to you", type: 5, required: false },
+    ],
+  },
+  {
+    name: MATCHUP_COMMAND,
+    type: 1,
+    description: "Community opinion on Force Disposition matchups, from strategy articles (opinion, not rules)",
+    options: [
+      { name: "question", description: "e.g. What are the hardest matchups for Disruption?", type: STRING, required: true, max_length: 300 },
       { name: "private", description: "Only show the answer to you", type: 5, required: false },
     ],
   },

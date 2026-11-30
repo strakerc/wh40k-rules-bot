@@ -26,6 +26,7 @@ import { Glossary } from "./glossary";
 import { glossaryInteraction, isGlossaryInteraction } from "./glossaryCommand";
 import { toEntry, type GlossaryStore } from "./glossaryStore";
 import { isLoreInteraction, loreInteraction } from "./loreCommand";
+import { isMatchupInteraction, matchupCommand, type MatchupJob } from "./matchup";
 import { isRosterInteraction, rosterInteraction } from "./roster";
 import type { SourceRef, Store } from "./store";
 
@@ -51,8 +52,8 @@ export interface Deps {
   search: Search;
   ask(question: string, ctx: Context): Promise<Answer>;
   editOriginal(applicationId: string, token: string, body: DiscordMessageBody): Promise<{ id: string }>;
-  /** Answering can take longer than waitUntil allows, so it goes through a queue. */
-  enqueueAnswer(job: AnswerJob): Promise<void>;
+  /** Answering can take longer than waitUntil allows, so it goes through a queue. /matchup questions too. */
+  enqueueAnswer(job: AnswerJob | MatchupJob): Promise<void>;
   /** Run short work after the response is sent (ctx.waitUntil in the Worker). */
   defer(work: Promise<unknown>): void;
   now(): string;
@@ -84,6 +85,7 @@ export async function handle(i: Interaction, deps: Deps): Promise<Response> {
   }
   if (isGlossaryInteraction(i)) return glossaryInteraction(i, deps);
   if (isLoreInteraction(i)) return loreInteraction(i, deps);
+  if (isMatchupInteraction(i)) return matchupCommand(i, (job) => deps.enqueueAnswer(job), deps.nowMs);
   switch (i.type) {
     case InteractionType.PING:
       return json({ type: ResponseType.PONG });

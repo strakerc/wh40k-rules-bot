@@ -5,6 +5,7 @@ import { Cloudflare } from "./cloudflare";
 import { pdfLoader, r2Archive, restCardStore, restDeps, restJobStore } from "./deps";
 import { CATEGORY as FP_CATEGORY, updatesAndFaqPages, keptWhole } from "./factionPacks";
 import { CATEGORY as RI_CATEGORY, cardLoader, checkRapidIngress, type Card } from "./rapidIngress";
+import { checkCommunity, communitySummary, restCommunityStore } from "./community";
 import { dailyCapFrom, restLedger } from "./embeddingBudget";
 import { runIndexing, summary } from "./run";
 import { CATEGORY as WP_CATEGORY } from "./wahapedia";
@@ -52,6 +53,17 @@ else try {
 } catch (err) {
   warn(`Rapid Ingress check failed: ${err instanceof Error ? err.message : String(err)}`);
 }
+// Community matchup articles for /matchup (at most daily). Searched as text, never embedded, so they use none of
+// the daily embedding cap. A failure here never stops the rules PDFs.
+let community = "";
+if (process.env.COMMUNITY_ARTICLES !== "on") community = "- Community matchup articles: switched off\n";
+else try {
+  const r = await checkCommunity(restCommunityStore(cf), { force: force === "all", log: (line) => console.log(oneLine(line)) });
+  community = communitySummary(r);
+  for (const f of r.failed) warn(`Community articles failed: ${f}`);
+} catch (err) {
+  warn(`Community articles check failed: ${err instanceof Error ? err.message : String(err)}`);
+}
 const openPdf = pdfLoader({ archive: r2Archive(cf, warn), warn });
 const openCard = cardLoader(cards);
 // Faction packs are out of date apart from their Rules Updates and FAQs (see factionPacks.ts).
@@ -67,7 +79,7 @@ const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category
   log: (line) => console.log(oneLine(line)),
 });
 
-const md = summary(report, cf.requests) + missions + (warnings.length ? `\n### Warnings\n${warnings.map((w) => `- ${w}`).join("\n")}\n` : "");
+const md = summary(report, cf.requests) + missions + community + (warnings.length ? `\n### Warnings\n${warnings.map((w) => `- ${w}`).join("\n")}\n` : "");
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
 else console.log(md);
 // A failed document is retried next run; only fail the workflow when nothing worked at all.

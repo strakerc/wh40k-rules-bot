@@ -53,6 +53,8 @@ jobs:
           # Mission summaries from rapidingress.com (indexing/rapidIngress.ts). On since the ingest
           # Worker that ignores them in the GW feed comparison was deployed (2026-11-28).
           RAPID_INGRESS: "on"
+          # Community matchup articles for /matchup (indexing/community.ts): searched as text, not embedded.
+          COMMUNITY_ARTICLES: "on"
       # GitHub turns off scheduled workflows after 60 days without repo activity.
       # Re-enabling it on every run keeps the schedule alive.
       - name: Keep the schedule alive
