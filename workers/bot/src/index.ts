@@ -5,6 +5,7 @@ import { editOriginal, verifySignature, type Interaction } from "./discord";
 import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
 import { botApi } from "./botApi";
 import { d1FollowupStore, followupJob, isFollowupJob, type FollowupJob } from "./followups";
+import { isMatchupJob, matchupDeps, matchupJob, type MatchupJob } from "./matchup";
 import { cloudflareSearch } from "./retrieve";
 import { cronPlan, runScheduled } from "./scheduled";
 import { d1Store } from "./store";
@@ -34,8 +35,8 @@ export interface Env {
   CF_VERSION_METADATA?: { id: string; timestamp?: string };
 }
 
-/** The answers queue carries /rules questions and follow-ups to corrected answers. */
-export type QueueJob = AnswerJob | FollowupJob;
+/** The answers queue carries /rules and /matchup questions and follow-ups to corrected answers. */
+export type QueueJob = AnswerJob | FollowupJob | MatchupJob;
 
 const MAX_BODY_BYTES = 64 * 1024;
 /**
@@ -113,7 +114,7 @@ export default {
   },
 
 
-  // Answers /rules questions and writes follow-ups. One message per batch so nobody waits on someone else's question.
+  // Answers /rules and /matchup questions and writes follow-ups. One message per batch so nobody waits on someone else's question.
   async queue(batch, env, ctx): Promise<void> {
     const d = deps(env, ctx);
     for (const msg of batch.messages) {
@@ -136,6 +137,9 @@ export default {
             now: d.now,
           }); // never throws; a failure is recorded and retried by the cron
         }
+      } else if (isMatchupJob(job)) {
+        const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
+        await matchupJob(job, matchupDeps(env.DB, client, env.CLAUDE_MODEL || DEFAULT_MODEL, d.editOriginal)); // never throws
       } else {
         await answerJob(job, d); // never throws; failures are posted to Discord
       }

@@ -46,6 +46,14 @@ The repo and its Actions logs are public, so the script logs only titles and cou
 
 Games Workshop's mission deck isn't among the free downloads, so missions, matchups, layouts and secondaries come from the summaries at [Rapid Ingress](https://rapidingress.com/40k-missions) (not affiliated with GW; its pages say they are a summary, not the card text). The indexing workflow reads the missions page and each card page at most once a day, one request a second, as robots.txt allows. Each card becomes a `documents` row with category `rapid-ingress` (id `ri::<slug>`, `url` the card page) and is re-indexed only when its text changes. Answers cite it as "Rapid Ingress summary" with the link, and the bot should prefer official rules where both apply. The ingest Worker ignores these rows when it compares the GW feed.
 
+## Disposition matchups (/matchup, community opinion)
+
+`/matchup` answers strategy questions such as "what are the hardest matchups for Disruption?" from community articles: [Goonhammer](https://www.goonhammer.com/tag/force-dispositions/)'s Force Dispositions articles and [Tabletop Battles](https://www.tabletopbattles.com/)' Force Disposition reviews. Every answer is labelled "Community opinion (not rules)" and links the articles it used. It never reads the rules index, and `/rules` never reads these articles.
+
+- `indexing/community.ts`, run by the rules indexing workflow, reads each site's public WordPress API at most once a day, one request a second, only where robots.txt allows. Adding a source is one line in its `SOURCES`.
+- Articles are split at their headings into `community_articles` and the full-text table `community_sections` (migration 0005). They are searched with SQLite FTS5, not embedded, so they use none of the daily Workers AI allowance.
+- The articles are their authors' copyright: their text lives only in D1, never in this repo or its logs, and answers summarise them in a few sentences with links.
+
 ## Faction rules and missions (Wahapedia)
 
 The faction packs on the downloads page are out of date (Chaos Daemons excepted), so army rules, detachments (rules, enhancements, stratagems), datasheets and the Chapter Approved mission deck come from [Wahapedia](https://wahapedia.ru/wh40k11ed/) instead. The faction packs' Rules Updates and FAQs are still indexed from Games Workshop, and **official documents always win** where they disagree with Wahapedia.
