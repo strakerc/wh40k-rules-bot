@@ -5,6 +5,7 @@ import { Cloudflare } from "./cloudflare";
 import { pdfLoader, r2Archive, restCardStore, restDeps, restJobStore } from "./deps";
 import { CATEGORY as FP_CATEGORY, updatesAndFaqPages, keptWhole } from "./factionPacks";
 import { CATEGORY as RI_CATEGORY, cardLoader, checkRapidIngress, type Card } from "./rapidIngress";
+import { dailyCapFrom, restLedger } from "./embeddingBudget";
 import { runIndexing, summary } from "./run";
 import { CATEGORY as WP_CATEGORY } from "./wahapedia";
 
@@ -16,6 +17,8 @@ function required(name: string): string {
 
 const budget = Number(process.env.CHUNK_BUDGET || "850");
 if (!Number.isSafeInteger(budget) || budget <= 0) throw new Error("CHUNK_BUDGET must be a positive whole number");
+// Shared with the other indexing workflow: both together stay under Workers AI's free daily allowance.
+const dailyCap = dailyCapFrom(process.env.DAILY_CHUNK_CAP);
 const force = process.env.FORCE?.trim() || undefined;
 if (force && force !== "all" && force !== "faction-packs" && !/^(entry::[0-9a-f-]+::[a-z]+|ri::[a-z0-9-]+)$/i.test(force)) throw new Error("FORCE must be \"all\", \"faction-packs\" or a document id");
 
@@ -59,6 +62,7 @@ const open: Parameters<typeof restDeps>[1] = async (doc) =>
 
 const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category: WP_CATEGORY, only: false }), {
   chunkBudget: budget,
+  dailyCap: { ledger: restLedger(cf), cap: dailyCap },
   force,
   log: (line) => console.log(oneLine(line)),
 });
