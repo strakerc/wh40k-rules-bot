@@ -4,6 +4,7 @@ import { handleAnnounce } from "./announce";
 import { editOriginal, verifySignature, type Interaction } from "./discord";
 import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
 import { botApi } from "./botApi";
+import { d1DispatchStore, dispatchWahapediaRefresh } from "./dispatch";
 import { d1FollowupStore, followupJob, isFollowupJob, type FollowupJob } from "./followups";
 import { isMatchupJob, matchupDeps, matchupJob, type MatchupJob } from "./matchup";
 import { cloudflareSearch } from "./retrieve";
@@ -32,6 +33,11 @@ export interface Env {
   /** Who built the bot; the announcements tease them by default. */
   BUILDER_NAME?: string;
   DISCORD_APPLICATION_ID?: string;
+  /**
+   * Optional: a GitHub token that may start workflows in strakerc/wh40k-rules-data (Actions: write). The cron
+   * uses it to start the nightly Wahapedia refresh. Without it, the refresh only runs when started by hand.
+   */
+  GITHUB_DISPATCH_TOKEN?: string;
   CF_VERSION_METADATA?: { id: string; timestamp?: string };
 }
 
@@ -150,10 +156,19 @@ export default {
   // Every 15 minutes, also: announce changes that just went live; on the runs without the roster sync, pick up
   // callbacks from public chat.
   // Every 30 minutes, first: keep the slash commands registered and the roster in step with the server.
+  // Once a day, on the first run at or after 04:20 UTC without the 15-minute jobs (so it fits the invocation's
+  // request and query limits): start the Wahapedia refresh in the data repo.
   // Awaited rather than passed to waitUntil, so the run gets a cron trigger's full time limit.
   async scheduled(event, env): Promise<void> {
     const plan = cronPlan(event.scheduledTime);
     const sync = plan.sync ? () => scheduledSync(syncDeps(env)) : undefined;
-    await runScheduled(env, sync, { full: plan.full }).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) })));
+    // Side by side, so a slow GitHub never holds up the jobs; each logs its own failures and never throws.
+    await Promise.all([
+      plan.full
+        ? undefined
+        : dispatchWahapediaRefresh({ token: env.GITHUB_DISPATCH_TOKEN, store: d1DispatchStore(env.DB), scheduledTimeMs: event.scheduledTime })
+          .catch((err) => console.error(JSON.stringify({ event: "wahapedia_dispatch_failed", error: String(err) }))),
+      runScheduled(env, sync, { full: plan.full }).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) }))),
+    ]);
   },
 } satisfies ExportedHandler<Env, QueueJob>;

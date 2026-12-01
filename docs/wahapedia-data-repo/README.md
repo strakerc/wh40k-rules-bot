@@ -6,7 +6,7 @@ The [wh40k-rules-bot](https://github.com/strakerc/wh40k-rules-bot) Discord bot s
 
 - `data/docs/` holds one Markdown file per document (`<faction>/army-rules.md`, `<faction>/detachments/…`, `<faction>/units/…`, `missions/…`). The git history shows every change.
 - `data/manifest.json` records each document's version, when that text first appeared, and the GW errata date Wahapedia says it includes.
-- `.github/workflows/refresh.yml` runs twice a day: it checks Wahapedia at most once a day (two small requests, then about twenty files only if the export changed), updates the bot's search index, and commits what changed.
+- `.github/workflows/refresh.yml` is started every night at about 04:20 UTC by the bot's cron (GitHub never fires its own schedule here; see "Nightly Wahapedia refresh" in the bot's `workers/bot/README.md`), and can be started by hand from the Actions tab. It checks Wahapedia at most once a day (two small requests, then about twenty files only if the export changed), updates the bot's search index, and commits what changed.
 
 Don't edit the files by hand: the next refresh overwrites them. The code lives in the bot repo (`indexing/wahapedia*.ts`); this repo only holds data and the workflow.
 

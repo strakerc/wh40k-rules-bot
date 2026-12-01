@@ -8,8 +8,11 @@ name: Refresh Wahapedia rules
 # uses: D1 Edit, Vectorize Edit, Workers AI Read, Workers R2 Storage Edit).
 on:
   schedule:
-    # Twice a day: Wahapedia is checked at most daily, and the second run carries on
-    # indexing whatever the first left for lack of embedding budget.
+    # GitHub never fires this schedule here, so the bot's cron starts the workflow once a day at
+    # about 04:20 UTC instead (GITHUB_DISPATCH_TOKEN; see "Nightly Wahapedia refresh" in the bot
+    # repo's workers/bot/README.md). Start it by hand to catch up an indexing backlog faster.
+    # The schedule is left in case GitHub starts firing it again: an extra run is harmless, since
+    # Wahapedia is checked at most once a day and the concurrency group queues overlapping runs.
     - cron: "20 4,16 * * *"
   workflow_dispatch:
     inputs:
@@ -75,7 +78,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -q -m "Wahapedia refresh $(date -u +%Y-%m-%d)"
           git push
-      # GitHub turns off scheduled workflows after 60 days without repo activity.
+      # GitHub turns off scheduled workflows after 60 days without repo activity. Only runs if the
+      # schedule fires; the bot's daily start doesn't need it.
       - name: Keep the schedule alive
         if: always() && github.event_name == 'schedule'
         run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/refresh.yml/enable"
