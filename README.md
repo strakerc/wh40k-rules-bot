@@ -48,11 +48,12 @@ Games Workshop's mission deck isn't among the free downloads, so missions, match
 
 ## Disposition matchups (/matchup, community opinion)
 
-`/matchup` answers strategy questions such as "what are the hardest matchups for Disruption?" from community articles: [Goonhammer](https://www.goonhammer.com/tag/force-dispositions/)'s Force Dispositions articles and [Tabletop Battles](https://www.tabletopbattles.com/)' Force Disposition reviews. Every answer is labelled "Community opinion (not rules)" and links the articles it used. It never reads the rules index, and `/rules` never reads these articles.
+`/matchup` answers strategy questions such as "what are the hardest matchups for Disruption?" from community opinion. Every answer is labelled "Community opinion (not rules)" and links the articles it used. It never reads the rules index, and `/rules` never reads these articles.
 
-- `indexing/community.ts`, run by the rules indexing workflow, reads each site's public WordPress API at most once a day, one request a second, only where robots.txt allows. Adding a source is one line in its `SOURCES`.
-- Articles are split at their headings into `community_articles` and the full-text table `community_sections` (migration 0005). They are searched with SQLite FTS5, not embedded, so they use none of the daily Workers AI allowance.
-- The articles are their authors' copyright: their text lives only in D1, never in this repo or its logs, and answers summarise them in a few sentences with links.
+- **Hand-written notes.** [Tabletop Battles](https://www.tabletopbattles.com/tag/force-dispositions/) (Goonhammer until 2026) wrote the main Force Disposition reviews, rating every matchup out of 5, but its site turns automated readers away. So `workers/bot/src/matchupNotes.ts` holds short notes in our own words on each review's ratings and reasons, plus its beginner's guide, with links. Fixes or new reviews go through a normal PR.
+- **Fetched articles.** `indexing/community.ts`, run by the rules indexing workflow, reads each site in its `SOURCES` (Frontline Gaming, Spikey Bits, and Tabletop Battles in case it lets us in) through the public WordPress API, searching post titles for "disposition". Each site is read at most once a day, one request a second or slower if robots.txt sets a Crawl-delay, and only where robots.txt allows. A site that refuses is recorded in `community_checks` and asked again the next day. Adding a source is one line.
+- Fetched articles are split at their headings into `community_articles` and the full-text table `community_sections` (migration 0005). They are searched with SQLite FTS5, not embedded, so they use none of the daily Workers AI allowance. Notes and fetched sections go to Claude together, the notes first.
+- The articles are their authors' copyright: fetched text lives only in D1, never in this repo or its logs, the notes are brief paraphrases, and answers summarise in a few sentences with links.
 
 ## Faction rules and missions (Wahapedia)
 

@@ -1,11 +1,14 @@
-// Community strategy articles on how the 11th edition Force Dispositions match up (Goonhammer, Tabletop Battles), for
-// /matchup. These are opinion, never rules: they go into their own tables (migrations/0005_community_articles.sql),
+// Community strategy articles on how the 11th edition Force Dispositions match up (Tabletop Battles, Frontline Gaming,
+// Spikey Bits), for /matchup. These are opinion, never rules: they go into their own tables (migrations/0005_community_articles.sql),
 // split at their headings for full-text search, and are never embedded, so /rules can't find them and they use none
 // of the Workers AI allowance.
 //
-// Both sites run WordPress, so their public REST API lists the articles with their HTML in one or two requests. Each
-// source is checked at most daily, one request a second, and only if its robots.txt allows the API path. Articles are
-// read for search only; answers summarise them in a few sentences and link the article.
+// The sites run WordPress, so their public REST API lists the articles with their HTML in a few requests. Each source
+// is checked at most daily, one request a second (or slower if robots.txt asks), and only if its robots.txt allows the
+// API path. Articles are read for search only; answers summarise them in a few sentences and link the article.
+//
+// Tabletop Battles (Goonhammer until 2026) answers automated requests with a bot check (HTTP 202), so its reviews are
+// also summarised by hand in workers/bot/src/matchupNotes.ts; it stays listed here in case it lets us in later.
 //
 // The index workflow's logs are public: log titles and counts only, never article text.
 
@@ -21,17 +24,17 @@ export interface CommunitySource {
   base: string;
   /** A WordPress tag slug: every article with this tag. */
   tag?: string;
-  /** Or a WordPress search, keeping only titles that match titleFilter. */
+  /** Or a WordPress search of post titles, keeping only titles that match titleFilter. */
   search?: string;
   titleFilter?: RegExp;
 }
 
+const DISPOSITION_TITLE = /\bdispositions?\b/i;
+
 export const SOURCES: CommunitySource[] = [
-  { id: "goonhammer", name: "Goonhammer", base: "https://www.goonhammer.com", tag: "force-dispositions" },
-  {
-    id: "tabletop-battles", name: "Tabletop Battles", base: "https://www.tabletopbattles.com",
-    search: "force disposition", titleFilter: /disposition/i,
-  },
+  { id: "tabletop-battles", name: "Tabletop Battles", base: "https://www.tabletopbattles.com", search: "disposition", titleFilter: DISPOSITION_TITLE },
+  { id: "frontline-gaming", name: "Frontline Gaming", base: "https://frontlinegaming.org", search: "disposition", titleFilter: DISPOSITION_TITLE },
+  { id: "spikey-bits", name: "Spikey Bits", base: "https://spikeybits.com", search: "disposition", titleFilter: DISPOSITION_TITLE },
 ];
 
 export const USER_AGENT = "wh40k-rules-bot (+https://github.com/strakerc/wh40k-rules-bot)";
@@ -48,6 +51,8 @@ const MIN_SECTION_CHARS = 40;
 /** A listing this short after a full one means the site changed, not that most articles went. */
 const MAX_REMOVED_SHARE = 0.5;
 export const MAX_RESPONSE_BYTES = 5_000_000;
+/** The longest Crawl-delay we honour; a site asking for more is read at this pace. */
+export const MAX_CRAWL_DELAY_S = 30;
 
 export interface Section {
   heading: string | null;
@@ -71,7 +76,32 @@ export interface Article {
  * Disallow wins, Allow on a tie (RFC 9309). `*` and `$` in rules are supported.
  */
 export function robotsAllows(robots: string, path: string): boolean {
-  const groups: { agents: string[]; rules: { allow: boolean; pattern: string }[] }[] = [];
+  let best: { allow: boolean; length: number } | null = null;
+  for (const r of ourGroups(robots).flatMap((g) => g.rules)) {
+    const anchored = r.pattern.endsWith("$");
+    const body = anchored ? r.pattern.slice(0, -1) : r.pattern;
+    const re = new RegExp(`^${body.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}${anchored ? "$" : ""}`);
+    if (!re.test(path)) continue;
+    if (!best || r.pattern.length > best.length || (r.pattern.length === best.length && r.allow)) best = { allow: r.allow, length: r.pattern.length };
+  }
+  return best?.allow ?? true;
+}
+
+/** Seconds robots.txt asks us to wait between requests (Crawl-delay, not in RFC 9309 but widely used), if any. */
+export function crawlDelay(robots: string): number {
+  const delays = ourGroups(robots).map((g) => g.delay).filter((d): d is number => d !== null);
+  return delays.length ? Math.min(MAX_CRAWL_DELAY_S, Math.max(...delays)) : 0;
+}
+
+interface RobotsGroup {
+  agents: string[];
+  rules: { allow: boolean; pattern: string }[];
+  delay: number | null;
+}
+
+/** The robots.txt groups that apply to us: those naming our product token, else the "*" ones. */
+function ourGroups(robots: string): RobotsGroup[] {
+  const groups: RobotsGroup[] = [];
   let current: (typeof groups)[number] | null = null;
   let lastWasAgent = false;
   for (const raw of robots.split(/\r?\n/)) {
@@ -81,7 +111,7 @@ export function robotsAllows(robots: string, path: string): boolean {
     const key = m[1]!.toLowerCase();
     const value = m[2]!.trim();
     if (key === "user-agent") {
-      if (!current || !lastWasAgent) groups.push((current = { agents: [], rules: [] }));
+      if (!current || !lastWasAgent) groups.push((current = { agents: [], rules: [], delay: null }));
       current.agents.push(value.toLowerCase());
       lastWasAgent = true;
     } else if ((key === "allow" || key === "disallow") && current) {
@@ -89,19 +119,12 @@ export function robotsAllows(robots: string, path: string): boolean {
       if (value) current.rules.push({ allow: key === "allow", pattern: value });
     } else {
       lastWasAgent = false;
+      const seconds = Number(value);
+      if (key === "crawl-delay" && current && value && Number.isFinite(seconds) && seconds >= 0) current.delay = seconds;
     }
   }
   const ours = groups.filter((g) => g.agents.includes(ROBOTS_TOKEN));
-  const rules = (ours.length ? ours : groups.filter((g) => g.agents.includes("*"))).flatMap((g) => g.rules);
-  let best: { allow: boolean; length: number } | null = null;
-  for (const r of rules) {
-    const anchored = r.pattern.endsWith("$");
-    const body = anchored ? r.pattern.slice(0, -1) : r.pattern;
-    const re = new RegExp(`^${body.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}${anchored ? "$" : ""}`);
-    if (!re.test(path)) continue;
-    if (!best || r.pattern.length > best.length || (r.pattern.length === best.length && r.allow)) best = { allow: r.allow, length: r.pattern.length };
-  }
-  return best?.allow ?? true;
+  return ours.length ? ours : groups.filter((g) => g.agents.includes("*"));
 }
 
 // ---- parsing ----
@@ -200,7 +223,8 @@ export function toArticle(source: CommunitySource, post: WpPost): Article | null
 
 // ---- fetching ----
 
-export type Get = (url: string) => Promise<{ status: number; body: string; finalUrl: string }>;
+/** Fetches a URL, at least `gapMs` (default a second) after the previous request. */
+export type Get = (url: string, gapMs?: number) => Promise<{ status: number; body: string; finalUrl: string }>;
 
 /** A response body as text, refusing to read past `max` bytes. */
 async function cappedText(res: Response, url: string, max: number): Promise<string> {
@@ -228,11 +252,11 @@ async function cappedText(res: Response, url: string, max: number): Promise<stri
   return new TextDecoder().decode(all);
 }
 
-/** One polite request: our user agent, a timeout, a size cap, and at least a second since the last one. */
+/** One polite request: our user agent, a timeout, a size cap, and at least a second (or `gapMs`) since the last one. */
 export function politeGet(get: typeof fetch = fetch, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Get {
   let last = 0;
-  return async (url) => {
-    const wait = last + 1000 - Date.now();
+  return async (url, gapMs = 1000) => {
+    const wait = last + Math.max(1000, gapMs) - Date.now();
     if (last && wait > 0) await sleep(wait);
     last = Date.now();
     const res = await get(url, { headers: { "user-agent": USER_AGENT, accept: "application/json, text/plain" }, signal: AbortSignal.timeout(30_000) });
@@ -245,9 +269,9 @@ const POST_FIELDS = "link,date_gmt,title,content";
 /** robots.txt's verdict on a URL of the source's own site, by its path and query. */
 type Allowed = (url: string) => boolean;
 
-async function getJson(get: Get, source: CommunitySource, allowed: Allowed, url: string): Promise<unknown> {
+async function getJson(get: Get, source: CommunitySource, allowed: Allowed, url: string, gapMs: number): Promise<unknown> {
   if (!allowed(url)) throw new Error(`${source.name} robots.txt disallows ${new URL(url).pathname}`);
-  const res = await get(url);
+  const res = await get(url, gapMs);
   // Only ever read this source's own site, even if a request is redirected.
   if (new URL(res.finalUrl).host !== new URL(source.base).host) throw new Error(`${url} redirected off ${source.name}`);
   if (res.status !== 200) throw new Error(`${url} returned HTTP ${res.status}`);
@@ -263,16 +287,17 @@ async function getJson(get: Get, source: CommunitySource, allowed: Allowed, url:
 export const PAGE_SIZE = 10;
 
 /** The listing URL for a source (without its page number), after looking up its tag's id when it lists by tag. */
-async function listingUrl(get: Get, source: CommunitySource, allowed: Allowed): Promise<string> {
+async function listingUrl(get: Get, source: CommunitySource, allowed: Allowed, gapMs: number): Promise<string> {
   const api = `${source.base}/wp-json/wp/v2`;
   if (source.tag) {
-    const tags = await getJson(get, source, allowed, `${api}/tags?slug=${encodeURIComponent(source.tag)}&_fields=id`);
+    const tags = await getJson(get, source, allowed, `${api}/tags?slug=${encodeURIComponent(source.tag)}&_fields=id`, gapMs);
     const id = Array.isArray(tags) ? (tags[0] as { id?: unknown } | undefined)?.id : undefined;
     if (typeof id !== "number") throw new Error(`${source.name} has no tag "${source.tag}"`);
     return `${api}/posts?tags=${id}&per_page=${PAGE_SIZE}&orderby=date&order=desc&_fields=${POST_FIELDS}`;
   }
   if (source.search) {
-    return `${api}/posts?search=${encodeURIComponent(source.search)}&per_page=${PAGE_SIZE}&orderby=date&order=desc&_fields=${POST_FIELDS}`;
+    // Titles only: a search of whole posts lists every news round-up that mentions a disposition in passing.
+    return `${api}/posts?search=${encodeURIComponent(source.search)}&search_columns=post_title&per_page=${PAGE_SIZE}&orderby=date&order=desc&_fields=${POST_FIELDS}`;
   }
   throw new Error(`${source.name} has neither a tag nor a search`);
 }
@@ -293,7 +318,8 @@ export async function readSource(get: Get, source: CommunitySource): Promise<Lis
     const u = new URL(url);
     return robotsAllows(rules, u.pathname + u.search);
   };
-  const listing = await listingUrl(get, source, allowed);
+  const gapMs = crawlDelay(rules) * 1000;
+  const listing = await listingUrl(get, source, allowed, gapMs);
   const seen = new Set<string>();
   const articles: Article[] = [];
   let truncated = false;
@@ -304,7 +330,7 @@ export async function readSource(get: Get, source: CommunitySource): Promise<Lis
     }
     let posts: unknown;
     try {
-      posts = await getJson(get, source, allowed, `${listing}&page=${page}`);
+      posts = await getJson(get, source, allowed, `${listing}&page=${page}`, gapMs);
     } catch (err) {
       // WordPress answers a page past the last with HTTP 400: the listing ended exactly on a full page.
       if (page > 1 && err instanceof Error && / HTTP 400$/.test(err.message)) break;
