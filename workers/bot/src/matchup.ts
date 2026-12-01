@@ -95,7 +95,7 @@ export function noteHits(question: string, notes: MatchupNote[] = MATCHUP_NOTES)
   const { named, words } = parseQuestion(question);
   const topical = words.some((w) => TOPIC.test(w));
   if (!named.length && !topical) return [];
-  const patterns = words.filter((w) => !TOPIC.test(w)).map((w) => new RegExp(`\\b${stem(w).replace(/[^\p{L}\p{N}]/gu, "")}`, "iu"));
+  const patterns = words.filter((w) => !TOPIC.test(w)).map((w) => new RegExp(`(?<![\\p{L}\\p{N}])${stem(w).replace(/[^\p{L}\p{N}]/gu, "")}`, "iu"));
   const scored = notes.map((note, i) => {
     const about = note.dispositions.filter((d) => named.includes(d)).length;
     const text = `${note.heading}\n${note.body}`;
@@ -180,26 +180,35 @@ export const MAX_CONTEXT_CHARS = 14_000;
 
 /**
  * The best sections, a few per article so one long review can't crowd out the rest, grouped into articles A1, A2…
- * Our own notes count separately: up to MAX_NOTES, any number per article.
+ * Our own notes count separately (up to MAX_NOTES, any number per article, outside the character budget: they are
+ * short), so they never crowd out fetched sections, even of the same article.
  */
 export function pickArticles(hits: SectionHit[]): ArticleContext[] {
   const articles = new Map<string, ArticleContext>();
+  const fetchedPer = new Map<string, number>();
   let sections = 0;
   let notes = 0;
   let chars = 0;
   for (const h of hits) {
-    if (h.note ? notes >= MAX_NOTES : sections >= MAX_SECTIONS) continue;
-    if (chars + h.body.length > MAX_CONTEXT_CHARS) continue;
+    if (h.note) {
+      if (notes >= MAX_NOTES) continue;
+    } else {
+      if (sections >= MAX_SECTIONS || chars + h.body.length > MAX_CONTEXT_CHARS) continue;
+      if ((fetchedPer.get(h.url) ?? 0) >= MAX_PER_ARTICLE) continue;
+    }
     let a = articles.get(h.url);
-    if (!h.note && a && a.sections.length >= MAX_PER_ARTICLE) continue;
     if (!a) {
       a = { key: `A${articles.size + 1}`, url: h.url, title: h.title, source: h.source, published: h.published, sections: [] };
       articles.set(h.url, a);
     }
     a.sections.push({ heading: h.heading, body: h.body });
-    if (h.note) notes++;
-    else sections++;
-    chars += h.body.length;
+    if (h.note) {
+      notes++;
+    } else {
+      sections++;
+      chars += h.body.length;
+      fetchedPer.set(h.url, (fetchedPer.get(h.url) ?? 0) + 1);
+    }
   }
   return [...articles.values()];
 }
@@ -352,15 +361,18 @@ export async function matchupJob(job: MatchupJob, deps: MatchupDeps): Promise<vo
   try {
     const query = ftsQuery(question);
     // Our notes still answer if the fetched articles can't be searched.
+    let searchFailed = false;
     const fetched = query
       ? await deps.articles.search(query, SEARCH_LIMIT).catch((err) => {
         console.error(JSON.stringify({ event: "matchup_search_failed", interaction: id, error: String(err) }));
+        searchFailed = true;
         return [];
       })
       : [];
     const articles = pickArticles([...noteHits(question), ...fetched]);
     if (!articles.length) {
-      body = { content: NOTHING_FOUND };
+      // A failed search isn't "nothing covers that".
+      body = searchFailed ? renderError("please try again in a minute.") : { content: NOTHING_FOUND };
     } else {
       body = renderMatchup(await deps.ask(question, articles), articles);
     }

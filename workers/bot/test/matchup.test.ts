@@ -95,6 +95,11 @@ describe("noteHits", () => {
     expect(hits[0]!.title).toMatch(/Purge the Foe/);
   });
 
+  it("matches words that start with a letter outside ASCII", () => {
+    const notes = [{ url: "https://u/", title: "T", source: "S", published: "2026-06-01", heading: "Ætherblade dispositions", body: "x", dispositions: [] }];
+    expect(noteHits("dispositions for Ætherblade?", notes)).toHaveLength(1);
+  });
+
   it("finds nothing for questions that aren't about dispositions", () => {
     expect(noteHits("Which paint is best for Ultramarines?")).toEqual([]);
     expect(noteHits("is it?")).toEqual([]);
@@ -125,6 +130,13 @@ describe("pickArticles", () => {
     const picked = pickArticles([...notes, hit("https://a/", 0)]);
     expect(picked[0]!.sections).toHaveLength(MAX_NOTES);
     expect(picked[1]).toMatchObject({ key: "A2", url: "https://a/" });
+  });
+
+  it("keeps a fetched article's sections when our notes cover the same article", () => {
+    const notes = Array.from({ length: 5 }, (_, n) => ({ ...hit("https://a/", n), note: true }));
+    const picked = pickArticles([...notes, hit("https://a/", 10), hit("https://a/", 11)]);
+    expect(picked).toHaveLength(1);
+    expect(picked[0]!.sections).toHaveLength(7);
   });
 
   it("skips a section that would overflow the context, keeping smaller ones after it", () => {
@@ -198,6 +210,10 @@ describe("matchupJob", () => {
     await matchupJob(job, broken.d);
     expect(broken.asked).toHaveLength(1);
     expect((broken.edits[0]!.embeds![0] as { title: string }).title).toBe("Community opinion (not rules)");
+    const offTopic = deps({ articles: { ...d1CommunityArticles(sqliteD1().d1), search: async () => { throw new Error("no fts"); } } });
+    await matchupJob({ ...job, question: "How do Knights play?" }, offTopic.d);
+    expect(offTopic.edits[0]!.content ?? JSON.stringify(offTopic.edits[0])).not.toContain(NOTHING_FOUND);
+    expect(JSON.stringify(offTopic.edits[0])).toMatch(/try again/);
   });
 
   it("says when nothing matches", async () => {

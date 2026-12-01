@@ -48,7 +48,7 @@ const REVIEWS: Review[] = [
     published: "2026-06-06",
     side: DIS,
     overview:
-      "Overall 2.2 out of 5, the lowest of the five reviews, with no matchup rated in Disruption's favour. Ratings for the Disruption player: mirror 3, vs Take and Hold 2.5, vs Priority Assets 2, vs Reconnaissance 2, vs Purge the Foe 1.5, so Purge the Foe is the hardest matchup. Disruption wants a flexible army with infiltrators and lots of small units for early scoring, which is awkward if Purge the Foe becomes popular.",
+      "The review's overall score is 2.2 out of 5, the lowest of the five reviews, with no matchup rated in Disruption's favour. Ratings for the Disruption player: mirror 3, vs Take and Hold 2.5, vs Priority Assets 2, vs Reconnaissance 2, vs Purge the Foe 1.5, so Purge the Foe is the hardest matchup. Disruption wants a flexible army with infiltrators and lots of small units for early scoring, which is awkward if Purge the Foe becomes popular.",
     matchups: [
       { vs: DIS, heading: "Disruption mirror (Outmanoeuvre): 3/5", body: "A mirror match, so even." },
       {
@@ -75,7 +75,7 @@ const REVIEWS: Review[] = [
     published: "2026-06-03",
     side: PTF,
     overview:
-      "Overall 3.6 out of 5, and the reviewers' pick for the strongest disposition: it rewards killing units and holding objectives, which every army already does, and single big central objectives suit it. Ratings for the Purge the Foe player: vs Take and Hold 5, vs Disruption 3.5, mirror 3, vs Reconnaissance 3, vs Priority Assets 2.5, so Priority Assets is the one to plan for.",
+      "The review's overall score is 3.6 out of 5, and the reviewers' pick for the strongest disposition: it rewards killing units and holding objectives, which every army already does, and single big central objectives suit it. Ratings for the Purge the Foe player: vs Take and Hold 5, vs Disruption 3.5, mirror 3, vs Reconnaissance 3, vs Priority Assets 2.5, so Priority Assets is the one to plan for.",
     matchups: [
       {
         vs: TH, heading: "Purge the Foe vs Take and Hold (Unstoppable Force): 5/5",
@@ -100,12 +100,12 @@ const REVIEWS: Review[] = [
     ],
   },
   {
-    url: "https://www.tabletopbattles.com/40k-11th-edition-force-disposition-review-take-and-hold",
+    url: "https://www.tabletopbattles.com/40k-11th-edition-force-disposition-review-take-and-hold/",
     title: "[40k] 11th Edition Force Disposition Review: Take and Hold",
     published: "2026-06-02",
     side: TH,
     overview:
-      "Overall 2.6 out of 5. Take and Hold is simple to play and its games are close in every matchup except Purge the Foe, which is very bad for it; Priority Assets is slightly bad. Ratings for the Take and Hold player: mirror 3, vs Disruption 3, vs Reconnaissance 3, vs Priority Assets 2.5, vs Purge the Foe 1.5. Most of its missions have one big central objective that gets shot at, so go wide with lots of cheap units.",
+      "The review's overall score is 2.6 out of 5. Take and Hold is simple to play and its games are close in every matchup except Purge the Foe, which is very bad for it; Priority Assets is slightly bad. Ratings for the Take and Hold player: mirror 3, vs Disruption 3, vs Reconnaissance 3, vs Priority Assets 2.5, vs Purge the Foe 1.5. Most of its missions have one big central objective that gets shot at, so go wide with lots of cheap units.",
     matchups: [
       {
         vs: TH, heading: "Take and Hold mirror (Battlefield Dominance): 3/5",
@@ -130,12 +130,12 @@ const REVIEWS: Review[] = [
     ],
   },
   {
-    url: "https://www.tabletopbattles.com/40k-11th-edition-force-disposition-review-priority-assets",
+    url: "https://www.tabletopbattles.com/40k-11th-edition-force-disposition-review-priority-assets/",
     title: "[40K] 11th Edition Force Disposition Review: Priority Assets",
     published: "2026-06-04",
     side: PA,
     overview:
-      "Overall 3.3 out of 5 (3.1 if you agree with the reviewer who rated the Purge matchup lower): above average, and the best of the action-heavy dispositions. Ratings for the Priority Assets player: vs Disruption 4, vs Take and Hold 3.5, vs Purge the Foe 3, vs Reconnaissance 3, mirror 3. Its actions are easy as long as it isn't locked out of the terrain.",
+      "The review's overall score is 3.3 out of 5 (3.1 if you agree with the reviewer who rated the Purge matchup lower): above average, and the best of the action-heavy dispositions. Ratings for the Priority Assets player: vs Disruption 4, vs Take and Hold 3.5, vs Purge the Foe 3, vs Reconnaissance 3, mirror 3. Its actions are easy as long as it isn't locked out of the terrain.",
     matchups: [
       {
         vs: TH, heading: "Priority Assets vs Take and Hold (Secure Asset): 3.5/5",
@@ -157,12 +157,12 @@ const REVIEWS: Review[] = [
     ],
   },
   {
-    url: "https://www.tabletopbattles.com/40k-11th-edition-force-disposition-review-reconnaissance",
+    url: "https://www.tabletopbattles.com/40k-11th-edition-force-disposition-review-reconnaissance/",
     title: "[40k] 11th Edition Force Disposition Review: Reconnaissance",
     published: "2026-06-05",
     side: REC,
     overview:
-      "Overall 3.5 out of 5 (3.3 if the Priority Assets matchup is called even). Ratings for the Reconnaissance player: vs Disruption 4, vs Priority Assets 4, vs Take and Hold 3.5, mirror 3, vs Purge the Foe 2.5. It thrives on board control and actions against other action-heavy armies, but hard-hitting Purge the Foe lists punish a fragile, mobile list.",
+      "The review's overall score is 3.5 out of 5 (3.3 if the Priority Assets matchup is called even). Ratings for the Reconnaissance player: vs Disruption 4, vs Priority Assets 4, vs Take and Hold 3.5, mirror 3, vs Purge the Foe 2.5. It thrives on board control and actions against other action-heavy armies, but hard-hitting Purge the Foe lists punish a fragile, mobile list.",
     matchups: [
       {
         vs: TH, heading: "Reconnaissance vs Take and Hold (Reconnaissance Sweep): 3.5/5",
@@ -189,7 +189,7 @@ const REVIEWS: Review[] = [
 ];
 
 const NORMIES = {
-  url: "https://www.tabletopbattles.com/warhammer-40k-dispositions-for-normies",
+  url: "https://www.tabletopbattles.com/warhammer-40k-dispositions-for-normies/",
   title: "Warhammer 40K: Dispositions for Normies",
   published: "2026-07-01",
 };
