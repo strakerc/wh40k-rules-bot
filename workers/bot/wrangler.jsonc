@@ -56,4 +56,6 @@
   //                         announce new versions, and for POST /admin/announce
   // Optional, for POST /admin/announce (posting status updates as the bot):
   //   ADMIN_TOKEN         - any random string of 32+ characters
+  // Optional, to start the nightly Wahapedia refresh (once a day at 04:20 UTC):
+  //   GITHUB_DISPATCH_TOKEN - fine-grained GitHub token for strakerc/wh40k-rules-data with Actions: Read and write
 }

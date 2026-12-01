@@ -165,6 +165,16 @@ npm run announce:bot -- rulez-chat message.txt
 
 Only text and announcement channels of your server can be used, messages are at most 2000 characters, and they can't ping anyone. The bot needs *Send Messages* in that channel.
 
+### Nightly Wahapedia refresh
+
+GitHub never fires the schedule in the private data repo's `Refresh Wahapedia rules` workflow (starting it by hand works), so the bot's cron starts it: once a UTC day, on the first 5-minute run at or after 04:20 UTC. A row in `bot_cron_dispatches` claims the day, so overlapping runs start it once; if GitHub is busy or doesn't answer, the row is deleted and a run 5 minutes later tries again. Any other refusal (a bad or expired token, no access) is logged and the next try is the next day; start the workflow by hand from the data repo's Actions tab in the meantime. It is off until the secret is set:
+
+```sh
+npx wrangler secret put GITHUB_DISPATCH_TOKEN --config workers/bot/wrangler.jsonc
+```
+
+Use a fine-grained token at <https://github.com/settings/personal-access-tokens> with access to `strakerc/wh40k-rules-data` only and the repository permission **Actions: Read and write**. Logs show `wahapedia_dispatched` or `wahapedia_dispatch_failed` with GitHub's status.
+
 ### Announcements and automatic deploys
 
 A merge to `main` that changes the bot deploys it (`.github/workflows/deploy-bot.yml`): migrations, deploy, a `/health` check, and a rollback if that fails. It needs the repo secret `CLOUDFLARE_API_TOKEN`. The deploy bundles the "What will members notice?" section of recent PRs. The bot announces each one once in `RELEASE_CHANNEL` after it is live (`""` only logs them).
