@@ -3,10 +3,11 @@ import { RefusedError } from "../src/answer";
 import type { DiscordMessageBody } from "../src/discord";
 import { handle } from "../src/handlers";
 import {
-  buildMatchupMessage, d1CommunityArticles, ftsQuery, isMatchupJob, linkCitations, matchupJob, MAX_PER_ARTICLE, MAX_SECTIONS,
-  NOTHING_FOUND, NOTHING_READ_YET, pickArticles, renderMatchup,
+  buildMatchupMessage, d1CommunityArticles, ftsQuery, isMatchupJob, linkCitations, matchupJob, MAX_NOTES, MAX_PER_ARTICLE, MAX_SECTIONS,
+  noteHits, NOTHING_FOUND, pickArticles, renderMatchup,
   type ArticleContext, type MatchupDeps, type MatchupJob, type SectionHit,
 } from "../src/matchup";
+import { MATCHUP_NOTES } from "../src/matchupNotes";
 import { sqliteD1 } from "./d1-sqlite";
 import { body, fakeDeps, interaction } from "./fakes";
 
@@ -50,7 +51,6 @@ describe("d1CommunityArticles", () => {
     const hits = await articles.search(ftsQuery("What are the hardest matchups for Disruption?")!, 30);
     expect(hits[0]).toMatchObject({ url: "https://gh.example/disruption/", heading: "Hardest matchups", source: "Goonhammer", n: 1 });
     expect(hits.some((h) => h.url === "https://gh.example/old/")).toBe(false);
-    expect(await articles.count()).toBe(2);
   });
 
   it("finds \"Take & Hold\" when asked about T&H", async () => {
@@ -67,13 +67,54 @@ describe("d1CommunityArticles", () => {
     expect(await articles.posted("i2")).toBe(false);
   });
 
-  it("counts nothing before any article is read", async () => {
-    expect(await d1CommunityArticles(sqliteD1().d1).count()).toBe(0);
-  });
 });
 
 const hit = (url: string, n: number, body = "x".repeat(100)): SectionHit =>
   ({ url, n, title: `Title ${url}`, source: "Goonhammer", published: "2026-06-12", heading: `H${n}`, body });
+
+describe("noteHits", () => {
+  const top = (q: string, n = 3) => noteHits(q).slice(0, n).map((h) => h.heading);
+
+  it("finds the asked disposition's own review first, then other reviews' notes on it", () => {
+    const hits = noteHits("What are the hardest matchups for Disruption?");
+    expect(hits[0]).toMatchObject({ heading: "Overall verdict", title: expect.stringMatching(/Review: Disruption$/), note: true });
+    expect(hits.map((h) => h.heading)).toContain("Purge the Foe vs Disruption (Punishment): 3.5/5");
+    expect(hits.every((h) => /disruption/i.test(`${h.title} ${h.heading}`))).toBe(true);
+  });
+
+  it("puts the matchup between two named dispositions first, from both sides", () => {
+    expect(top("Is PtF good into T&H?", 2).sort()).toEqual([
+      "Purge the Foe vs Take and Hold (Unstoppable Force): 5/5",
+      "Take and Hold vs Purge the Foe (Immovable Object): 1.5/5",
+    ]);
+  });
+
+  it("gives every review's verdict when asked which disposition is strongest", () => {
+    const hits = noteHits("Which disposition is the strongest?");
+    expect(hits.filter((h) => h.heading === "Overall verdict")).toHaveLength(5);
+    expect(hits[0]!.title).toMatch(/Purge the Foe/);
+  });
+
+  it("matches words that start with a letter outside ASCII", () => {
+    const notes = [{ url: "https://u/", title: "T", source: "S", published: "2026-06-01", heading: "Ætherblade dispositions", body: "x", dispositions: [] }];
+    expect(noteHits("dispositions for Ætherblade?", notes)).toHaveLength(1);
+  });
+
+  it("finds nothing for questions that aren't about dispositions", () => {
+    expect(noteHits("Which paint is best for Ultramarines?")).toEqual([]);
+    expect(noteHits("is it?")).toEqual([]);
+  });
+
+  it("has well-formed notes: Tabletop Battles links, ratings out of 5, one verdict per review", () => {
+    for (const n of MATCHUP_NOTES) {
+      expect(n.url).toMatch(/^https:\/\/www\.tabletopbattles\.com\/[a-z0-9-]+\/?$/);
+      expect(n.published).toMatch(/^2026-\d\d-\d\d$/);
+      expect(n.body.length).toBeLessThan(600);
+      if (/ vs | mirror /.test(n.heading)) expect(n.heading).toMatch(/: [1-5](?:\.5)?\/5$/);
+    }
+    expect(MATCHUP_NOTES.filter((n) => n.overview)).toHaveLength(5);
+  });
+});
 
 describe("pickArticles", () => {
   it("groups sections into articles, a few per article, and caps the total", () => {
@@ -82,6 +123,20 @@ describe("pickArticles", () => {
     expect(picked[0]).toMatchObject({ key: "A1", url: "https://a/" });
     expect(picked[0]!.sections).toHaveLength(MAX_PER_ARTICLE);
     expect(picked.reduce((n, a) => n + a.sections.length, 0)).toBe(MAX_SECTIONS);
+  });
+
+  it("takes more of our own short notes, any number from one review, alongside fetched sections", () => {
+    const notes = Array.from({ length: 15 }, (_, n) => ({ ...hit("https://notes/", n), note: true }));
+    const picked = pickArticles([...notes, hit("https://a/", 0)]);
+    expect(picked[0]!.sections).toHaveLength(MAX_NOTES);
+    expect(picked[1]).toMatchObject({ key: "A2", url: "https://a/" });
+  });
+
+  it("keeps a fetched article's sections when our notes cover the same article", () => {
+    const notes = Array.from({ length: 5 }, (_, n) => ({ ...hit("https://a/", n), note: true }));
+    const picked = pickArticles([...notes, hit("https://a/", 10), hit("https://a/", 11)]);
+    expect(picked).toHaveLength(1);
+    expect(picked[0]!.sections).toHaveLength(7);
   });
 
   it("skips a section that would overflow the context, keeping smaller ones after it", () => {
@@ -147,10 +202,21 @@ describe("matchupJob", () => {
     expect((edits[0]!.embeds![0] as { title: string }).title).toBe("Community opinion (not rules)");
   });
 
-  it("says when no articles have been read yet, or none match", async () => {
+  it("answers from our own notes before any article is fetched, or when search fails", async () => {
     const empty = deps({ articles: d1CommunityArticles(sqliteD1().d1) });
     await matchupJob(job, empty.d);
-    expect(empty.edits[0]!.content).toContain(NOTHING_READ_YET);
+    expect(empty.asked[0]![0]!.url).toMatch(/tabletopbattles\.com\/.*disruption/);
+    const broken = deps({ articles: { ...d1CommunityArticles(sqliteD1().d1), search: async () => { throw new Error("no fts"); } } });
+    await matchupJob(job, broken.d);
+    expect(broken.asked).toHaveLength(1);
+    expect((broken.edits[0]!.embeds![0] as { title: string }).title).toBe("Community opinion (not rules)");
+    const offTopic = deps({ articles: { ...d1CommunityArticles(sqliteD1().d1), search: async () => { throw new Error("no fts"); } } });
+    await matchupJob({ ...job, question: "How do Knights play?" }, offTopic.d);
+    expect(offTopic.edits[0]!.content ?? JSON.stringify(offTopic.edits[0])).not.toContain(NOTHING_FOUND);
+    expect(JSON.stringify(offTopic.edits[0])).toMatch(/try again/);
+  });
+
+  it("says when nothing matches", async () => {
     const none = deps();
     await matchupJob({ ...job, question: "Which paint is best for Ultramarines?" }, none.d);
     expect(none.edits[0]!.content).toContain(NOTHING_FOUND);

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  checkCommunity, communitySummary, MAX_SECTION_CHARS, readSource, restCommunityStore, robotsAllows, sectionsOf, toArticle,
+  checkCommunity, communitySummary, crawlDelay, MAX_CRAWL_DELAY_S, MAX_SECTION_CHARS, politeGet, readSource, restCommunityStore, robotsAllows, sectionsOf, toArticle,
   type CommunitySource, type Get,
 } from "../community";
 import { sqliteCf } from "./sqlite";
@@ -23,16 +23,19 @@ const post = (link: string, title: string, over: Record<string, unknown> = {}) =
   link, date_gmt: "2026-06-12T10:00:00", title: { rendered: title }, content: { rendered: html(), protected: false }, ...over,
 });
 
-function site(pages: Record<string, { status?: number; body: unknown; finalUrl?: string }>): Get & { urls: string[] } {
+function site(pages: Record<string, { status?: number; body: unknown; finalUrl?: string }>): Get & { urls: string[]; gaps: (number | undefined)[] } {
   const urls: string[] = [];
-  const get = (async (url: string) => {
+  const gaps: (number | undefined)[] = [];
+  const get = (async (url: string, gapMs?: number) => {
     urls.push(url);
+    gaps.push(gapMs);
     const key = Object.keys(pages).find((k) => url.startsWith(k));
     if (!key) return { status: 404, body: "not found", finalUrl: url };
     const p = pages[key]!;
     return { status: p.status ?? 200, body: typeof p.body === "string" ? p.body : JSON.stringify(p.body), finalUrl: p.finalUrl ?? url };
-  }) as Get & { urls: string[] };
+  }) as Get & { urls: string[]; gaps: (number | undefined)[] };
   get.urls = urls;
+  get.gaps = gaps;
   return get;
 }
 
@@ -62,6 +65,37 @@ describe("robotsAllows", () => {
     expect(robotsAllows("User-agent: *\nDisallow: /*.pdf$", "/a.pdf")).toBe(false);
     expect(robotsAllows("User-agent: *\nDisallow: /*.pdf$", "/a.pdf?x")).toBe(true);
     expect(robotsAllows("", "/anything")).toBe(true);
+  });
+});
+
+describe("crawlDelay", () => {
+  it("reads Crawl-delay from the group that applies to us, capped", () => {
+    expect(crawlDelay("User-agent: *\nCrawl-delay: 10\nDisallow: /wp-admin/\n")).toBe(10);
+    expect(crawlDelay("User-agent: *\nCrawl-delay: 10\n\nUser-agent: wh40k-rules-bot\nCrawl-delay: 2\n")).toBe(2);
+    expect(crawlDelay("User-agent: Bingbot\nCrawl-delay: 5\n")).toBe(0);
+    expect(crawlDelay("User-agent: *\nCrawl-delay: 9999\n")).toBe(MAX_CRAWL_DELAY_S);
+    expect(crawlDelay("User-agent: *\nCrawl-delay: soon\n")).toBe(0);
+  });
+
+  it("is honoured between a source's requests", async () => {
+    const get = site({
+      "https://www.example-battles.com/robots.txt": { body: "User-agent: *\nCrawl-delay: 10\n" },
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=": { body: [] },
+    });
+    await readSource(get, TB);
+    expect(get.gaps.slice(1)).toEqual([10_000]);
+  });
+
+  it("spaces politeGet's requests by the larger of a second and the asked gap", async () => {
+    const waits: number[] = [];
+    const fake = (async () => new Response("ok")) as unknown as typeof fetch;
+    const get = politeGet(fake, async (ms) => void waits.push(ms));
+    await get("https://a/1");
+    await get("https://a/2", 10_000);
+    await get("https://a/3", 0);
+    expect(waits[0]).toBeGreaterThan(9_000);
+    expect(waits[1]).toBeGreaterThan(900);
+    expect(waits[1]).toBeLessThanOrEqual(1_000);
   });
 });
 
@@ -136,13 +170,13 @@ describe("readSource", () => {
   it("pages through the listing, stopping at a short page, WordPress's 400 past the end, or the cap", async () => {
     const posts = (from: number, n: number) => Array.from({ length: n }, (_, i) => post(`https://www.example-battles.com/d${from + i}/`, `Disposition ${from + i}`));
     const two = site({
-      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=1": { body: posts(0, 10) },
-      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=2": { body: posts(10, 3) },
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&search_columns=post_title&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=1": { body: posts(0, 10) },
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&search_columns=post_title&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=2": { body: posts(10, 3) },
     });
     expect((await readSource(two, TB)).articles).toHaveLength(13);
     const exact = site({
-      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=1": { body: posts(0, 10) },
-      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=2": { status: 400, body: { code: "rest_post_invalid_page_number" } },
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&search_columns=post_title&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=1": { body: posts(0, 10) },
+      "https://www.example-battles.com/wp-json/wp/v2/posts?search=force%20disposition&search_columns=post_title&per_page=10&orderby=date&order=desc&_fields=link,date_gmt,title,content&page=2": { status: 400, body: { code: "rest_post_invalid_page_number" } },
     });
     expect((await readSource(exact, TB)).articles).toHaveLength(10);
     const endless = site({ "https://www.example-battles.com/wp-json/wp/v2/posts?search": { body: [] } });

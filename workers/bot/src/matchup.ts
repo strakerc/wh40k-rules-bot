@@ -1,5 +1,6 @@
 // /matchup: community opinion on how the 11th edition Force Dispositions match up ("what are the hardest matchups
-// for Disruption?"), summarised from strategy articles (Goonhammer, Tabletop Battles) that indexing/community.ts reads
+// for Disruption?"), summarised from strategy articles: our own notes on Tabletop Battles' (formerly Goonhammer)
+// reviews in matchupNotes.ts, and articles from sites that allow automated reading, which indexing/community.ts reads
 // into D1 daily. Opinion, never rules: every answer is labelled so and links its articles, and it never reads the rules
 // index; /rules never reads these articles either.
 
@@ -7,6 +8,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { DEFAULT_MODEL, RefusedError } from "./answer";
 import { MATCHUP_COMMAND } from "./commands";
 import { invoker, json, MessageFlags, option, ResponseType, truncate, type DiscordMessageBody, type Interaction } from "./discord";
+import { MATCHUP_NOTES, type Disposition, type MatchupNote } from "./matchupNotes";
 import { linkUrl, renderError, withQuestion } from "./render";
 
 export interface MatchupJob {
@@ -35,13 +37,13 @@ const TOKEN_LIFETIME_MS = 14 * 60 * 1000;
 // ---- search ----
 
 /** The five dispositions, the phrases articles write them as, and what members call them. */
-const DISPOSITIONS: [string[], RegExp][] = [
+const DISPOSITIONS: [Disposition, string[], RegExp][] = [
   // The tokenizer drops "&", so an article's "Take & Hold" is the phrase "take hold".
-  [["take and hold", "take hold"], /\b(?:take\s*(?:and|&|n)\s*hold|t&h|tnh)\b/i],
-  [["disruption"], /\bdisrupt(?:ion)?\b/i],
-  [["purge the foe"], /\b(?:purge\s+the\s+foe|ptf)\b/i],
-  [["priority assets"], /\bpriority\s+assets?\b/i],
-  [["reconnaissance"], /\b(?:reconnaissance|recon)\b/i],
+  ["take-and-hold", ["take and hold", "take hold"], /\b(?:take\s*(?:and|&|n)\s*hold|t&h|tnh)\b/i],
+  ["disruption", ["disruption"], /\bdisrupt(?:ion)?\b/i],
+  ["purge-the-foe", ["purge the foe"], /\b(?:purge\s+the\s+foe|ptf)\b/i],
+  ["priority-assets", ["priority assets"], /\bpriority\s+assets?\b/i],
+  ["reconnaissance", ["reconnaissance"], /\b(?:reconnaissance|recon)\b/i],
 ];
 
 const STOPWORDS = new Set((
@@ -50,22 +52,67 @@ const STOPWORDS = new Set((
   "then so if at by from as up out most more very much really also just good bad tell think thinks"
 ).split(" "));
 
-/** The question as an FTS5 query: the dispositions it names as phrases, then its other words, any of them matching. */
-export function ftsQuery(question: string): string | null {
-  const terms: string[] = [];
+/** The dispositions a question names, and its other words (lower case, no stopwords, at most 16). */
+export function parseQuestion(question: string): { named: Disposition[]; phrases: string[]; words: string[] } {
+  const named: Disposition[] = [];
+  const phrases: string[] = [];
   let rest = question.toLowerCase();
-  for (const [phrases, re] of DISPOSITIONS) {
+  for (const [key, ps, re] of DISPOSITIONS) {
     if (re.test(rest)) {
-      terms.push(...phrases.map((p) => `"${p}"`));
+      named.push(key);
+      phrases.push(...ps);
       rest = rest.replace(new RegExp(re.source, "gi"), " ");
     }
   }
+  const words: string[] = [];
   for (const w of rest.match(/[\p{L}\p{N}]+/gu) ?? []) {
-    if (w.length < 3 || STOPWORDS.has(w) || terms.includes(`"${w}"`)) continue;
-    terms.push(`"${w}"`);
-    if (terms.length >= 16) break;
+    if (w.length < 3 || STOPWORDS.has(w) || words.includes(w) || phrases.includes(w)) continue;
+    words.push(w);
+    if (phrases.length + words.length >= 16) break;
   }
+  return { named, phrases, words };
+}
+
+/** The question as an FTS5 query: the dispositions it names as phrases, then its other words, any of them matching. */
+export function ftsQuery(question: string): string | null {
+  const { phrases, words } = parseQuestion(question);
+  const terms = [...phrases, ...words].map((t) => `"${t}"`);
   return terms.length ? terms.join(" OR ") : null;
+}
+
+/** Words that say a question is about dispositions at all, without naming one. Every note has them, so they don't rank. */
+const TOPIC = /^(?:dispositions?|matchups?|match|missions?)$/;
+
+/** Plural or singular, matched as a word's start: "units" finds "unit", "armies" finds "army". */
+const stem = (w: string) => (w.length > 4 ? w.replace(/(?:ies|es|s)$/, "") : w);
+
+/**
+ * The hand-written notes that fit a question, best first. A question that names dispositions gets the notes about
+ * them, its own side's review first; one that names none but asks about dispositions or matchups gets each review's
+ * overall verdict and anything its words find. Anything else (a paint question, say) gets none.
+ */
+export function noteHits(question: string, notes: MatchupNote[] = MATCHUP_NOTES): SectionHit[] {
+  const { named, words } = parseQuestion(question);
+  const topical = words.some((w) => TOPIC.test(w));
+  if (!named.length && !topical) return [];
+  const patterns = words.filter((w) => !TOPIC.test(w)).map((w) => new RegExp(`(?<![\\p{L}\\p{N}])${stem(w).replace(/[^\p{L}\p{N}]/gu, "")}`, "iu"));
+  const scored = notes.map((note, i) => {
+    const about = note.dispositions.filter((d) => named.includes(d)).length;
+    const text = `${note.heading}\n${note.body}`;
+    const found = Math.min(4, patterns.filter((p) => p.test(text)).length);
+    let score = 3 * about + (note.side && named.includes(note.side) ? 1 : 0) + found / 2;
+    if (!named.length && note.overview) score += 2;
+    // Naming a disposition keeps out notes about others, unless the question's words find a general one.
+    const fits = named.length ? about > 0 || (!note.dispositions.length && found > 0) : score > 0;
+    return { note, i, score, fits };
+  });
+  return scored
+    .filter((s) => s.fits)
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map(({ note, i }) => ({
+      url: note.url, n: i, title: note.title, source: note.source, published: note.published,
+      heading: note.heading, body: note.body, note: true,
+    }));
 }
 
 export interface SectionHit {
@@ -77,13 +124,13 @@ export interface SectionHit {
   published: string | null;
   heading: string | null;
   body: string;
+  /** One of our own short notes (matchupNotes.ts), not a fetched article's section. */
+  note?: boolean;
 }
 
 export interface CommunityArticles {
   /** Best-matching sections first. */
   search(query: string, limit: number): Promise<SectionHit[]>;
-  /** How many live articles there are; 0 means none have been read yet. */
-  count(): Promise<number>;
   /** Whether this interaction's reply was already posted (a queue message delivered twice). */
   posted(interactionId: string): Promise<boolean>;
   markPosted(interactionId: string, at: string): Promise<void>;
@@ -101,10 +148,6 @@ export function d1CommunityArticles(db: D1Database): CommunityArticles {
          ORDER BY bm25(community_sections, 0.0, 0.0, 2.0, 2.0, 1.0) LIMIT ?2`,
       ).bind(query, limit).all<SectionHit>();
       return results.map((r) => ({ ...r, n: Number(r.n) }));
-    },
-    async count() {
-      const row = await db.prepare("SELECT COUNT(*) AS n FROM community_articles WHERE removed_at IS NULL").first<{ n: number }>();
-      return row?.n ?? 0;
     },
     async posted(interactionId) {
       return !!(await db.prepare("SELECT 1 AS x FROM bot_matchups WHERE interaction_id = ?1").bind(interactionId).first());
@@ -131,25 +174,41 @@ export interface ArticleContext {
 export const SEARCH_LIMIT = 30;
 export const MAX_SECTIONS = 10;
 export const MAX_PER_ARTICLE = 3;
+/** Notes are a few sentences each, so more of them fit, and one review's notes together cover all its matchups. */
+export const MAX_NOTES = 12;
 export const MAX_CONTEXT_CHARS = 14_000;
 
-/** The best sections, a few per article so one long review can't crowd out the rest, grouped into articles A1, A2… */
+/**
+ * The best sections, a few per article so one long review can't crowd out the rest, grouped into articles A1, A2…
+ * Our own notes count separately (up to MAX_NOTES, any number per article, outside the character budget: they are
+ * short), so they never crowd out fetched sections, even of the same article.
+ */
 export function pickArticles(hits: SectionHit[]): ArticleContext[] {
   const articles = new Map<string, ArticleContext>();
+  const fetchedPer = new Map<string, number>();
   let sections = 0;
+  let notes = 0;
   let chars = 0;
   for (const h of hits) {
-    if (sections >= MAX_SECTIONS) break;
-    if (chars + h.body.length > MAX_CONTEXT_CHARS) continue;
+    if (h.note) {
+      if (notes >= MAX_NOTES) continue;
+    } else {
+      if (sections >= MAX_SECTIONS || chars + h.body.length > MAX_CONTEXT_CHARS) continue;
+      if ((fetchedPer.get(h.url) ?? 0) >= MAX_PER_ARTICLE) continue;
+    }
     let a = articles.get(h.url);
-    if (a && a.sections.length >= MAX_PER_ARTICLE) continue;
     if (!a) {
       a = { key: `A${articles.size + 1}`, url: h.url, title: h.title, source: h.source, published: h.published, sections: [] };
       articles.set(h.url, a);
     }
     a.sections.push({ heading: h.heading, body: h.body });
-    sections++;
-    chars += h.body.length;
+    if (h.note) {
+      notes++;
+    } else {
+      sections++;
+      chars += h.body.length;
+      fetchedPer.set(h.url, (fetchedPer.get(h.url) ?? 0) + 1);
+    }
   }
   return [...articles.values()];
 }
@@ -159,8 +218,9 @@ export function pickArticles(hits: SectionHit[]): ArticleContext[] {
 export const MATCHUP_SYSTEM_PROMPT = `You summarise community strategy opinion for a Warhammer 40,000 (11th edition) Discord server. Members ask how the Force Dispositions (Take and Hold, Disruption, Purge the Foe, Priority Assets, Reconnaissance) match up against each other, which are strong or weak, and how to play a matchup.
 
 How to answer:
-- Answer only from the ARTICLES, labelled A1, A2 and so on: excerpts from community strategy sites. Cite every article you use inline, in square brackets, like [A1] or [A1, A3].
-- This is opinion, not rules. Attribute views to their source ("Goonhammer's review rates...", "Tabletop Battles thinks..."), and when articles disagree, say so. Never present an article's opinion as a fact about the rules.
+- Answer only from the ARTICLES, labelled A1, A2 and so on: excerpts from community strategy sites, or short notes summarising them. Cite every article you use inline, in square brackets, like [A1] or [A1, A3].
+- This is opinion, not rules. Attribute views to their source ("Tabletop Battles' review rates...", "Frontline Gaming thinks..."), and when articles disagree, say so. Never present an article's opinion as a fact about the rules. Tabletop Battles was called Goonhammer until 2026.
+- A review's matchup ratings are out of 5 from its own disposition's side: 1 very bad, 3 even, 5 very good. So in the Disruption review "vs Purge the Foe: 1.5/5" means Purge the Foe is a very bad matchup for Disruption. When a member asks about the hardest or easiest matchups, give the ratings.
 - If an article states a rule, don't rely on it as a ruling: say members should check exact rules with /rules.
 - Articles were written at a date shown with them; if a view may be out of date (an early first impression, say), mention it briefly.
 - If the articles don't cover the question, say you couldn't find community opinion on that in the articles you have, and suggest naming a Force Disposition. Never invent an opinion, a source or a statistic.
@@ -261,8 +321,6 @@ export function renderMatchup(answer: MatchupAnswer, articles: ArticleContext[])
   };
 }
 
-export const NOTHING_READ_YET =
-  "I haven't read any community strategy articles yet. They're fetched once a day, so try again tomorrow. For rules, use `/rules`.";
 export const NOTHING_FOUND =
   "None of the community articles I've read cover that. Try naming a Force Disposition (Take and Hold, Disruption, Purge the Foe, Priority Assets or Reconnaissance). For rules, use `/rules`.";
 
@@ -302,10 +360,19 @@ export async function matchupJob(job: MatchupJob, deps: MatchupDeps): Promise<vo
   let refused = false;
   try {
     const query = ftsQuery(question);
-    const hits = query ? await deps.articles.search(query, SEARCH_LIMIT) : [];
-    const articles = pickArticles(hits);
+    // Our notes still answer if the fetched articles can't be searched.
+    let searchFailed = false;
+    const fetched = query
+      ? await deps.articles.search(query, SEARCH_LIMIT).catch((err) => {
+        console.error(JSON.stringify({ event: "matchup_search_failed", interaction: id, error: String(err) }));
+        searchFailed = true;
+        return [];
+      })
+      : [];
+    const articles = pickArticles([...noteHits(question), ...fetched]);
     if (!articles.length) {
-      body = { content: (await deps.articles.count()) ? NOTHING_FOUND : NOTHING_READ_YET };
+      // A failed search isn't "nothing covers that".
+      body = searchFailed ? renderError("please try again in a minute.") : { content: NOTHING_FOUND };
     } else {
       body = renderMatchup(await deps.ask(question, articles), articles);
     }
