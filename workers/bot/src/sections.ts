@@ -14,11 +14,15 @@ export const MAX_SECTION_RULES = 3;
  * Headings that start a part of the Core Rules of their own: the Rules Appendix and its "Continued in the App" note,
  * and updates and FAQs. Nothing after one belongs to the numbered section before it.
  */
-const OWN_PART = /^(?:rules appendix|continued in the app|(?:rules )?updates?\b|faqs?\b|errata)/i;
+const OWN_PART =
+  /^(?:rules appendix|continued in the app|(?:rules )?updates?\b|faqs?\b|frequently asked|errata|(?:designer'?s )?commentary|glossary)/i;
 /** Lists of other rules ("See also") and phase overview strips ("1. Start of Charge Phase 2. Charge …") are no section's. */
 const NOT_A_SECTION = /^(?:see also\b|\d{1,2}\. )/i;
-/** A page's chapter tab ("18 TRANSPORT models can carry…"): a chapter's opening text, or a box that spans the chapter. */
-const CHAPTER_TAB = /^\d{2}\s/;
+/**
+ * A page's chapter tab before a chapter's opening text or a box that spans the chapter: "18 TRANSPORT models can carry…",
+ * "06 This section contains…", "12 ++ ONLY IN DEATH…". Not "10 models in a unit…".
+ */
+const CHAPTER_TAB = /^(\d{2})\s+(?:[A-Z]{2,}\b|\+\+|This section)/;
 /** Text that opens with its own section number ("15.11 1CP CORE STRATAGEM"): the PDF set its heading apart from it. */
 const OWN_NUMBER = /^(\d{2}\.\d{2})\s/;
 
@@ -78,12 +82,20 @@ export function sectionFor(c: ChunkRow, nearby: ChunkRow[]): SectionMatch | null
     .filter((x): x is { p: ChunkRow; s: [string, number, number] } =>
       !!x.s && x.s[0] === at[0] && (x.s[1] === at[1] - 1 || (x.s[1] === at[1] && x.s[2] < at[2])))
     .sort((a, b) => b.s[1] - a.s[1] || b.s[2] - a.s[2]);
+  // The chapters on the chunk's own page, from its numbered headings and chapter tabs: a box on the page that opens
+  // chapter 18 is not about chapter 17 on the facing page.
+  const chapters = new Set(
+    nearby
+      .filter((p) => slot(p.id)?.[0] === at[0] && slot(p.id)?.[1] === at[1])
+      .flatMap((p) => [sectionNumber(cleanHeading(p.heading))?.slice(0, 2), CHAPTER_TAB.exec(p.text)?.[1]])
+      .filter((x): x is string => !!x),
+  );
   const candidates: { chunk: ChunkRow; heading: string; number: string; words: Set<string> }[] = [];
   for (const { p } of before) {
     const h = cleanHeading(p.heading);
     if (OWN_PART.test(h ?? "")) break;
     const number = sectionNumber(h);
-    if (number && classifyChunk(p) === "core-rules") {
+    if (number && classifyChunk(p) === "core-rules" && (!chapters.size || chapters.has(number.slice(0, 2)))) {
       candidates.push({ chunk: p, heading: h!, number, words: stems(h!.slice(number.length)) });
     }
   }
@@ -97,9 +109,11 @@ export function sectionFor(c: ChunkRow, nearby: ChunkRow[]): SectionMatch | null
       if (!x.words.size) return { x, fit: 0, tie: 0 };
       if (ownWords.size) {
         const n = share(ownWords, x.words);
+        // One word in common is enough only when it is the whole of both headings ("Disembarking", "18.03 Disembarking").
+        if (n < 2 && !(ownWords.size === 1 && x.words.size === 1)) return { x, fit: 0, tie: 0 };
         return { x, fit: n / ownWords.size, tie: n / x.words.size };
       }
-      return { x, fit: share(x.words, opening) === x.words.size ? 1 : 0, tie: 1 };
+      return { x, fit: x.words.size >= 2 && share(x.words, opening) === x.words.size ? 1 : 0, tie: 1 };
     })
     .filter((f) => f.fit >= 2 / 3)
     .sort((a, b) => b.fit - a.fit || b.tie - a.tie);
@@ -108,10 +122,11 @@ export function sectionFor(c: ChunkRow, nearby: ChunkRow[]): SectionMatch | null
   const rival = fits.find((f) => f.x.number !== best.x.number);
   if (rival && rival.fit === best.fit && rival.tie === best.tie) return null;
 
-  // A "See also" entry or a continued box can carry the section's own name: "18.03 Disembarking", not "…: Disembarking".
+  // A box can carry the section's own name, or none: "18.03 Disembarking, continued", not "…: Disembarking", and never
+  // the very label of the rule added beside it.
   const letters = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
-  const sameName = own !== null && letters(own) === letters(best.x.heading.slice(best.x.number.length));
-  return { heading: sameName || !own ? best.x.heading : `${best.x.heading}: ${own}`, rule: best.x.chunk };
+  const sameName = own === null || letters(own) === letters(best.x.heading.slice(best.x.number.length));
+  return { heading: sameName ? `${best.x.heading}, continued` : `${best.x.heading}: ${own}`, rule: best.x.chunk };
 }
 
 /**

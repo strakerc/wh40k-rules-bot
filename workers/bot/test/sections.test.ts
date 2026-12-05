@@ -79,8 +79,8 @@ describe("sectionFor", () => {
     expect(sectionFor(byAt("63:0"), core)?.rule?.id).toBe("core:ab12:62:2");
     expect(label("25:0")).toBe("06.01 Visibility: Model Visible Model Fully Visible Unit Fully Visible Unit Visible");
     expect(label("47:0")).toBe("13.01 Placing Terrain: Terrain Placed on a Mat Terrain Placed on the Battlefield");
-    expect(label("65:3")).toBe("18.03 Disembarking");
-    expect(label("9:5")).toBe("01.03 Active Player and Opposing Player");
+    expect(label("65:3")).toBe("18.03 Disembarking, continued");
+    expect(label("9:5")).toBe("01.03 Active Player and Opposing Player, continued");
   });
 
   it("reads a box named only by its kind from its opening words", () => {
@@ -96,6 +96,36 @@ describe("sectionFor", () => {
     expect(label("51:0")).toBeNull(); // 13.08, 13.09 and 13.10 each cover a part
     expect(label("15:0")).toBeNull(); // 03.03 Coherency and 03.04 Engagement
     expect(label("11:0")).toBeNull();
+  });
+
+  it("needs two words in common unless both headings are one word", () => {
+    const page = [
+      chunk("core:ab12:30:0", { heading: "17.01 Shooting", text: long }),
+      chunk("core:ab12:30:1", { heading: "17.03 Shooting at Engaged Monsters and Vehicles", text: long }),
+      chunk("core:ab12:30:2", { heading: "Example: Shooting", text: long }),
+    ];
+    expect(sectionFor(page[2]!, page)?.heading).toBe("17.01 Shooting: Example: Shooting");
+    const twoWords = chunk("core:ab12:30:2", { heading: "Example: Shooting Engaged", text: long });
+    expect(sectionFor(twoWords, [page[1]!, twoWords])?.heading).toBe("17.03 Shooting at Engaged Monsters and Vehicles: Example: Shooting Engaged");
+    const single = chunk("core:ab12:30:2", { heading: "Example: Shooting", text: long });
+    expect(sectionFor(single, [page[1]!, single])).toBeNull();
+  });
+
+  it("keeps to the chapters on the chunk's own page", () => {
+    const tab = chunk("core:ab12:63:0", { heading: "Transports", text: "18\nTRANSPORT models can carry passengers" });
+    const box = chunk("core:ab12:63:1", { heading: "Engaged Monsters/Vehicles – Shooting", text: long });
+    expect(sectionFor(box, [byAt("62:2"), tab, box])).toBeNull();
+    expect(sectionFor(box, [byAt("62:2"), box])?.rule?.id).toBe("core:ab12:62:2");
+  });
+
+  it("labels a box with no heading, or its section's own name, as the section continued", () => {
+    const bare = chunk("core:ab12:63:0", { heading: null, text: "Shooting at engaged monsters and vehicles works like this." });
+    expect(sectionFor(bare, [byAt("62:2"), bare])?.heading).toBe("17.03 Shooting at Engaged Monsters and Vehicles, continued");
+  });
+
+  it("treats only a real chapter tab as a chapter opening", () => {
+    const tenModels = chunk("core:ab12:63:0", { heading: "Engaged Monsters/Vehicles – Shooting", text: "10 models in a unit are within 6\" of the VEHICLE" });
+    expect(sectionFor(tenModels, [byAt("62:2"), tenModels])?.rule?.id).toBe("core:ab12:62:2");
   });
 
   it("gives none to numbered chunks, See also lists, chapter openings, the appendix or FAQs", () => {
@@ -114,6 +144,22 @@ describe("sectionFor", () => {
     expect([...stems("Placing Terrain")]).toEqual([...stems("Terrain Placed")].reverse());
     expect(stems("Visibility")).toEqual(stems("Visible"));
     expect(stems("Advanced Example: Units")).toEqual(new Set());
+  });
+});
+
+describe("citationLabel for a diagram", () => {
+  const source = (heading: string) => ({
+    key: "S1", chunkId: "c", docId: "d", docTitle: "Core Rules", docVersion: "v", page: 63, heading, text: "", url: "u", kind: "core-rules" as const,
+  });
+
+  it("cuts the section's title, not the diagram's own name, when the label is too long", () => {
+    expect(citationLabel(source("17.03 Shooting at Engaged Monsters and Vehicles: Engaged Monsters/Vehicles – Shooting"))).toBe(
+      "Core Rules, p. 63, 17.03 Shooting at…: Engaged Monsters/Vehicles – Shooting",
+    );
+    expect(citationLabel(source("17.03 Shooting at Engaged Monsters and Vehicles, continued"))).toBe(
+      "Core Rules, p. 63, 17.03 Shooting at Engaged Monsters and Vehicles, continued",
+    );
+    expect(citationLabel(source("12.06 Overrun Fight"))).toBe("Core Rules, p. 63, 12.06 Overrun Fight");
   });
 });
 

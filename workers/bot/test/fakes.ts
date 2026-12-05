@@ -28,7 +28,7 @@ export class MemoryStore implements Store {
 
   async getChunks(ids: string[]) { return ids.flatMap((id) => this.chunks.get(id) ?? []); }
   async chunksOnPages(pagePrefixes: string[]) {
-    return [...this.chunks.values()].filter((c) => pagePrefixes.some((p) => c.id.startsWith(p) && /^\d+$/.test(c.id.slice(p.length))));
+    return [...this.chunks.values()].filter((c) => pagePrefixes.some((p) => c.id.startsWith(p)));
   }
   /** Like the SQL: every chunk (callers classify them), newest documents first. */
   async amendmentCandidates() {
