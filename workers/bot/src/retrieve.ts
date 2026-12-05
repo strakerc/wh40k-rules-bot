@@ -4,6 +4,7 @@ import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind
 import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
 import { cleanHeading } from "../../shared/heading";
+import { withSectionRules } from "./sections";
 import type { ChunkRow, CorrectionRow, Store } from "./store";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
@@ -174,7 +175,7 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
   const order = new Map(hits.map((h, i) => [h.id, i]));
   const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
   const top = all.slice(0, RULES_TOP_K);
-  const base = await withShortNeighbours(top, store);
+  const base = await withSectionRules(await withShortNeighbours(top, store), store);
   const seen = new Set(base.map((c) => c.id));
   const extra = all.slice(RULES_TOP_K).filter((c) => !seen.has(c.id) && isAmendment(c)).slice(0, MAX_EXTRA_AMENDMENTS);
   extra.forEach((c) => seen.add(c.id));
