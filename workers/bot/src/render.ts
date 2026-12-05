@@ -4,6 +4,7 @@ import { Ids } from "./commands";
 import { truncate, type DiscordMessageBody } from "./discord";
 import type { Answer } from "./answer";
 import type { Context, Lore, Note, Source } from "./retrieve";
+import { shortenLabel } from "./sections";
 
 const EMBED_TOTAL_LIMIT = 6000;
 const COLOR = { high: 0x2e8b57, medium: 0xd4a017, low: 0xb22222 } as const;
@@ -15,13 +16,18 @@ function linkText(s: string, max: number): string {
   return plain.replace(/[\\`*_~|]/g, "\\$&");
 }
 
+/** A heading for a citation; a Core Rules diagram's label is shortened in its section title (see shortenLabel). */
+function headingText(s: Source, max: number): string {
+  return linkText(s.kind === "core-rules" ? shortenLabel(s.heading!, max) : s.heading!, max);
+}
+
 /**
  * "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one.
  * A community summary is a web page, so it has no page number and always says it is a summary. Wahapedia is a
  * web page too: "Wahapedia: Space Marines - Gladius Task Force, Stratagem: Armour of Contempt".
  */
 export function citationLabel(s: Source, docMax = 60, headingMax = 60): string {
-  const section = s.heading ? `, ${linkText(s.heading, headingMax)}` : "";
+  const section = s.heading ? `, ${headingText(s, headingMax)}` : "";
   if (s.kind === "community-reference") {
     const title = /^wahapedia\b/i.test(s.docTitle) ? s.docTitle : `Wahapedia: ${s.docTitle}`;
     return `${linkText(title, docMax)}${section}`;

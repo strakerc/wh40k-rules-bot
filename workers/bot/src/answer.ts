@@ -21,6 +21,7 @@ export const SYSTEM_PROMPT = `You are a rules judge for a Warhammer 40,000 Disco
 
 How to answer:
 - Base the ruling on the SOURCES, labelled S1, S2 and so on. Most are excerpts of official Games Workshop downloads. Cite every source you rely on inline, in square brackets, like [S2] or [S2, S5]; the bot turns these into document and page references.
+- A core-rules source whose heading is a numbered section, a colon and another name ("17.03 Shooting at Engaged Monsters and Vehicles: Engaged Monsters/Vehicles – Shooting") is a diagram, worked example or box inside that section, and one ending ", continued" ("18.03 Disembarking, continued") is more of that section. When the section's own rule is also in the SOURCES, rule from the rule and cite it; cite the diagram or example as well only where it shows something the rule doesn't spell out.
 - Each source says what kind of text it is and when its document was last updated:
   - kind="core-rules": the Core Rules.
   - kind="faction-rules": army rules, detachments, enhancements, stratagems and datasheets.

@@ -66,6 +66,8 @@ export interface NewCorrection {
 
 export interface Store {
   getChunks(ids: string[]): Promise<ChunkRow[]>;
+  /** Every live chunk on the given pages, each named by its id prefix ("doc:ver:62:"), in no particular order. */
+  chunksOnPages(pagePrefixes: string[]): Promise<ChunkRow[]>;
   /**
    * Every live chunk that may be a rules update, erratum or FAQ, newest documents first. A superset: callers check
    * each with classifyChunk. Cached for a while, since it reads the whole chunks table.
@@ -204,6 +206,22 @@ export function d1Store(db: D1Database): Store {
            WHERE c.id IN (${placeholders(ids.length)}) AND d.removed_at IS NULL AND c.doc_version = d.file`,
         )
         .bind(...ids)
+        .all<Omit<ChunkRow, "on_update_page">>();
+      return markUpdatePages(db, results);
+    },
+
+    async chunksOnPages(pagePrefixes) {
+      const prefixes = [...new Set(pagePrefixes)].filter((p) => p.endsWith(":"));
+      if (!prefixes.length) return [];
+      // A page's chunks are one primary-key range, "…:62:" up to "…:62;" (see markUpdatePages).
+      const ranges = prefixes.map((_, i) => `(c.id >= ?${2 * i + 1} AND c.id < ?${2 * i + 2})`).join(" OR ");
+      const { results } = await db
+        .prepare(
+          `SELECT ${CHUNK_COLUMNS}
+           FROM chunks c JOIN documents d ON d.object_id = c.doc_id
+           WHERE (${ranges}) AND d.removed_at IS NULL AND c.doc_version = d.file`,
+        )
+        .bind(...prefixes.flatMap((p) => [p, `${p.slice(0, -1)};`]))
         .all<Omit<ChunkRow, "on_update_page">>();
       return markUpdatePages(db, results);
     },
