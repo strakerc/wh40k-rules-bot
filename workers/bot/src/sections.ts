@@ -7,6 +7,27 @@ import { classifyChunk } from "./authority";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
 import type { ChunkRow, Store } from "./store";
 
+/** Longest heading cleanHeading keeps whole (shared/heading.ts MAX_LENGTH). */
+const MAX_LABEL = 120;
+
+/**
+ * A diagram or box is labelled with its section ("17.03 Shooting at Engaged Monsters and Vehicles: Engaged
+ * Monsters/Vehicles – Shooting", "18.03 Disembarking, continued"). When that is longer than max, the section's title is
+ * cut, at a word, rather than the end, which is what tells the diagram apart from the section's rule cited beside it:
+ * "17.03 Shooting at…: Engaged Monsters/Vehicles – Shooting". Other headings are returned as they are.
+ */
+export function shortenLabel(heading: string, max: number): string {
+  // Core Rules section titles have no colons, so the first ": " is the one sectionFor put there.
+  const m = /^(\d{2}\.\d{2} )(.+?)(: .+|, continued)$/.exec(heading);
+  if (heading.length <= max || !m) return heading;
+  const [, number, title, rest] = m as unknown as [string, string, string, string];
+  const room = max - number.length - rest.length;
+  if (room < 8) return heading;
+  const cut = title.slice(0, room - 1);
+  const word = cut.lastIndexOf(" ");
+  return `${number}${(word >= room / 2 ? cut.slice(0, word) : cut).trimEnd()}…${rest}`;
+}
+
 /** Most numbered rules added beside the diagrams, examples and boxes that belong to them. */
 export const MAX_SECTION_RULES = 3;
 
@@ -126,7 +147,8 @@ export function sectionFor(c: ChunkRow, nearby: ChunkRow[]): SectionMatch | null
   // the very label of the rule added beside it.
   const letters = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
   const sameName = own === null || letters(own) === letters(best.x.heading.slice(best.x.number.length));
-  return { heading: sameName ? `${best.x.heading}, continued` : `${best.x.heading}: ${own}`, rule: best.x.chunk };
+  const heading = sameName ? `${best.x.heading}, continued` : `${best.x.heading}: ${own}`;
+  return { heading: shortenLabel(heading, MAX_LABEL), rule: best.x.chunk };
 }
 
 /**
@@ -151,13 +173,29 @@ export async function withSectionRules(found: ChunkRow[], store: Store): Promise
   }
   const have = new Set(found.map((c) => c.id));
   let added = 0;
-  return found.flatMap((c) => {
+  const out: ChunkRow[] = [];
+  for (const c of found) {
     const match = unnumbered.has(c) ? sectionFor(c, nearby) : null;
-    if (!match) return [c];
-    const labelled = { ...c, heading: match.heading };
-    if (!match.rule || have.has(match.rule.id) || added >= MAX_SECTION_RULES) return [labelled];
-    have.add(match.rule.id);
-    added++;
-    return [match.rule, labelled];
-  });
+    if (!match) {
+      out.push(c);
+      continue;
+    }
+    if (match.rule && !have.has(match.rule.id) && added < MAX_SECTION_RULES) {
+      have.add(match.rule.id);
+      added++;
+      // Before any short lead-in placed right before this chunk (withShortNeighbours), so the lead-in stays beside it.
+      let at = out.length;
+      while (at > 0 && isJustBefore(out[at - 1]!.id, at === out.length ? c.id : out[at]!.id)) at--;
+      out.splice(at, 0, match.rule);
+    }
+    out.push({ ...c, heading: match.heading });
+  }
+  return out;
+}
+
+/** Whether chunk a comes right before chunk b on the same page. */
+function isJustBefore(a: string, b: string): boolean {
+  const x = slot(a);
+  const y = slot(b);
+  return !!x && !!y && x[0] === y[0] && x[1] === y[1] && x[2] === y[2] - 1;
 }

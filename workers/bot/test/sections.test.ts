@@ -175,6 +175,22 @@ describe("retrieve with section rules", () => {
     );
   });
 
+  it("keeps a short lead-in beside the diagram it introduces, with the rule before both", async () => {
+    const lead = chunk("core:ab12:63:0", { heading: "Note", text: "short lead-in" });
+    const diagram = chunk("core:ab12:63:1", { heading: "Engaged Monsters/Vehicles – Shooting", text: long });
+    const { store, search } = setup([byAt("62:2"), lead, diagram], [diagram.id]);
+    const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).toEqual(["core:ab12:62:2", lead.id, diagram.id]);
+  });
+
+  it("keeps the diagram's own name when a long label is cut to fit", () => {
+    const longTitle = chunk("core:ab12:62:2", { heading: "17.03 Shooting at Engaged Monsters and Vehicles Across the Battlefield Table", text: long });
+    const diagram = chunk("core:ab12:63:0", { heading: "Engaged Monsters/Vehicles – Shooting Across the Battlefield Table Diagram", text: long });
+    const label = sectionFor(diagram, [longTitle, diagram])!.heading;
+    expect(label.length).toBeLessThanOrEqual(120);
+    expect(label).toBe("17.03 Shooting at Engaged Monsters and…: Engaged Monsters/Vehicles – Shooting Across the Battlefield Table Diagram");
+  });
+
   it("labels the diagram without adding the rule twice when the search found the rule too", async () => {
     const { store, search } = setup(core, ["core:ab12:63:0", "core:ab12:62:2"]);
     const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);

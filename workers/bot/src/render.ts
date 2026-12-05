@@ -4,6 +4,7 @@ import { Ids } from "./commands";
 import { truncate, type DiscordMessageBody } from "./discord";
 import type { Answer } from "./answer";
 import type { Context, Lore, Note, Source } from "./retrieve";
+import { shortenLabel } from "./sections";
 
 const EMBED_TOTAL_LIMIT = 6000;
 const COLOR = { high: 0x2e8b57, medium: 0xd4a017, low: 0xb22222 } as const;
@@ -15,28 +16,16 @@ function linkText(s: string, max: number): string {
   return plain.replace(/[\\`*_~|]/g, "\\$&");
 }
 
+/** A heading for a citation; a diagram's label is shortened in its section title (see shortenLabel). */
+function headingText(heading: string, max: number): string {
+  return linkText(shortenLabel(heading, max), max);
+}
+
 /**
  * "Core Rules, p. 12, 3.2 Lone Operative": document, page, then the section (number and title) when the chunk has one.
  * A community summary is a web page, so it has no page number and always says it is a summary. Wahapedia is a
  * web page too: "Wahapedia: Space Marines - Gladius Task Force, Stratagem: Armour of Contempt".
  */
-/**
- * A diagram or box is labelled with its section ("17.03 Shooting at Engaged Monsters and Vehicles: Engaged
- * Monsters/Vehicles – Shooting", "18.03 Disembarking, continued"). When that is too long, the section's title is cut
- * rather than the end, which is what tells the diagram apart from the section's rule cited beside it.
- */
-function headingText(heading: string, max: number): string {
-  const m = /^(\d{2}\.\d{2} )(.+?)(: .+|, continued)$/.exec(heading);
-  if (heading.length <= max || !m) return linkText(heading, max);
-  const [, number, title, rest] = m as unknown as [string, string, string, string];
-  const room = max - number.length - rest.length;
-  if (room < 8) return linkText(heading, max);
-  // Cut at a word: "17.03 Shooting at…: Engaged Monsters/Vehicles – Shooting".
-  const cut = title.slice(0, room - 1);
-  const word = cut.lastIndexOf(" ");
-  return linkText(`${number}${(word >= room / 2 ? cut.slice(0, word) : cut).trimEnd()}…${rest}`, max);
-}
-
 export function citationLabel(s: Source, docMax = 60, headingMax = 60): string {
   const section = s.heading ? `, ${headingText(s.heading, headingMax)}` : "";
   if (s.kind === "community-reference") {
