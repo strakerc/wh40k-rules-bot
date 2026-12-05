@@ -22,7 +22,8 @@ export function shortenLabel(heading: string, max: number): string {
   if (heading.length <= max || !m) return heading;
   const [, number, title, rest] = m as unknown as [string, string, string, string];
   const room = max - number.length - rest.length;
-  if (room < 8) return heading;
+  // No room for any of the section's title: the number and the diagram's own name, which is what sets it apart.
+  if (room < 8) return rest.startsWith(": ") ? `${number}${rest.slice(2)}` : heading;
   const cut = title.slice(0, room - 1);
   const word = cut.lastIndexOf(" ");
   return `${number}${(word >= room / 2 ? cut.slice(0, word) : cut).trimEnd()}…${rest}`;
@@ -96,18 +97,22 @@ export function sectionFor(c: ChunkRow, nearby: ChunkRow[]): SectionMatch | null
   if (!at) return null;
 
   const ownNumber = OWN_NUMBER.exec(c.text)?.[1];
-  if (ownNumber) return { heading: own ? `${ownNumber} ${own}` : ownNumber, rule: null };
+  // With no heading of its own there is no title to give it, and a bare number is no citation.
+  if (ownNumber) return own ? { heading: `${ownNumber} ${own}`, rule: null } : null;
 
   const before = nearby
     .map((p) => ({ p, s: slot(p.id) }))
     .filter((x): x is { p: ChunkRow; s: [string, number, number] } =>
       !!x.s && x.s[0] === at[0] && (x.s[1] === at[1] - 1 || (x.s[1] === at[1] && x.s[2] < at[2])))
     .sort((a, b) => b.s[1] - a.s[1] || b.s[2] - a.s[2]);
-  // The chapters on the chunk's own page, from its numbered headings and chapter tabs: a box on the page that opens
-  // chapter 18 is not about chapter 17 on the facing page.
+  // The chapters already open on the chunk's own page before it, from numbered headings and chapter tabs: a box after
+  // chapter 18's tab is not about chapter 17 on the facing page.
   const chapters = new Set(
     nearby
-      .filter((p) => slot(p.id)?.[0] === at[0] && slot(p.id)?.[1] === at[1])
+      .filter((p) => {
+        const s = slot(p.id);
+        return !!s && s[0] === at[0] && s[1] === at[1] && s[2] < at[2];
+      })
       .flatMap((p) => [sectionNumber(cleanHeading(p.heading))?.slice(0, 2), CHAPTER_TAB.exec(p.text)?.[1]])
       .filter((x): x is string => !!x),
   );
@@ -154,10 +159,11 @@ export function sectionFor(c: ChunkRow, nearby: ChunkRow[]): SectionMatch | null
 /**
  * Labels each unnumbered Core Rules chunk with the section it belongs to (see sectionFor), and adds that section's rule
  * just before it (up to MAX_SECTION_RULES in all), so the answer can cite the rule itself. The rule often sits at the
- * foot of the page before, where the short-neighbour search doesn't look. Extra context only: a failed lookup leaves the
- * chunks as they were.
+ * foot of the page before, where the short-neighbour search doesn't look. `hits` are the search's own results among
+ * `found` (the rest are short neighbours): an added rule never moves ahead of one. Extra context only: a failed lookup
+ * leaves the chunks as they were.
  */
-export async function withSectionRules(found: ChunkRow[], store: Store): Promise<ChunkRow[]> {
+export async function withSectionRules(found: ChunkRow[], store: Store, hits: Set<string> = new Set(found.map((c) => c.id))): Promise<ChunkRow[]> {
   const unnumbered = new Set(found.filter((c) => classifyChunk(c) === "core-rules" && !sectionNumber(cleanHeading(c.heading))));
   const prefixes = [...unnumbered].flatMap((c) => {
     const s = slot(c.id);
@@ -185,7 +191,7 @@ export async function withSectionRules(found: ChunkRow[], store: Store): Promise
       added++;
       // Before any short lead-in placed right before this chunk (withShortNeighbours), so the lead-in stays beside it.
       let at = out.length;
-      while (at > 0 && isJustBefore(out[at - 1]!.id, at === out.length ? c.id : out[at]!.id)) at--;
+      while (at > 0 && !hits.has(out[at - 1]!.id) && isJustBefore(out[at - 1]!.id, at === out.length ? c.id : out[at]!.id)) at--;
       out.splice(at, 0, match.rule);
     }
     out.push({ ...c, heading: match.heading });

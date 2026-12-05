@@ -123,6 +123,16 @@ describe("sectionFor", () => {
     expect(sectionFor(bare, [byAt("62:2"), bare])?.heading).toBe("17.03 Shooting at Engaged Monsters and Vehicles, continued");
   });
 
+  it("ignores a chapter that opens later on the page", () => {
+    const diagram = chunk("core:ab12:63:0", { heading: "Engaged Monsters/Vehicles – Shooting", text: long });
+    const tab = chunk("core:ab12:63:3", { heading: "Transports", text: "18 TRANSPORT models can carry passengers" });
+    expect(sectionFor(diagram, [byAt("62:2"), diagram, tab])?.rule?.id).toBe("core:ab12:62:2");
+  });
+
+  it("gives no label to a headless chunk that opens with a section number", () => {
+    expect(sectionFor(chunk("core:ab12:55:5", { heading: null, text: "15.11 1CP CORE STRATAGEM" }), core)).toBeNull();
+  });
+
   it("treats only a real chapter tab as a chapter opening", () => {
     const tenModels = chunk("core:ab12:63:0", { heading: "Engaged Monsters/Vehicles – Shooting", text: "10 models in a unit are within 6\" of the VEHICLE" });
     expect(sectionFor(tenModels, [byAt("62:2"), tenModels])?.rule?.id).toBe("core:ab12:62:2");
@@ -160,6 +170,9 @@ describe("citationLabel for a diagram", () => {
       "Core Rules, p. 63, 17.03 Shooting at Engaged Monsters and Vehicles, continued",
     );
     expect(citationLabel(source("12.06 Overrun Fight"))).toBe("Core Rules, p. 63, 12.06 Overrun Fight");
+    expect(citationLabel(source("17.03 Shooting at Engaged Monsters and Vehicles: A Very Long Diagram Name That Fills the Space"))).toBe(
+      "Core Rules, p. 63, 17.03 A Very Long Diagram Name That Fills the Space",
+    );
   });
 });
 
@@ -189,6 +202,16 @@ describe("retrieve with section rules", () => {
     const label = sectionFor(diagram, [longTitle, diagram])!.heading;
     expect(label.length).toBeLessThanOrEqual(120);
     expect(label).toBe("17.03 Shooting at Engaged Monsters and…: Engaged Monsters/Vehicles – Shooting Across the Battlefield Table Diagram");
+  });
+
+  it("never moves an added rule ahead of an earlier found chunk", async () => {
+    const top = chunk("core:ab12:62:3", { heading: "17.04 Other Rule", text: long });
+    const diagram = chunk("core:ab12:62:4", { heading: "Engaged Monsters/Vehicles – Shooting", text: long });
+    const rule = { ...byAt("62:2"), text: long }; // long, so it isn't also added as top's short neighbour
+    const { store, search } = setup([rule, top, diagram], [top.id, diagram.id]);
+    const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);
+    expect(ids[0]).toBe(top.id);
+    expect(ids.indexOf("core:ab12:62:2")).toBe(ids.indexOf(diagram.id) - 1);
   });
 
   it("labels the diagram without adding the rule twice when the search found the rule too", async () => {
