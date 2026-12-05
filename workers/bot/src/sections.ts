@@ -163,7 +163,13 @@ export function sectionFor(c: ChunkRow, nearby: ChunkRow[]): SectionMatch | null
  * `found` (the rest are short neighbours): an added rule never moves ahead of one. Extra context only: a failed lookup
  * leaves the chunks as they were.
  */
-export async function withSectionRules(found: ChunkRow[], store: Store, hits: Set<string> = new Set(found.map((c) => c.id))): Promise<ChunkRow[]> {
+export async function withSectionRules(
+  found: ChunkRow[],
+  store: Store,
+  hits: Set<string> = new Set(found.map((c) => c.id)),
+  /** Receives the rules added, so the caller can look for updates and FAQs about them too. */
+  addedRules: ChunkRow[] = [],
+): Promise<ChunkRow[]> {
   const unnumbered = new Set(found.filter((c) => classifyChunk(c) === "core-rules" && !sectionNumber(cleanHeading(c.heading))));
   const prefixes = [...unnumbered].flatMap((c) => {
     const s = slot(c.id);
@@ -193,6 +199,7 @@ export async function withSectionRules(found: ChunkRow[], store: Store, hits: Se
       let at = out.length;
       while (at > 0 && !hits.has(out[at - 1]!.id) && isJustBefore(out[at - 1]!.id, at === out.length ? c.id : out[at]!.id)) at--;
       out.splice(at, 0, match.rule);
+      addedRules.push(match.rule);
     }
     out.push({ ...c, heading: match.heading });
   }

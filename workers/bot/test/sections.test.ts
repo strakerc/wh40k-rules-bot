@@ -214,6 +214,15 @@ describe("retrieve with section rules", () => {
     expect(ids.indexOf("core:ab12:62:2")).toBe(ids.indexOf(diagram.id) - 1);
   });
 
+  it("looks for FAQs about the section rule it adds", async () => {
+    const faq = chunk("faq:cd34:3:0", {
+      title: "Core Rules FAQ", heading: "FAQs", text: "Q: Shooting at Engaged Monsters and Vehicles: can BLAST weapons target them? A: No.",
+    });
+    const { store, search } = setup([byAt("62:2"), byAt("63:0"), faq], ["core:ab12:63:0"]);
+    const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).toContain(faq.id);
+  });
+
   it("labels the diagram without adding the rule twice when the search found the rule too", async () => {
     const { store, search } = setup(core, ["core:ab12:63:0", "core:ab12:62:2"]);
     const ids = (await retrieve("q", search, store)).sources.map((s) => s.chunkId);
