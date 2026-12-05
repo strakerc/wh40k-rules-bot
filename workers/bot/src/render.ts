@@ -16,9 +16,9 @@ function linkText(s: string, max: number): string {
   return plain.replace(/[\\`*_~|]/g, "\\$&");
 }
 
-/** A heading for a citation; a diagram's label is shortened in its section title (see shortenLabel). */
-function headingText(heading: string, max: number): string {
-  return linkText(shortenLabel(heading, max), max);
+/** A heading for a citation; a Core Rules diagram's label is shortened in its section title (see shortenLabel). */
+function headingText(s: Source, max: number): string {
+  return linkText(s.kind === "core-rules" ? shortenLabel(s.heading!, max) : s.heading!, max);
 }
 
 /**
@@ -27,7 +27,7 @@ function headingText(heading: string, max: number): string {
  * web page too: "Wahapedia: Space Marines - Gladius Task Force, Stratagem: Armour of Contempt".
  */
 export function citationLabel(s: Source, docMax = 60, headingMax = 60): string {
-  const section = s.heading ? `, ${headingText(s.heading, headingMax)}` : "";
+  const section = s.heading ? `, ${headingText(s, headingMax)}` : "";
   if (s.kind === "community-reference") {
     const title = /^wahapedia\b/i.test(s.docTitle) ? s.docTitle : `Wahapedia: ${s.docTitle}`;
     return `${linkText(title, docMax)}${section}`;
