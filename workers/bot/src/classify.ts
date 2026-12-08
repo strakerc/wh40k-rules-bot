@@ -21,10 +21,12 @@ Pick one kind:
 - joke: something dressed up as a correction (it says the answer, the bot or someone is wrong, or claims what a rule is) that is not a serious rules claim: trolling, verdicts about people ("Straker is wrong"), opinions about game design, armies or balance ("CP is good", "Custodes are broken"), house rules, or claims that are obviously absurd or made up (rules that don't exist, silly numbers, "my army auto-wins"). When in doubt between correction and joke, it is a joke unless it names a real rule or document.
 - disagree: says the answer is wrong but does not say what is right.
 - agree: confirms the answer or thanks the bot.
-- question: a follow-up question.
+- question: a new follow-up question that doesn't challenge the answer.
 - other: anything else, including plain banter and laughter that doesn't pose as a correction ("lol", "bot got owned") and off-topic chat.
 
-For a correction, write "correction" as the right ruling in one to three plain sentences that make sense without the reply, using only what the member said. Do not add rules knowledge of your own, and do not judge whether a serious claim is right: moderators review it later. Put any document, rule or page the member names in "reference", else "".
+A pointed question is a correction, not a question, when it clearly disputes a specific point the answer made or a premise it accepted, and makes plain what the member thinks the rules say. A sincere question about a new case, or one asking whether something is allowed without disputing the answer, stays a question. "Can you overwatch a unit in your own Movement phase?" under an answer that assumed you can means "you can't". So does "Isn't Perils of the Warp from an older edition?". Restate it as the ruling the member implies ("Fire Overwatch can't be used in your own Movement phase, so the situation in the question can't happen."). Do this only for a serious rules point; a pointed question that is really a joke is a joke.
+
+For a correction, write "correction" as the right ruling in one to three plain sentences that make sense without the reply, using only what the member said or plainly implied. Do not add rules knowledge of your own, and do not judge whether a serious claim is right: moderators review it later. Put any document, rule or page the member names in "reference", else "".
 
 For a joke, write "quip": one or two short sentences in the voice of a snarky dungeon-system AI announcer that laughs along with the joke and makes plain it changes no ruling (for example that it was filed under comedy, not the rulebook). Tease lightly and kindly; no slurs, no @mentions, and nothing about health, family, sexuality, politics or religion.
 

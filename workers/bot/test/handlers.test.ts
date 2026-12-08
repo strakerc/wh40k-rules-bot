@@ -182,6 +182,34 @@ describe("corrections", () => {
     expect(f.search.upserted).toEqual([1]);
   });
 
+  it("a pointed question that challenges the answer is saved as the ruling it implies", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "correction", correction: "Fire Overwatch can't be used in your own Movement phase, so this can't happen.", reference: "", quip: "" });
+    await handle(submitCorrection("Can you overwatch a unit in your own movement phase?"), f.deps);
+    await f.settle();
+    const c = f.store.corrections.get(1)!;
+    expect(c).toMatchObject({ status: "active", screen: "correction" });
+    expect(c.correction).toBe(
+      "Fire Overwatch can't be used in your own Movement phase, so this can't happen.\n(Put as a question: \"Can you overwatch a unit in your own movement phase?\")",
+    );
+  });
+
+  it("a pointed question followed by a reference is restated too", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "correction", correction: "Fire Overwatch is only used in the opponent's turn.", reference: "15.08", quip: "" });
+    await handle(submitCorrection("Can you really overwatch in your own Movement phase? 15.08 says opponent's."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)!.correction).toMatch(/^Fire Overwatch is only used in the opponent's turn\.\n\(Put as a question:/);
+  });
+
+  it("a correction stated outright keeps the member's own words", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "correction", correction: "Lone Operative only protects the unit beyond 12 inches.", reference: "", quip: "" });
+    await handle(submitCorrection("Only within 12 inches, see Lone Operative."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)!.correction).toBe("Only within 12 inches, see Lone Operative.");
+  });
+
   function submitCorrection(value: string, id = "int2") {
     return interaction({
       id, type: 5,
