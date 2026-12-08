@@ -58,14 +58,22 @@ export class MemoryStore implements Store {
     return [...this.answers.values()].find((a) => a.message_id === messageId) ?? null;
   }
   async addCorrection(c: Parameters<Store["addCorrection"]>[0]) {
+    const existing = c.interactionId ? await this.getCorrectionByInteraction(c.interactionId) : null;
+    if (existing) return existing.id; // as ON CONFLICT (interaction_id) DO NOTHING
     const id = this.nextId++;
     this.corrections.set(id, {
       id, answer_id: c.answerId, question: c.question, correction: c.correction, reference: c.reference,
-      author_id: c.authorId, author_name: c.authorName, status: c.rejectedByScreen ? "rejected" : "active",
-      reviewed_by: c.rejectedByScreen ? "screen" : null, screen: c.screen ?? null, doc_versions: JSON.stringify(c.docVersions),
+      author_id: c.authorId, author_name: c.authorName, status: c.heldAs ? "rejected" : "active",
+      reviewed_by: c.heldAs ?? null, screen: c.screen ?? null, doc_versions: JSON.stringify(c.docVersions),
       created_at: c.createdAt, ...(c.interactionId ? { interaction_id: c.interactionId } : {}),
     });
     return id;
+  }
+  async activateCorrection(id: number) {
+    const c = this.corrections.get(id);
+    if (!c || c.status !== "rejected" || c.reviewed_by !== "pending") return false;
+    Object.assign(c, { status: "active", reviewed_by: null });
+    return true;
   }
   async reviewCorrection(id: number, status: "verified" | "rejected", reviewerId: string) {
     const c = this.corrections.get(id)!;

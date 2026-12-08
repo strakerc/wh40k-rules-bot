@@ -238,7 +238,52 @@ describe("corrections", () => {
     expect((f.edits.at(-1)!.embeds as { title?: string }[])[0]!.title).toBe("📝 Rules correction");
   });
 
-  it("an expired correction job posts nothing and spends no Claude call", async () => {
+  it("a refused correction is kept on record but never used, and the member isn't told to retry", async () => {
+    const f = await answered();
+    f.deps.classify = async () => { throw new RefusedError("no"); };
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "screen", screen: "refused" });
+    expect(f.edits.at(-1)!.content).not.toContain("try Correct this again in a minute");
+  });
+
+  it("an accepted correction whose card can't be posted stays pending: never used, indexed or followed up", async () => {
+    const f = await answered();
+    const ok = f.deps.editOriginal;
+    f.deps.editOriginal = async () => { throw new Error("HTTP 500"); };
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "pending", screen: "correction" });
+    expect(await f.store.getCorrections([1])).toEqual([]);
+    expect(f.search.upserted).toEqual([]);
+
+    // Delivered again: the card goes up, then the note counts.
+    f.deps.editOriginal = ok;
+    const { correctionJob } = await import("../src/handlers");
+    await correctionJob({
+      kind: "correction", interactionId: "int2", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "Only within 12 inches.", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000,
+    }, f.deps);
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "active", reviewed_by: null });
+    expect(f.search.upserted).toEqual([1]);
+    expect(f.classified).toHaveLength(1);
+  });
+
+  it("a redelivered job leaves a verified correction's card alone", async () => {
+    const f = await answered();
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    Object.assign(f.store.corrections.get(1)!, { status: "verified", reviewed_by: "mod" });
+    const before = f.edits.length;
+    const { correctionJob } = await import("../src/handlers");
+    await correctionJob({
+      kind: "correction", interactionId: "int2", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "Only within 12 inches.", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000,
+    }, f.deps);
+    expect(f.edits.length).toBe(before);
+  });
+
+  it("an expired correction job is kept on record unused, posts nothing and spends no Claude call", async () => {
     const f = await answered();
     const before = f.edits.length;
     const { correctionJob } = await import("../src/handlers");
@@ -248,7 +293,7 @@ describe("corrections", () => {
     }, f.deps);
     expect(f.classified).toEqual([]);
     expect(f.edits.length).toBe(before);
-    expect(f.store.corrections.size).toBe(0);
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "expired" });
   });
 
   it("a moderator can't verify their own correction, but another moderator can", async () => {

@@ -18,11 +18,11 @@ export const CLASSIFY_SYSTEM_PROMPT = `You sort what members of a Warhammer 40,0
 
 Pick one kind:
 - correction: a serious, specific claim about what the 40k rules say (a rule, value, timing, keyword, ability or document) that a moderator could check, saying the answer is wrong or incomplete in a way that changes the outcome AND what the right ruling is (or which rule decides it).
-- joke: anything dressed up as a correction that is not a serious rules claim: banter, trolling, insults, verdicts about people ("Straker is wrong"), opinions about game design, armies or balance ("CP is good", "Custodes are broken"), house rules, or claims that are obviously absurd or made up (rules that don't exist, silly numbers, "my army auto-wins"). When in doubt between correction and joke, it is a joke unless it names a real rule or document.
+- joke: something dressed up as a correction (it says the answer, the bot or someone is wrong, or claims what a rule is) that is not a serious rules claim: trolling, verdicts about people ("Straker is wrong"), opinions about game design, armies or balance ("CP is good", "Custodes are broken"), house rules, or claims that are obviously absurd or made up (rules that don't exist, silly numbers, "my army auto-wins"). When in doubt between correction and joke, it is a joke unless it names a real rule or document.
 - disagree: says the answer is wrong but does not say what is right.
 - agree: confirms the answer or thanks the bot.
 - question: a follow-up question.
-- other: anything else (off-topic chat).
+- other: anything else, including plain banter and laughter that doesn't pose as a correction ("lol", "bot got owned") and off-topic chat.
 
 For a correction, write "correction" as the right ruling in one to three plain sentences that make sense without the reply, using only what the member said. Do not add rules knowledge of your own, and do not judge whether a serious claim is right: moderators review it later. Put any document, rule or page the member names in "reference", else "".
 

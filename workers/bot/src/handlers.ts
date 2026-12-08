@@ -345,15 +345,15 @@ function citedVersions(sources: string): Record<string, string> {
 
 /**
  * Runs in the queue consumer. Screens a Correct this form with Claude, then posts the result in place of
- * "thinking…": a serious rules claim becomes a note (the review card, then indexed so answers find it); anything else
- * is saved as rejected and never used, with a laugh for a joke. Never throws; a job delivered twice saves one
- * correction (by its interaction id) and posts the same outcome again.
+ * "thinking…": a serious rules claim becomes a note (saved pending, the review card posted, then made active and
+ * indexed so answers find it); anything else is saved as rejected and never used, with a laugh for a joke. Never
+ * throws. A job delivered twice, even at once, saves one correction (by its interaction id) and screens it once
+ * unless the deliveries overlap.
  */
 export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<void> {
   const id = job.interactionId;
   const log = (event: string, data: Record<string, unknown> = {}) =>
     console.error(JSON.stringify({ event, interaction: id, ...data }));
-  if (deps.nowMs() - job.enqueuedAt > TOKEN_LIFETIME_MS) return log("correction_expired");
   const post = (body: DiscordMessageBody) =>
     deps.editOriginal(job.applicationId, job.token, body).then(() => true, (err) => {
       log("correction_post_failed", { error: String(err) });
@@ -361,39 +361,50 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<voi
     });
   try {
     const answer = await deps.store.getAnswer(job.answerId);
+    const save = (screen: string | null, heldAs: "screen" | "pending" | "expired") => deps.store.addCorrection({
+      answerId: job.answerId, question: answer?.question ?? "", correction: job.correction, reference: job.reference,
+      authorId: job.authorId, authorName: job.authorName, docVersions: citedVersions(answer?.sources ?? "[]"),
+      createdAt: deps.now(), screen: screen ?? undefined, heldAs, interactionId: id,
+    });
+    let row = await deps.store.getCorrectionByInteraction(id);
+    if (!row && deps.nowMs() - job.enqueuedAt > TOKEN_LIFETIME_MS) {
+      // Too late to screen it or tell the member: kept on record, never used.
+      if (answer) await save(null, "expired");
+      log("correction_expired");
+      return;
+    }
     if (!answer?.answer) {
       await post({ content: "That answer is no longer on record, so the correction wasn't saved." });
       return;
     }
-    let row = await deps.store.getCorrectionByInteraction(id);
     let quip = "";
     if (!row) {
       const text = job.reference ? `${job.correction}\n\nWhere it says so: ${job.reference}` : job.correction;
-      let verdict: ReplyVerdict;
+      let kind: string;
       try {
-        verdict = await deps.classify(answer.question, answer.answer, text);
+        const verdict = await deps.classify(answer.question, answer.answer, text);
+        kind = verdict.kind;
+        quip = verdict.quip ?? "";
       } catch (err) {
         log("correction_screen_failed", { error: String(err) });
-        await post({ content: "I couldn't check that correction just now, so it wasn't saved. Please try Correct this again in a minute." });
-        return;
+        if (!(err instanceof RefusedError)) {
+          await post({ content: "I couldn't check that correction just now, so it wasn't saved. Please try Correct this again in a minute." });
+          return;
+        }
+        kind = "refused"; // asking again gets the same refusal: kept on record, never used
       }
-      quip = verdict.quip ?? "";
-      const accepted = verdict.kind === "correction";
-      const noteId = await deps.store.addCorrection({
-        answerId: answer.id, question: answer.question, correction: job.correction, reference: job.reference,
-        authorId: job.authorId, authorName: job.authorName, docVersions: citedVersions(answer.sources), createdAt: deps.now(),
-        screen: verdict.kind, rejectedByScreen: !accepted, interactionId: id,
-      });
-      row = await deps.store.getCorrection(noteId);
+      row = await deps.store.getCorrection(await save(kind, kind === "correction" ? "pending" : "screen"));
       if (!row) throw new Error("saved correction not found");
     }
     if (row.reviewed_by === "screen") {
-      await post(row.screen === "joke" || !row.screen ? renderJokeRejected(quip) : renderNotACorrection(notCorrectionKind(row.screen)));
+      await post(row.screen === "joke" ? renderJokeRejected(quip) : renderNotACorrection(notCorrectionKind(row.screen ?? "")));
       return;
     }
-    if (row.status === "rejected") return; // a moderator rejected it, or its author was wiped, since: nothing to show
-    // Moderators see it (and can reject it) before answers can use it.
+    // Only a correction still waiting for its card gets one: a moderator may have verified or rejected it since.
+    if (row.reviewed_by !== "pending") return;
+    // Moderators see it (and can reject it) before answers can use it or a follow-up is written from it.
     if (!(await post(renderCorrectionPosted(row.id, row.author_name, answer.question, row.correction, row.reference)))) return;
+    if (!(await deps.store.activateCorrection(row.id))) return;
     try {
       await deps.search.upsertNote(row.id, await deps.search.embed(noteEmbeddingText(answer.question, row.correction)));
     } catch (err) {

@@ -1,8 +1,9 @@
 -- Corrections are screened before they count: Claude sorts each one made with the Correct this button, and jokes,
 -- trolling, opinions and anything else that isn't a serious rules claim are saved as rejected (reviewed_by 'screen')
--- and never used in answers. See correctionJob in workers/bot/src/handlers.ts.
+-- and never used in answers. A serious one is saved rejected with reviewed_by 'pending' until its review card is up,
+-- then made active. See correctionJob in workers/bot/src/handlers.ts.
 
--- How Claude sorted it: correction | joke | disagree | agree | question | other. Null for corrections made before
+-- How Claude sorted it: correction | joke | disagree | agree | question | other | refused. Null for corrections made before
 -- screening, and for corrections to private answers (never used in answers, so not screened).
 ALTER TABLE bot_corrections ADD COLUMN screen TEXT;
 
