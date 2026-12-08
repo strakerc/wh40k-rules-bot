@@ -27,8 +27,14 @@ export interface CorrectionRow {
   author_id: string;
   author_name: string;
   status: "active" | "verified" | "rejected";
-  /** Discord id of the moderator, or "forgotten" when the author was wiped with /roster forget. */
+  /**
+   * Discord id of the moderator; "forgotten" when the author was wiped with /roster forget; "screen" when Claude
+   * found it wasn't a serious rules claim; "pending" while its review card isn't up yet; "expired" when it couldn't
+   * be screened in time; "audit" when a maintainer rejected it by hand. All but a moderator's id mean rejected.
+   */
   reviewed_by?: string | null;
+  /** How Claude sorted it before it counted (a kind from classify.ts); null for older and private corrections. */
+  screen?: string | null;
   doc_versions: string; // JSON {doc_id: file}
   created_at: string;
 }
@@ -62,6 +68,19 @@ export interface NewCorrection {
   createdAt: string;
   /** "reply" when the bot read it from a member's reply; defaults to "button". */
   source?: "button" | "reply";
+  /** How Claude sorted it (a kind from classify.ts). Unset when it wasn't screened. */
+  screen?: string;
+  /**
+   * Saved as rejected and never used, with this as reviewed_by: "screen" (Claude found it isn't a serious rules
+   * claim), "pending" (accepted, waiting for its review card: activateCorrection makes it count) or "expired" (it
+   * couldn't be screened in time). Unset: saved active.
+   */
+  heldAs?: "screen" | "pending" | "expired";
+  /**
+   * The Correct this form it came from: one correction per form, however often the job runs. When a correction
+   * from this form is already saved, nothing is written and its id is returned.
+   */
+  interactionId?: string;
 }
 
 export interface Store {
@@ -76,12 +95,16 @@ export interface Store {
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
+  /** The correction made from this Correct this form, if it was saved already. */
+  getCorrectionByInteraction(interactionId: string): Promise<CorrectionRow | null>;
   startAnswer(a: { id: string; guildId?: string; channelId?: string; userId: string; question: string; isPrivate: boolean; createdAt: string }): Promise<void>;
   finishAnswer(a: { id: string; answer: string; sources: SourceRef[]; noteIds: number[]; confidence: string; model: string }): Promise<void>;
   setAnswerMessage(id: string, messageId: string): Promise<void>;
   getAnswer(id: string): Promise<AnswerRow | null>;
   getAnswerByMessage(messageId: string): Promise<AnswerRow | null>;
   addCorrection(c: NewCorrection): Promise<number>;
+  /** pending → active, once its review card is up. false if it isn't pending any more (a moderator got there first). */
+  activateCorrection(id: number): Promise<boolean>;
   /** false if nothing changed: the note was withdrawn (its author asked to be forgotten) and stays rejected. */
   reviewCorrection(id: number, status: "verified" | "rejected", reviewerId: string, at: string): Promise<boolean>;
   vote(answerId: string, userId: string, vote: 1 | -1, at: string): Promise<void>;
@@ -270,6 +293,10 @@ export function d1Store(db: D1Database): Store {
       return db.prepare("SELECT * FROM bot_corrections WHERE id = ?1").bind(id).first<CorrectionRow>();
     },
 
+    async getCorrectionByInteraction(interactionId) {
+      return db.prepare("SELECT * FROM bot_corrections WHERE interaction_id = ?1").bind(interactionId).first<CorrectionRow>();
+    },
+
     async startAnswer(a) {
       await db
         .prepare("INSERT OR IGNORE INTO bot_answers (id, guild_id, channel_id, user_id, question, is_private, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
@@ -302,13 +329,32 @@ export function d1Store(db: D1Database): Store {
     async addCorrection(c) {
       const row = await db
         .prepare(
-          `INSERT INTO bot_corrections (answer_id, question, correction, reference, author_id, author_name, doc_versions, created_at, source)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id`,
+          `INSERT INTO bot_corrections (answer_id, question, correction, reference, author_id, author_name, doc_versions, created_at, source,
+             screen, interaction_id, status, reviewed_by, reviewed_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+           ON CONFLICT (interaction_id) DO NOTHING RETURNING id`,
         )
-        .bind(c.answerId, c.question, c.correction, c.reference, c.authorId, c.authorName, JSON.stringify(c.docVersions), c.createdAt, c.source ?? "button")
+        .bind(
+          c.answerId, c.question, c.correction, c.reference, c.authorId, c.authorName, JSON.stringify(c.docVersions), c.createdAt, c.source ?? "button",
+          c.screen ?? null, c.interactionId ?? null,
+          c.heldAs ? "rejected" : "active", c.heldAs ?? null, c.heldAs ? c.createdAt : null,
+        )
         .first<{ id: number }>();
-      if (!row) throw new Error("insert into bot_corrections returned no id");
-      return row.id;
+      if (row) return row.id;
+      // Another delivery of the same form saved it first.
+      const existing = c.interactionId
+        ? await db.prepare("SELECT id FROM bot_corrections WHERE interaction_id = ?1").bind(c.interactionId).first<{ id: number }>()
+        : null;
+      if (!existing) throw new Error("insert into bot_corrections returned no id");
+      return existing.id;
+    },
+
+    async activateCorrection(id) {
+      const res = await db
+        .prepare("UPDATE bot_corrections SET status = 'active', reviewed_by = NULL, reviewed_at = NULL WHERE id = ?1 AND status = 'rejected' AND reviewed_by = 'pending'")
+        .bind(id)
+        .run();
+      return (res.meta.changes ?? 0) > 0;
     },
 
     async reviewCorrection(id, status, reviewerId, at) {

@@ -1,6 +1,7 @@
 import type { Answer } from "../src/answer";
 import type { DiscordMessageBody, Interaction } from "../src/discord";
-import { answerJob, type Deps } from "../src/handlers";
+import type { ReplyVerdict } from "../src/classify";
+import { answerJob, correctionJob, isCorrectionJob, type AnswerJob, type Deps } from "../src/handlers";
 import type { Context, Search } from "../src/retrieve";
 import type { AnswerRow, ChunkRow, CorrectionRow, Store } from "../src/store";
 import { d1MemberStore } from "../src/members";
@@ -41,6 +42,9 @@ export class MemoryStore implements Store {
     return ids.flatMap((id) => { const c = this.corrections.get(id); return c && c.status !== "rejected" ? [c] : []; });
   }
   async getCorrection(id: number) { return this.corrections.get(id) ?? null; }
+  async getCorrectionByInteraction(interactionId: string) {
+    return [...this.corrections.values()].find((c) => (c as { interaction_id?: string }).interaction_id === interactionId) ?? null;
+  }
   async startAnswer(a: { id: string; question: string; isPrivate: boolean }) {
     this.answers.set(a.id, { id: a.id, question: a.question, is_private: a.isPrivate ? 1 : 0, answer: null, sources: "[]", message_id: null });
   }
@@ -54,13 +58,22 @@ export class MemoryStore implements Store {
     return [...this.answers.values()].find((a) => a.message_id === messageId) ?? null;
   }
   async addCorrection(c: Parameters<Store["addCorrection"]>[0]) {
+    const existing = c.interactionId ? await this.getCorrectionByInteraction(c.interactionId) : null;
+    if (existing) return existing.id; // as ON CONFLICT (interaction_id) DO NOTHING
     const id = this.nextId++;
     this.corrections.set(id, {
       id, answer_id: c.answerId, question: c.question, correction: c.correction, reference: c.reference,
-      author_id: c.authorId, author_name: c.authorName, status: "active", doc_versions: JSON.stringify(c.docVersions),
-      created_at: c.createdAt,
+      author_id: c.authorId, author_name: c.authorName, status: c.heldAs ? "rejected" : "active",
+      reviewed_by: c.heldAs ?? null, screen: c.screen ?? null, doc_versions: JSON.stringify(c.docVersions),
+      created_at: c.createdAt, ...(c.interactionId ? { interaction_id: c.interactionId } : {}),
     });
     return id;
+  }
+  async activateCorrection(id: number) {
+    const c = this.corrections.get(id);
+    if (!c || c.status !== "rejected" || c.reviewed_by !== "pending") return false;
+    Object.assign(c, { status: "active", reviewed_by: null });
+    return true;
   }
   async reviewCorrection(id: number, status: "verified" | "rejected", reviewerId: string) {
     const c = this.corrections.get(id)!;
@@ -93,19 +106,26 @@ export function fakeDeps(over: Partial<Deps> = {}) {
   let answer: Answer = { answer: "Yes, see [S1].", sourceKeys: ["S1"], noteKeys: [], confidence: "high", model: "claude-opus-5-5" };
   const { d1, raw } = sqliteD1();
   const members = d1MemberStore(d1);
+  let verdict: ReplyVerdict = { kind: "correction", correction: "restated", reference: "", quip: "" };
+  const classified: string[] = [];
   const deps: Deps = {
     store, search, members, glossary: d1GlossaryStore(d1),
+    classify: async (_q, _a, text) => { classified.push(text); return verdict; },
     ask: async (question, ctx) => { asked.push({ question, ctx }); return answer; },
     editOriginal: async (_a, _t, body) => { edits.push(body); return { id: `msg-${edits.length}` }; },
     // Stands in for the queue: the job runs after the interaction response, like the real consumer.
-    enqueueAnswer: async (job) => void pending.push(Promise.resolve().then(() => answerJob(job, deps))),
+    enqueueAnswer: async (job) => void pending.push(Promise.resolve().then(async () => {
+      if (isCorrectionJob(job)) await correctionJob(job, deps);
+      else await answerJob(job as AnswerJob, deps);
+    })),
     defer: (p) => void pending.push(p),
     now: () => "2026-11-27T00:00:00.000Z",
     nowMs: () => 1_000_000,
     ...over,
   };
   return {
-    deps, store, search, edits, asked, members, d1, raw,
+    deps, store, search, edits, asked, members, d1, raw, classified,
+    setVerdict: (v: ReplyVerdict) => { verdict = v; },
     setAnswer: (a: Partial<Answer>) => { answer = { ...answer, ...a }; },
     settle: async () => { while (pending.length) await pending.shift(); },
   };

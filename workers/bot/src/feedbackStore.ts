@@ -41,7 +41,7 @@ export interface ReplyToSort {
   correction_status: string | null;
 }
 
-export type ReplyKind = "correction" | "correction_unshown" | "agree" | "disagree" | "question" | "other" | "unreadable";
+export type ReplyKind = "correction" | "correction_unshown" | "joke" | "agree" | "disagree" | "question" | "other" | "unreadable";
 
 export interface FeedbackStore {
   /** Answered, public answers with a Discord message, newest first. */

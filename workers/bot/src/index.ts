@@ -2,7 +2,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import { askClaude, DEFAULT_MODEL } from "./answer";
 import { handleAnnounce } from "./announce";
 import { editOriginal, verifySignature, type Interaction } from "./discord";
-import { answerJob, handle, type AnswerJob, type Deps } from "./handlers";
+import { answerJob, correctionJob, handle, isCorrectionJob, type AnswerJob, type CorrectionJob, type Deps } from "./handlers";
+import { classifyReply } from "./classify";
 import { botApi } from "./botApi";
 import { d1DispatchStore, dispatchWahapediaRefresh } from "./dispatch";
 import { d1FollowupStore, followupJob, isFollowupJob, type FollowupJob } from "./followups";
@@ -41,8 +42,8 @@ export interface Env {
   CF_VERSION_METADATA?: { id: string; timestamp?: string };
 }
 
-/** The answers queue carries /rules and /matchup questions and follow-ups to corrected answers. */
-export type QueueJob = AnswerJob | FollowupJob | MatchupJob;
+/** The answers queue carries /rules and /matchup questions, corrections to screen, and follow-ups to corrected answers. */
+export type QueueJob = AnswerJob | FollowupJob | MatchupJob | CorrectionJob;
 
 const MAX_BODY_BYTES = 64 * 1024;
 /**
@@ -70,6 +71,7 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
     store: d1Store(env.DB),
     search: cloudflareSearch(env),
     ask: (question, context) => askClaude(client, question, context, model),
+    classify: (question, answer, text) => classifyReply(client, model, question, answer, text),
     editOriginal: (appId, token, msg) => editOriginal(appId, token, msg),
     enqueueAnswer: async (job) => void (await env.ANSWERS.send(job)),
     defer: (work) => ctx.waitUntil(work),
@@ -142,6 +144,12 @@ export default {
             post: (channelId, body) => api.postMessage(channelId, body),
             now: d.now,
           }); // never throws; a failure is recorded and retried by the cron
+        }
+      } else if (isCorrectionJob(job)) {
+        // Never throws; the outcome (or an apology) is posted to Discord. A card that couldn't go up is tried again.
+        if ((await correctionJob(job, d)) === "retry") {
+          msg.retry({ delaySeconds: 30 });
+          continue;
         }
       } else if (isMatchupJob(job)) {
         const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });

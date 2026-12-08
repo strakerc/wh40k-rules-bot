@@ -300,3 +300,27 @@ export function renderTermAdded(termId: number, authorName: string, term: string
     ],
   };
 }
+
+/** Shown under a joke, troll or opinion sent as a correction: the bot laughs along, but none of it reaches its rules. */
+export function renderJokeRejected(quip: string): DiscordMessageBody {
+  const line = quip.trim() ? `${escapeMarkdown(truncate(quip.trim().replace(/\s+/g, " "), 300))}\n` : "";
+  return {
+    content: `${line}-# 🃏 Filed under comedy, not rules: this changes no ruling. A serious correction says what the rules say and names the rule or document.`,
+  };
+}
+
+/** Shown when a Correct this form held no ruling to learn (a question, thanks, "this is wrong"). Nothing was saved to the notes. */
+export function renderNotACorrection(kind: "disagree" | "agree" | "question" | "refused" | "other"): DiscordMessageBody {
+  if (kind === "refused") {
+    return { content: "-# 📝 I couldn't check that correction, so it won't change future answers. Try wording it as what the rules say, and name the rule or document." };
+  }
+  const why = {
+    disagree: "says the answer is wrong but not what the right ruling is",
+    agree: "agrees with the answer",
+    question: "reads like a new question (ask it with /rules)",
+    other: "isn't about the ruling",
+  }[kind];
+  return {
+    content: `-# 📝 That correction ${why}, so it won't change future answers. To correct a ruling, press Correct this again, say what the rules say and name the rule or document.`,
+  };
+}

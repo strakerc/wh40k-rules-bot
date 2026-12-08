@@ -193,6 +193,29 @@ describe("collectFeedback", () => {
     expect(f.feedback.replies.get("101")?.kind).toBe("agree");
   });
 
+  it("laughs along under a joke reply but never makes a note from it", async () => {
+    const f = feedbackDeps({ kind: "joke", correction: "", reference: "", quip: "Noted in the comedy ledger, Alex." });
+    f.api.channel = [msg("101", { content: "wrong, Custodes get 10 CP a turn because they're the best", message_reference: { message_id: "100" } })];
+    const s = await collectFeedback(f.d);
+    expect(s).toMatchObject({ sorted: 1, corrections: 0 });
+    expect(f.store.corrections.size).toBe(0);
+    expect(f.search.upserted).toEqual([]);
+    expect(f.feedback.replies.get("101")?.kind).toBe("joke");
+    const laugh = f.api.posted[0]!;
+    expect(laugh.body.message_reference).toEqual({ message_id: "101", fail_if_not_exists: false });
+    expect(laugh.body.content).toContain("Noted in the comedy ledger, Alex.");
+    expect(laugh.body.components).toBeUndefined();
+  });
+
+  it("a joke reply whose laugh can't be posted is still never a note", async () => {
+    const f = feedbackDeps({ kind: "joke", correction: "", reference: "", quip: "Ha." });
+    f.api.postMessage = async () => { throw new Error("HTTP 403"); };
+    f.api.channel = [msg("101", { content: "Straker is wrong", message_reference: { message_id: "100" } })];
+    await collectFeedback(f.d);
+    expect(f.store.corrections.size).toBe(0);
+    expect(f.feedback.replies.get("101")?.kind).toBe("joke");
+  });
+
   it("marks replies it can't read (Message Content intent off) without asking Claude", async () => {
     const f = feedbackDeps();
     f.api.channel = [msg("101", { content: "", message_reference: { message_id: "100" } })];

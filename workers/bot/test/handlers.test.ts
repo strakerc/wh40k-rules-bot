@@ -169,13 +169,172 @@ describe("corrections", () => {
       },
     });
     const res = await body(await handle(submit, f.deps));
+    expect(res.type).toBe(ResponseType.DEFERRED_CHANNEL_MESSAGE);
+    expect(res.data.flags).toBeUndefined();
     await f.settle();
-    expect(res.type).toBe(ResponseType.CHANNEL_MESSAGE);
-    expect(res.data.allowed_mentions).toEqual({ parse: [] });
+    expect(f.classified).toEqual(["Only within 12 inches.\n\nWhere it says so: Core Rules p. 12"]);
     const c = f.store.corrections.get(1)!;
-    expect(c).toMatchObject({ answer_id: "int1", correction: "Only within 12 inches.", reference: "Core Rules p. 12", author_name: "Alice" });
+    expect(c).toMatchObject({
+      answer_id: "int1", correction: "Only within 12 inches.", reference: "Core Rules p. 12", author_name: "Alice", status: "active", screen: "correction",
+    });
     expect(JSON.parse(c.doc_versions)).toEqual({ doc1: "core_v1.pdf" });
+    expect((f.edits.at(-1)!.embeds as { title?: string }[])[0]!.title).toBe("📝 Rules correction");
     expect(f.search.upserted).toEqual([1]);
+  });
+
+  function submitCorrection(value: string, id = "int2") {
+    return interaction({
+      id, type: 5,
+      member: { user: { id: "u9", username: "alex", global_name: "Alex" }, roles: [], permissions: "0" },
+      data: { custom_id: Ids.correctModal("int1"), components: [{ type: 1, components: [{ type: 4, custom_id: "correction", value }] }] },
+    });
+  }
+
+  it("a joke sent as a correction gets a laugh, is saved as rejected and is never used or indexed", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "joke", correction: "", reference: "", quip: "Filed under *comedy*, Alex." });
+    await handle(submitCorrection("Straker is wrong"), f.deps);
+    await f.settle();
+    const c = f.store.corrections.get(1)!;
+    expect(c).toMatchObject({ status: "rejected", reviewed_by: "screen", screen: "joke", author_name: "Alex" });
+    expect(await f.store.getCorrections([1])).toEqual([]);
+    expect(f.search.upserted).toEqual([]);
+    const posted = f.edits.at(-1)!;
+    expect(posted.components).toBeUndefined();
+    expect(posted.content).toContain("Filed under \\*comedy\\*, Alex.");
+    expect(posted.content).toContain("changes no ruling");
+  });
+
+  it("a form with no ruling in it (a question, thanks) isn't learned", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "question", correction: "", reference: "", quip: "" });
+    await handle(submitCorrection("but what about overwatch?"), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "screen", screen: "question" });
+    expect(f.edits.at(-1)!.content).toContain("new question");
+    expect(f.search.upserted).toEqual([]);
+  });
+
+  it("when Claude can't screen it, nothing is saved and the member is asked to try again", async () => {
+    const f = await answered();
+    f.deps.classify = async () => { throw new Error("overloaded"); };
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.size).toBe(0);
+    expect(f.edits.at(-1)!.content).toContain("couldn't check");
+  });
+
+  it("a correction job delivered twice saves one correction and screens it once", async () => {
+    const f = await answered();
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    const { correctionJob } = await import("../src/handlers");
+    await correctionJob({
+      kind: "correction", interactionId: "int2", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "Only within 12 inches.", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000,
+    }, f.deps);
+    expect(f.store.corrections.size).toBe(1);
+    expect(f.classified).toHaveLength(1);
+    expect((f.edits.at(-1)!.embeds as { title?: string }[])[0]!.title).toBe("📝 Rules correction");
+  });
+
+  it("a refused correction is kept on record but never used, and the member isn't told to retry", async () => {
+    const f = await answered();
+    f.deps.classify = async () => { throw new RefusedError("no"); };
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "screen", screen: "refused" });
+    expect(f.edits.at(-1)!.content).toContain("couldn't check that correction, so it won't change");
+  });
+
+  it("an accepted correction whose card can't be posted stays pending: never used, indexed or followed up", async () => {
+    const f = await answered();
+    const ok = f.deps.editOriginal;
+    f.deps.editOriginal = async () => { throw new Error("HTTP 500"); };
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "pending", screen: "correction" });
+    expect(await f.store.getCorrections([1])).toEqual([]);
+    expect(f.search.upserted).toEqual([]);
+
+    // Delivered again: the card goes up, then the note counts.
+    f.deps.editOriginal = ok;
+    const { correctionJob } = await import("../src/handlers");
+    await correctionJob({
+      kind: "correction", interactionId: "int2", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "Only within 12 inches.", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000,
+    }, f.deps);
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "active", reviewed_by: null });
+    expect(f.search.upserted).toEqual([1]);
+    expect(f.classified).toHaveLength(1);
+  });
+
+  it("indexes a correction a moderator verified the moment its card went up", async () => {
+    const f = await answered();
+    f.store.activateCorrection = async (id) => {
+      Object.assign(f.store.corrections.get(id)!, { status: "verified", reviewed_by: "mod" });
+      return false;
+    };
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    expect(f.search.upserted).toEqual([1]);
+  });
+
+  it("if the card is up but making it count fails, the card stays and the job asks to be delivered again", async () => {
+    const f = await answered();
+    f.store.activateCorrection = async () => { throw new Error("D1 busy"); };
+    const { correctionJob } = await import("../src/handlers");
+    const job = {
+      kind: "correction" as const, interactionId: "int2", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "Only within 12 inches.", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000,
+    };
+    expect(await correctionJob(job, f.deps)).toBe("retry");
+    expect((f.edits.at(-1)!.embeds as { title?: string }[])[0]!.title).toBe("📝 Rules correction");
+    expect(f.store.corrections.get(1)).toMatchObject({ reviewed_by: "pending" });
+  });
+
+  it("a redelivered job leaves a verified correction's card alone", async () => {
+    const f = await answered();
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    Object.assign(f.store.corrections.get(1)!, { status: "verified", reviewed_by: "mod" });
+    const before = f.edits.length;
+    const { correctionJob } = await import("../src/handlers");
+    await correctionJob({
+      kind: "correction", interactionId: "int2", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "Only within 12 inches.", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000,
+    }, f.deps);
+    expect(f.edits.length).toBe(before);
+  });
+
+  it("an expired correction job is kept on record unused, posts nothing and spends no Claude call", async () => {
+    const f = await answered();
+    const before = f.edits.length;
+    const { correctionJob } = await import("../src/handlers");
+    await correctionJob({
+      kind: "correction", interactionId: "int3", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "Only within 12 inches.", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000 - 15 * 60 * 1000,
+    }, f.deps);
+    expect(f.classified).toEqual([]);
+    expect(f.edits.length).toBe(before);
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "expired" });
+  });
+
+  it("a moderator can't verify their own correction, but another moderator can", async () => {
+    const f = await answered();
+    const id = await f.store.addCorrection({
+      answerId: "int1", question: "q", correction: "fix", reference: null, authorId: "mod", authorName: "Mod",
+      docVersions: {}, createdAt: "x",
+    });
+    const press = (userId: string) => interaction({
+      type: 3, data: { custom_id: Ids.verify(id) },
+      member: { user: { id: userId, username: userId }, roles: [], permissions: MANAGE_MESSAGES.toString() },
+    });
+    const own = await body(await handle(press("mod"), f.deps));
+    expect(own.data.content).toContain("can't verify your own correction");
+    expect(f.store.corrections.get(id)!.status).toBe("active");
+    await handle(press("mod2"), f.deps);
+    expect(f.store.corrections.get(id)!.status).toBe("verified");
   });
 
   it("later answers see the correction as a note, marked outdated once the document changes", async () => {

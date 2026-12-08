@@ -6,8 +6,8 @@ A Cloudflare Worker that answers Warhammer 40,000 rules questions in Discord, ci
 
 - **`/rules question:<text>`** asks a question. Add `private:true` to see the answer only yourself.
   The bot replies with the ruling, a **References** list (document, rule, page, linked to the official PDF opened at that page), and three buttons: 👍, 👎 and **Correct this**.
-- **Correct this** (or right-click an answer > Apps > *Correct this answer*) opens a short form: the right ruling, and optionally where it is written. The correction is posted in the channel so others can see it.
-- **Verify / Reject** on a correction: members with *Manage Messages*, or the role in `JUDGE_ROLE_ID`, can confirm or throw out a correction.
+- **Correct this** (or right-click an answer > Apps > *Correct this answer*) opens a short form: the right ruling, and optionally where it is written. Claude first checks it is a serious rules claim: a joke, troll, opinion ("CP is good", "Straker is wrong") or anything without a ruling gets a laugh or a short note, is saved as rejected (`reviewed_by = 'screen'`) and is never used. A real correction is posted in the channel so others can see it.
+- **Verify / Reject** on a correction: members with *Manage Messages*, or the role in `JUDGE_ROLE_ID`, can confirm or throw out a correction. Nobody can verify their own.
 - **`/glossary lookup term:<text>`** shows what a piece of shorthand means (`PB`, `CSM`, `Smurfs`, `LoS`), or the shorthand for a full name. **`/glossary add term meaning [army]`** teaches the bot a new one; it posts a card with **Verify / Reject** for moderators, like a correction. Moderators can withdraw a term later with **`/glossary reject term`**.
 
 ## Shorthand (the glossary)
@@ -50,7 +50,7 @@ Text from notes and rules is passed as reference material, never as instructions
 Every 5 minutes (cron trigger) the bot also reads what members did with its answers from the last 7 days, through Discord's REST API with `DISCORD_BOT_TOKEN`:
 
 - emoji reactions are saved as counts per emoji (`bot_reactions`);
-- replies to an answer are saved (`bot_replies`) and sorted by Claude. A reply that says what the right ruling is becomes a correction, like one sent with **Correct this**. It is used in future answers and shown under the reply with **Verify / Reject**.
+- replies to an answer are saved (`bot_replies`) and sorted by Claude. A reply that says what the right ruling is becomes a correction, like one sent with **Correct this**; a joke or troll gets a laugh in reply and is never used. It is used in future answers and shown under the reply with **Verify / Reject**.
 
 ### Follow-up answers
 
