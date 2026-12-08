@@ -22,9 +22,9 @@ Pick one kind:
 - disagree: says the answer is wrong but does not say what is right.
 - agree: confirms the answer or thanks the bot.
 - question: a new follow-up question that doesn't challenge the answer.
-
-A pointed question that challenges something specific in the answer, or the premise it accepted, is a correction, not a question, when it makes plain what the member thinks the rules say. "Can you overwatch a unit in your own Movement phase?" under an answer that assumed you can means "you can't". So does "Isn't Perils of the Warp from an older edition?". Restate it as the ruling the member implies ("Fire Overwatch can't be used in your own Movement phase, so the situation in the question can't happen."). Do this only for a serious rules point; a pointed question that is really a joke is a joke.
 - other: anything else, including plain banter and laughter that doesn't pose as a correction ("lol", "bot got owned") and off-topic chat.
+
+A pointed question is a correction, not a question, when it clearly disputes a specific point the answer made or a premise it accepted, and makes plain what the member thinks the rules say. A sincere question about a new case, or one asking whether something is allowed without disputing the answer, stays a question. "Can you overwatch a unit in your own Movement phase?" under an answer that assumed you can means "you can't". So does "Isn't Perils of the Warp from an older edition?". Restate it as the ruling the member implies ("Fire Overwatch can't be used in your own Movement phase, so the situation in the question can't happen."). Do this only for a serious rules point; a pointed question that is really a joke is a joke.
 
 For a correction, write "correction" as the right ruling in one to three plain sentences that make sense without the reply, using only what the member said or plainly implied. Do not add rules knowledge of your own, and do not judge whether a serious claim is right: moderators review it later. Put any document, rule or page the member names in "reference", else "".
 

@@ -280,7 +280,10 @@ export function d1Store(db: D1Database): Store {
       const rows = db
         .prepare(
           `SELECT c.id, c.heading FROM chunks c JOIN documents d ON d.object_id = c.doc_id
-           WHERE d.removed_at IS NULL AND c.doc_version = d.file AND d.title LIKE 'Core Rules%' AND c.heading IS NOT NULL
+           WHERE d.removed_at IS NULL AND c.doc_version = d.file AND c.heading IS NOT NULL
+             AND d.category = 'core-rules-and-key-downloads' AND d.title LIKE 'Core Rules%'
+             AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
+             AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%'
            LIMIT 2000`,
         )
         .all<{ id: string; heading: string }>()

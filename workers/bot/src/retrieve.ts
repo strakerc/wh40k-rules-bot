@@ -92,42 +92,57 @@ const COMMON_NAMES = new Set([
   "shooting", "charge", "charging", "movement", "fight", "fighting", "command", "stratagems", "stratagem", "objectives",
   "objective", "cover", "units", "models", "weapons", "terrain", "battle", "attacks", "engaged", "visible", "the battle",
   "abilities", "keywords", "transports", "aircraft", "monsters", "vehicles", "characters", "missions", "deployment",
+  "example", "examples", "glossary", "introduction", "contents", "appendix", "rules appendix", "notes", "designer's note",
+  "designer’s note", "designer's notes", "designer’s notes",
 ]);
 
 /** "15.08 Fire Overwatch 1CP" → "Fire Overwatch". null for headings that aren't one rule's name (diagrams, steps, continuations). */
 export function ruleName(heading: string): string | null {
   const h = cleanHeading(heading)?.replace(/\s+/g, " ").trim() ?? "";
   if (/[:►]|,\s*continued\b|^see also\b/i.test(h)) return null;
-  const name = h.replace(/^\d{1,2}\.\d{2}\s+/, "").replace(/\s+\d+\s*CP$/i, "").replace(/^\[(.+)\]$/, "$1").trim();
+  const name = h
+    .replace(/^\d{1,2}\.\d{2}\s+/, "")
+    .replace(/\s+\d+\s*CP$/i, "")
+    .replace(/^\[(.+)\]$/, "$1")
+    .replace(/\s+X\+?["”]?$/, "") // "Melta X", "Feel No Pain X+": the question says "Melta 2"
+    .trim();
   if (name.length < 5 || name.length > 40 || !/^[\p{L}][\p{L} '’-]*$/u.test(name)) return null;
   const key = name.toLowerCase();
   if (COMMON_NAMES.has(key) || /\bphase$/.test(key)) return null;
   return name;
 }
 
+/** Chunks kept per named rule: its first under that heading and the one that carries on from it, whatever their length. */
+const CHUNKS_PER_NAMED_RULE = 2;
+
 /**
- * Ids of the Core Rules chunks whose rule the question names, longest names first (they say more), one chunk per name
- * (the first under that heading: its short continuations are added next to it later), at most `max`.
+ * Ids of the Core Rules chunks whose rule the question names: at most `max` rules, longest names first (they say
+ * more), skipping a name inside one already picked ("Overwatch" after "Fire Overwatch"), each with its first
+ * CHUNKS_PER_NAMED_RULE chunks under that heading in reading order.
  */
 export function namedRuleIds(question: string, headings: { id: string; heading: string }[], max = MAX_NAMED_RULES): string[] {
-  const byName = new Map<string, string>();
+  const byName = new Map<string, string[]>();
   for (const h of [...headings].sort((a, b) => compareChunkIds(a.id, b.id))) {
-    const name = ruleName(h.heading);
-    if (name && !byName.has(name.toLowerCase())) byName.set(name.toLowerCase(), h.id);
+    const name = ruleName(h.heading)?.toLowerCase();
+    if (!name) continue;
+    const ids = byName.get(name) ?? [];
+    if (ids.length < CHUNKS_PER_NAMED_RULE) byName.set(name, [...ids, h.id]);
   }
   const asked = { heading: null, text: question };
-  return [...byName]
-    .filter(([name]) => termMatches(asked, [name]) > 0)
-    .sort((a, b) => b[0].length - a[0].length)
-    .slice(0, max)
-    .map(([, id]) => id);
+  const picked: [string, string[]][] = [];
+  for (const entry of [...byName].filter(([name]) => termMatches(asked, [name]) > 0).sort((a, b) => b[0].length - a[0].length)) {
+    if (picked.length >= max) break;
+    if (picked.some(([longer]) => termMatches({ heading: null, text: longer }, [entry[0]]) > 0)) continue;
+    picked.push(entry);
+  }
+  return picked.flatMap(([, ids]) => ids);
 }
 
-/** Chunk ids end in ":<page>:<n>": page order, then reading order. */
+/** Chunk ids end in ":<page>:<n>": document, then page order, then reading order. */
 function compareChunkIds(a: string, b: string): number {
-  const pa = /:(\d+):(\d+)$/.exec(a), pb = /:(\d+):(\d+)$/.exec(b);
+  const pa = /^(.*):(\d+):(\d+)$/.exec(a), pb = /^(.*):(\d+):(\d+)$/.exec(b);
   if (!pa || !pb) return a.localeCompare(b);
-  return Number(pa[1]) - Number(pb[1]) || Number(pa[2]) - Number(pb[2]);
+  return pa[1]!.localeCompare(pb[1]!) || Number(pa[2]) - Number(pb[2]) || Number(pa[3]) - Number(pb[3]);
 }
 
 /** The Core Rules sections the question names. Extra context only: a failed lookup adds none. */
@@ -167,16 +182,19 @@ export function isOutdated(c: Pick<CorrectionRow, "doc_versions">, current: Reco
 export async function retrieve(question: string, search: Search, store: Store, glossary: Glossary = Glossary.builtin): Promise<Context> {
   // "Can PBs..." is searched as "Can PBs (Plaguebearers)...", so slang finds the right datasheets and notes.
   const { text, hits: terms } = glossary.expand(question);
+  // Needs nothing from the vector search, so it runs alongside it. Never rejects.
+  const namedRules = namedCoreRules(text, store);
   // Notes are embedded from the question as members wrote it, so they are searched the same way.
   const [vector, noteVector] = text === question
     ? await search.embed(text).then((v) => [v, v] as const)
     : await Promise.all([search.embed(text), search.embed(question)]);
-  const [ruleHits, noteHits] = await Promise.all([
+  const [ruleHits, noteHits, named] = await Promise.all([
     search.queryRules(vector, RULES_QUERY_K),
     search.queryNotes(noteVector, NOTES_QUERY_K),
+    namedRules,
   ]);
 
-  const chunks = await rulesWithAmendments(ruleHits, store, await namedCoreRules(text, store));
+  const chunks = await rulesWithAmendments(ruleHits, store, named);
   const sources: Source[] = chunks.map((c, i) => toSource(c, i));
 
   const noteIds = noteHits.filter((h) => h.score >= NOTE_MIN_SCORE).map((h) => Number(h.id.replace(/^c:/, "")));
@@ -248,7 +266,8 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
   // Amendments are searched for the rules the question found and the section rules added for its diagrams (the answer
   // rules from those), not for the short rules added beside them.
   const official = [...top, ...sectionRules].filter((c) => classifyChunk(c) !== "unofficial-summary");
-  const terms = ruleTerms(official.map((c) => c.heading));
+  // The rules the question names first: ruleTerms keeps only the first few names, and the closest hits have plenty.
+  const terms = ruleTerms([...named, ...official].map((c) => c.heading));
   if (room > 0 && terms.length) {
     const baseDocs = new Set(official.map((c) => c.doc_id));
     // Mostly by how many of the rule's names it mentions; then the rule's own document (a faction's own updates),

@@ -192,6 +192,14 @@ describe("corrections", () => {
     });
   });
 
+  it("a correction stated outright keeps the member's own words", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "correction", correction: "Lone Operative only protects the unit beyond 12 inches.", reference: "", quip: "" });
+    await handle(submitCorrection("Only within 12 inches, see Lone Operative."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)!.correction).toBe("Only within 12 inches, see Lone Operative.");
+  });
+
   function submitCorrection(value: string, id = "int2") {
     return interaction({
       id, type: 5,

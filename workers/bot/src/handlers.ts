@@ -389,8 +389,11 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"do
         const verdict = await deps.classify(answer.question, answer.answer, text);
         kind = verdict.kind;
         quip = verdict.quip ?? "";
-        // Claude's restatement says the ruling outright, even when the member put it as a pointed question.
-        if (kind === "correction" && verdict.correction.length >= 10) ruling = verdict.correction.slice(0, 1500);
+        // A member who put the ruling as a pointed question gets it saved as Claude's restatement, which says it
+        // outright; otherwise the member's own words are kept.
+        if (kind === "correction" && job.correction.includes("?") && verdict.correction.length >= 10) {
+          ruling = verdict.correction.slice(0, 1500);
+        }
       } catch (err) {
         log("correction_screen_failed", { error: String(err) });
         if (!(err instanceof RefusedError)) {

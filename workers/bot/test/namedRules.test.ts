@@ -12,6 +12,8 @@ describe("ruleName", () => {
     expect(ruleName("24.16 [Heavy]")).toBe("Heavy");
     expect(ruleName("24.25 [Melta]")).toBe("Melta");
     expect(ruleName("09.05 Normal Move")).toBe("Normal Move");
+    expect(ruleName("24.25 [Melta X]")).toBe("Melta");
+    expect(ruleName("Feel No Pain X+")).toBe("Feel No Pain");
   });
 
   it("skips diagrams, continuations, steps, phases and names too common to mean one rule", () => {
@@ -22,6 +24,7 @@ describe("ruleName", () => {
     expect(ruleName("Shooting Phase")).toBeNull();
     expect(ruleName("Stratagems")).toBeNull();
     expect(ruleName("Cover")).toBeNull();
+    expect(ruleName("Example")).toBeNull();
   });
 });
 
@@ -31,17 +34,19 @@ describe("namedRuleIds", () => {
     { id: "core:v:57:3", heading: "15.09 Snap Shooting" },
     { id: "core:v:57:1", heading: "15.07 Rapid Ingress 1CP" },
     { id: "core:v:40:0", heading: "Overwatch" },
-    { id: "core:v:60:4", heading: "15.08 Fire Overwatch 1CP" }, // a later chunk under the same heading
+    { id: "core:v:60:4", heading: "15.08 Fire Overwatch 1CP" }, // the chunk that carries on under the same heading
+    { id: "core:v:61:0", heading: "15.08 Fire Overwatch 1CP" }, // past CHUNKS_PER_NAMED_RULE
   ];
 
-  it("finds the rules a question names, longest first (ties in page order), one chunk each", () => {
+  it("finds the rules a question names, longest first (ties in page order), with the chunk that carries on each", () => {
     const q = "My unit makes a reactive move and gets hit by Fire Overwatch, then snap shooting. Does Rapid Ingress help?";
-    expect(namedRuleIds(q, headings)).toEqual(["core:v:57:2", "core:v:57:1", "core:v:57:3", "core:v:40:0"]);
-    expect(namedRuleIds(q, headings, 2)).toEqual(["core:v:57:2", "core:v:57:1"]);
+    expect(namedRuleIds(q, headings)).toEqual(["core:v:57:2", "core:v:60:4", "core:v:57:1", "core:v:57:3"]);
+    expect(namedRuleIds(q, headings, 2)).toEqual(["core:v:57:2", "core:v:60:4", "core:v:57:1"]);
   });
 
-  it("matches whole words only, whatever the case", () => {
-    expect(namedRuleIds("can I FIRE OVERWATCH a deep strike?", headings)).toEqual(["core:v:57:2", "core:v:40:0"]);
+  it("matches whole words only, whatever the case, and skips a name inside one already picked", () => {
+    expect(namedRuleIds("can I FIRE OVERWATCH a deep strike?", headings)).toEqual(["core:v:57:2", "core:v:60:4"]);
+    expect(namedRuleIds("can I overwatch a deep strike?", headings)).toEqual(["core:v:40:0"]);
     expect(namedRuleIds("snap shootings are not a thing", headings)).toEqual([]);
   });
 });
@@ -57,6 +62,23 @@ describe("retrieve with named rules", () => {
     search.ruleHits = hits.map((c, i) => ({ id: c.id, score: 0.9 - i * 0.01 }));
     const ctx = await retrieve("Can my opponent Fire Overwatch my reactive move in their Movement phase?", search, store);
     expect(ctx.sources.map((s) => s.chunkId)).toContain(overwatch.id);
+  });
+
+  it("searches rules updates for the rules the question names, even when the closest hits fill the name list", async () => {
+    const store = new MemoryStore();
+    const search = new FakeSearch();
+    const long = "x".repeat(500);
+    const hits = Array.from({ length: RULES_TOP_K }, (_, i) => chunk(`core:v:${i + 1}:0`, { heading: `Rule Number${"x".repeat(i)}`, text: long }));
+    const overwatch = chunk("core:v:57:2", { heading: "15.08 Fire Overwatch 1CP", text: "WHEN: End of your opponent's Movement phase." });
+    const update = chunk("upd:v:3:0", {
+      doc_id: "upd", title: "Core Rules Updates", heading: "Rules updates", text: "Fire Overwatch, Change to: 'WHEN: never.'",
+      category: "core-rules-and-key-downloads",
+    });
+    for (const c of [...hits, overwatch, update]) store.chunks.set(c.id, c);
+    search.ruleHits = hits.map((c, i) => ({ id: c.id, score: 0.9 - i * 0.01 }));
+    const ids = (await retrieve("Can I Fire Overwatch in my own turn?", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).toContain(overwatch.id);
+    expect(ids).toContain(update.id);
   });
 
   it("still answers when the name lookup fails", async () => {
