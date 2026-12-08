@@ -96,7 +96,7 @@ export interface Store {
    * The headings of the live Core Rules' chunks (id and heading), so a rule the question names can be looked up by
    * name. Cached for a while; an id from a re-issued document simply isn't found by getChunks.
    */
-  coreRuleHeadings(): Promise<{ id: string; heading: string }[]>;
+  coreRuleHeadings(): Promise<{ id: string; heading: string; doc_id: string; doc_version: string }[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
@@ -175,7 +175,8 @@ const MAX_AMENDMENT_CANDIDATES = 3000;
  */
 export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
 const amendmentCache = new WeakMap<D1Database, { at: number; rows: Promise<ChunkRow[]> }>();
-const headingCache = new WeakMap<D1Database, { at: number; rows: Promise<{ id: string; heading: string }[]> }>();
+type HeadingRow = { id: string; heading: string; doc_id: string; doc_version: string };
+const headingCache = new WeakMap<D1Database, { at: number; rows: Promise<HeadingRow[]> }>();
 
 async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
   const { results } = await db
@@ -196,7 +197,7 @@ async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
  * Whether every document in the cached rows is still live at the same file. Reads the documents table (one row per
  * download, so small) rather than binding one parameter per document: D1 caps a statement at 100 parameters.
  */
-async function stillLive(db: D1Database, rows: ChunkRow[]): Promise<boolean> {
+async function stillLive(db: D1Database, rows: Pick<ChunkRow, "doc_id" | "doc_version">[]): Promise<boolean> {
   const docs = new Map(rows.map((r) => [r.doc_id, r.doc_version]));
   if (!docs.size) return true;
   const { results } = await db
@@ -275,18 +276,25 @@ export function d1Store(db: D1Database): Store {
 
     async coreRuleHeadings() {
       const hit = headingCache.get(db);
-      if (hit && Date.now() - hit.at < AMENDMENT_CACHE_MS) return hit.rows;
+      if (hit && Date.now() - hit.at < AMENDMENT_CACHE_MS) {
+        const rows = await hit.rows;
+        // The Core Rules re-issued since the scan: its chunk ids changed, so scan again.
+        if (await stillLive(db, rows)) return rows;
+        if (headingCache.get(db) === hit) headingCache.delete(db);
+      }
+      const fresh = headingCache.get(db);
+      if (fresh && fresh !== hit) return fresh.rows;
       // A few hundred rows, by the documents' title: the Core Rules is one document.
       const rows = db
         .prepare(
-          `SELECT c.id, c.heading FROM chunks c JOIN documents d ON d.object_id = c.doc_id
+          `SELECT c.id, c.heading, c.doc_id, c.doc_version FROM chunks c JOIN documents d ON d.object_id = c.doc_id
            WHERE d.removed_at IS NULL AND c.doc_version = d.file AND c.heading IS NOT NULL
              AND d.category = 'core-rules-and-key-downloads' AND d.title LIKE 'Core Rules%'
              AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
              AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%'
            LIMIT 2000`,
         )
-        .all<{ id: string; heading: string }>()
+        .all<HeadingRow>()
         .then((r) => r.results);
       const entry = { at: Date.now(), rows };
       headingCache.set(db, entry);

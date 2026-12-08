@@ -187,9 +187,11 @@ describe("corrections", () => {
     f.setVerdict({ kind: "correction", correction: "Fire Overwatch can't be used in your own Movement phase, so this can't happen.", reference: "", quip: "" });
     await handle(submitCorrection("Can you overwatch a unit in your own movement phase?"), f.deps);
     await f.settle();
-    expect(f.store.corrections.get(1)).toMatchObject({
-      status: "active", screen: "correction", correction: "Fire Overwatch can't be used in your own Movement phase, so this can't happen.",
-    });
+    const c = f.store.corrections.get(1)!;
+    expect(c).toMatchObject({ status: "active", screen: "correction" });
+    expect(c.correction).toBe(
+      "Fire Overwatch can't be used in your own Movement phase, so this can't happen.\n(Put as a question: \"Can you overwatch a unit in your own movement phase?\")",
+    );
   });
 
   it("a correction stated outright keeps the member's own words", async () => {

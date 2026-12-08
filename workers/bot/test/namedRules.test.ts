@@ -31,23 +31,27 @@ describe("ruleName", () => {
 describe("namedRuleIds", () => {
   const headings = [
     { id: "core:v:57:2", heading: "15.08 Fire Overwatch 1CP" },
-    { id: "core:v:57:3", heading: "15.09 Snap Shooting" },
+    { id: "core:v:57:3", heading: "15.08 Fire Overwatch 1CP" }, // carries on right after it
+    { id: "core:v:57:4", heading: "15.09 Snap Shooting" },
     { id: "core:v:57:1", heading: "15.07 Rapid Ingress 1CP" },
     { id: "core:v:40:0", heading: "Overwatch" },
-    { id: "core:v:60:4", heading: "15.08 Fire Overwatch 1CP" }, // the chunk that carries on under the same heading
-    { id: "core:v:61:0", heading: "15.08 Fire Overwatch 1CP" }, // past CHUNKS_PER_NAMED_RULE
+    { id: "core:v:80:1", heading: "15.08 Fire Overwatch 1CP" }, // a later mention, not its text
   ];
+  const q = "My unit makes a reactive move and gets hit by Fire Overwatch, then snap shooting. Does Rapid Ingress help?";
 
-  it("finds the rules a question names, longest first (ties in page order), with the chunk that carries on each", () => {
-    const q = "My unit makes a reactive move and gets hit by Fire Overwatch, then snap shooting. Does Rapid Ingress help?";
-    expect(namedRuleIds(q, headings)).toEqual(["core:v:57:2", "core:v:60:4", "core:v:57:1", "core:v:57:3"]);
-    expect(namedRuleIds(q, headings, 2)).toEqual(["core:v:57:2", "core:v:60:4", "core:v:57:1"]);
+  it("finds the rules a question names, specific rules then longer names first, each with the chunk that carries on", () => {
+    expect(namedRuleIds(q, headings)).toEqual(["core:v:57:2", "core:v:57:3", "core:v:57:1", "core:v:57:4"]);
+    expect(namedRuleIds(q, headings, 2)).toEqual(["core:v:57:2", "core:v:57:3", "core:v:57:1"]);
   });
 
-  it("matches whole words only, whatever the case, and skips a name inside one already picked", () => {
-    expect(namedRuleIds("can I FIRE OVERWATCH a deep strike?", headings)).toEqual(["core:v:57:2", "core:v:60:4"]);
+  it("matches whole words only, whatever the case, and skips a name inside a longer one", () => {
+    expect(namedRuleIds("can I FIRE OVERWATCH a deep strike?", headings)).toEqual(["core:v:57:2", "core:v:57:3"]);
     expect(namedRuleIds("can I overwatch a deep strike?", headings)).toEqual(["core:v:40:0"]);
     expect(namedRuleIds("snap shootings are not a thing", headings)).toEqual([]);
+  });
+
+  it("leaves rules the vector search already found to it, so they don't take a place", () => {
+    expect(namedRuleIds(q, headings, 1, new Set(["core:v:57:2"]))).toEqual(["core:v:57:1"]);
   });
 });
 
