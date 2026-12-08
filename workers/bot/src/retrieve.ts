@@ -118,10 +118,30 @@ export function ruleName(heading: string): string | null {
 
 /** A stratagem ("… 1CP") or a weapon or unit ability ("[Melta X]"): one specific rule, not a general concept. */
 const isSpecificRule = (heading: string) => /\d\s*CP\s*$|\[[^\]]+\]/i.test(heading);
+const isAbility = (heading: string) => /\[[^\]]+\]/.test(heading);
+const hasSectionNumber = (heading: string) => /^\s*\d{1,2}\.\d{2}\b/.test(heading);
+
+/**
+ * Whether the question names this rule. A one-word weapon ability ("Assault", "Heavy", "Pistol") is also an everyday
+ * word and part of unit and wargear names ("Assault Intercessors", "Bolt Pistol"), so it only counts written as the
+ * ability: in brackets, with its value ("Melta 2"), or capitalised on its own ("for Heavy", "Lance weapons").
+ */
+function names(question: string, rule: NamedRule): boolean {
+  if (!termMatches({ heading: null, text: question }, [rule.name])) return false;
+  if (!rule.ability || /\s/.test(rule.name)) return true;
+  const word = rule.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`\\[\\s*${word}\\b|\\b${word}\\s+\\d`, "i").test(question)) return true;
+  // Capitalised, and not part of a longer capitalised name on either side.
+  return new RegExp(`(?<![\\p{Lu}][\\p{L}'’-]*\\s)\\b${word[0]!.toUpperCase()}${word.slice(1).toLowerCase()}\\b(?!\\s+\\p{Lu})`, "u").test(question);
+}
 
 interface NamedRule {
   name: string;
   specific: boolean;
+  /** A weapon or unit ability ("[Heavy]"). */
+  ability: boolean;
+  /** Its heading has a section number: the rule itself, not a summary or quick-reference line. */
+  numbered: boolean;
   /** The first chunk under the heading, and the one right after it when that one carries on under the same heading. */
   ids: string[];
 }
@@ -133,22 +153,30 @@ interface NamedRule {
  */
 function rulesByName(headings: { id: string; heading: string }[]): Map<string, NamedRule> {
   const byName = new Map<string, NamedRule>();
+  const ids = new Set(headings.map((h) => h.id));
   for (const h of [...headings].sort((a, b) => compareChunkIds(a.id, b.id))) {
     const name = ruleName(h.heading);
     if (!name) continue;
     const rule = byName.get(name.toLowerCase());
-    if (!rule) byName.set(name.toLowerCase(), { name, specific: isSpecificRule(h.heading), ids: [h.id] });
-    else if (rule.ids.length === 1 && followsOn(rule.ids[0]!, h.id)) rule.ids.push(h.id);
+    const numbered = hasSectionNumber(h.heading);
+    // The first chunk under the name, unless a later one is the numbered section and the first only mentions it.
+    if (!rule || (numbered && !rule.numbered)) {
+      byName.set(name.toLowerCase(), { name, specific: isSpecificRule(h.heading), ability: isAbility(h.heading), numbered, ids: [h.id] });
+    } else if (rule.ids.length === 1 && followsOn(rule.ids[0]!, h.id, ids)) rule.ids.push(h.id);
   }
   return byName;
 }
 
-/** b is the chunk right after a: the next one on its page, or the first on the next page. */
-function followsOn(a: string, b: string): boolean {
+/**
+ * b is the chunk right after a: the next one on its page, or the first on the next page when a ends its page (no
+ * headed chunk after it there). `ids` holds every headed Core Rules chunk.
+ */
+function followsOn(a: string, b: string, ids: ReadonlySet<string>): boolean {
   const pa = /^(.*):(\d+):(\d+)$/.exec(a), pb = /^(.*):(\d+):(\d+)$/.exec(b);
   if (!pa || !pb || pa[1] !== pb[1]) return false;
   const [page, n] = [Number(pa[2]), Number(pa[3])], [page2, n2] = [Number(pb[2]), Number(pb[3])];
-  return (page2 === page && n2 === n + 1) || (page2 === page + 1 && n2 === 0);
+  if (page2 === page) return n2 === n + 1;
+  return page2 === page + 1 && n2 === 0 && !ids.has(`${pa[1]}:${page}:${n + 1}`);
 }
 
 /**
@@ -160,9 +188,8 @@ function followsOn(a: string, b: string): boolean {
 export function namedRuleIds(
   question: string, headings: { id: string; heading: string }[], max = MAX_NAMED_RULES, found: ReadonlySet<string> = new Set(),
 ): string[] {
-  const asked = { heading: null, text: question };
   const matching = [...rulesByName(headings).values()]
-    .filter((r) => termMatches(asked, [r.name]) > 0)
+    .filter((r) => names(question, r))
     .sort((a, b) => Number(b.specific) - Number(a.specific) || b.name.length - a.name.length);
   const picked: NamedRule[] = [];
   const inLonger = (r: NamedRule) => matching.some((o) => o !== r && o.name.length > r.name.length && termMatches({ heading: null, text: o.name }, [r.name]) > 0);
@@ -307,7 +334,11 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
   const official = [...top, ...sectionRules].filter((c) => classifyChunk(c) !== "unofficial-summary");
   // ruleTerms keeps only the first few names, so the rules the question names get their own places after them.
   const namedTerms = named.flatMap((c) => (c.heading ? [ruleName(c.heading)] : [])).filter((n): n is string => !!n);
-  const terms = [...new Set([...ruleTerms(official.map((c) => c.heading)), ...namedTerms])];
+  const terms: string[] = [];
+  // Once per rule, however it is written ("[Melta X]" also gives "Melta"): each match adds to an update's score.
+  for (const t of [...ruleTerms(official.map((c) => c.heading)), ...namedTerms]) {
+    if (!terms.some((x) => termMatches({ heading: null, text: x }, [t]) > 0)) terms.push(t);
+  }
   if (room > 0 && terms.length) {
     const baseDocs = new Set(official.map((c) => c.doc_id));
     // Mostly by how many of the rule's names it mentions; then the rule's own document (a faction's own updates),

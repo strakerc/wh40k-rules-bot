@@ -50,6 +50,29 @@ describe("namedRuleIds", () => {
     expect(namedRuleIds("snap shootings are not a thing", headings)).toEqual([]);
   });
 
+  it("counts a one-word weapon ability only when it's written as the ability, not as part of a unit or wargear name", () => {
+    const abilities = [
+      { id: "core:v:82:0", heading: "24.16 [Heavy]" },
+      { id: "core:v:82:5", heading: "24.02 [Assault]" },
+      { id: "core:v:83:1", heading: "24.25 [Melta X]" },
+      { id: "core:v:84:0", heading: "24.26 [Pistol]" },
+    ];
+    expect(namedRuleIds("My Assault Intercessors with heavy bolt pistols and a Bolt Pistol", abilities)).toEqual([]);
+    expect(namedRuleIds("Damage 3, Melta 2 weapon: do I count as having made a Normal Move for Heavy?", abilities))
+      .toEqual(["core:v:82:0", "core:v:83:1"]);
+    expect(namedRuleIds("does [assault] let me shoot after advancing?", abilities)).toEqual(["core:v:82:5"]);
+  });
+
+  it("takes the numbered section over an earlier summary line with the same name, and only real continuations", () => {
+    const withSummary = [
+      { id: "core:v:10:1", heading: "Fire Overwatch 1CP" }, // a quick-reference line
+      { id: "core:v:57:2", heading: "15.08 Fire Overwatch 1CP" },
+      { id: "core:v:57:3", heading: "15.09 Snap Shooting" },
+      { id: "core:v:58:0", heading: "15.08 Fire Overwatch 1CP" }, // not a continuation: 57:3 comes between
+    ];
+    expect(namedRuleIds("Fire Overwatch?", withSummary)).toEqual(["core:v:57:2"]);
+  });
+
   it("leaves rules the vector search already found to it, so they don't take a place", () => {
     expect(namedRuleIds(q, headings, 1, new Set(["core:v:57:2"]))).toEqual(["core:v:57:1"]);
   });

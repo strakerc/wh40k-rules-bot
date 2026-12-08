@@ -391,7 +391,7 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"do
         quip = verdict.quip ?? "";
         // A member who put the ruling as a pointed question gets it saved as Claude's restatement, which says it
         // outright; otherwise only the member's own words are kept.
-        if (kind === "correction" && job.correction.trim().endsWith("?") && verdict.correction.length >= 10) {
+        if (kind === "correction" && /\?(?=\s|\)|$)/.test(job.correction) && verdict.correction.length >= 10) {
           // Their own words stay with it, so moderators see what they actually asked.
           ruling = `${verdict.correction.slice(0, 1000)}\n(Put as a question: "${job.correction.slice(0, 450)}")`;
         }

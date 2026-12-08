@@ -292,13 +292,16 @@ export function d1Store(db: D1Database): Store {
              AND d.category = 'core-rules-and-key-downloads' AND d.title LIKE 'Core Rules%'
              AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
              AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%'
+           ORDER BY c.id
            LIMIT 2000`,
         )
         .all<HeadingRow>()
         .then((r) => r.results);
       const entry = { at: Date.now(), rows };
       headingCache.set(db, entry);
-      rows.catch(() => { if (headingCache.get(db) === entry) headingCache.delete(db); });
+      // Nothing found (the Core Rules mid re-index, say) isn't kept: the next question scans again.
+      rows.then((r) => { if (!r.length && headingCache.get(db) === entry) headingCache.delete(db); },
+        () => { if (headingCache.get(db) === entry) headingCache.delete(db); });
       return rows;
     },
 

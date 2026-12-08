@@ -194,6 +194,14 @@ describe("corrections", () => {
     );
   });
 
+  it("a pointed question followed by a reference is restated too", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "correction", correction: "Fire Overwatch is only used in the opponent's turn.", reference: "15.08", quip: "" });
+    await handle(submitCorrection("Can you really overwatch in your own Movement phase? 15.08 says opponent's."), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)!.correction).toMatch(/^Fire Overwatch is only used in the opponent's turn\.\n\(Put as a question:/);
+  });
+
   it("a correction stated outright keeps the member's own words", async () => {
     const f = await answered();
     f.setVerdict({ kind: "correction", correction: "Lone Operative only protects the unit beyond 12 inches.", reference: "", quip: "" });
