@@ -1,7 +1,7 @@
 // Scheduled job: reads what members did with the bot's answers outside the buttons.
-// - replies to an answer are saved, then sorted by Claude; a correction becomes a community note
+// - replies to an answer are saved, then sorted by Claude; a serious rules correction becomes a community note
 //   (unverified, with Verify/Reject for moderators), exactly like one sent through "Correct this",
-//   used in answers only once its review card is posted;
+//   used in answers only once its review card is posted; a joke, troll or opinion gets a laugh and is never used;
 // - emoji reactions on an answer are saved as counts.
 // Workers can't hold a Gateway connection, so this polls Discord's REST API every 5 minutes.
 
@@ -10,7 +10,7 @@ import { RefusedError } from "./answer";
 import { Ids } from "./commands";
 import type { ReplyVerdict } from "./classify";
 import { NEVER_AGAIN, type FeedbackStore, type NewReply, type ReplyToSort, type TrackedAnswer } from "./feedbackStore";
-import { renderCorrectionPosted } from "./render";
+import { renderCorrectionPosted, renderJokeRejected } from "./render";
 import { noteEmbeddingText, type Search } from "./retrieve";
 import type { SourceRef, Store } from "./store";
 
@@ -276,6 +276,13 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
       continue;
     }
     summary.sorted++;
+    if (verdict.kind === "joke") {
+      // A joke, troll or opinion dressed up as a correction: laugh along under it, but it never becomes a note.
+      if (!(await d.feedback.markReply(r.message_id, "joke", d.now()))) continue; // its author asked to be forgotten
+      take(d, 1, 0); // set aside by the check before Claude
+      await laughAlong(d, r, verdict.quip ?? "");
+      continue;
+    }
     if (verdict.kind !== "correction" || verdict.correction.length < MIN_CORRECTION_CHARS) {
       await d.feedback.markReply(r.message_id, verdict.kind === "correction" ? "disagree" : verdict.kind, d.now());
       continue;
@@ -302,6 +309,22 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
     }
     summary.corrections++;
     await showCard(d, { reply: r, id, name, correction, reference, retry: false });
+  }
+}
+
+/**
+ * Answers a joke correction under the member's reply. Marked sorted before posting, so a crash can lose the quip but
+ * never post it twice; a failed post is only logged (it's a joke, not a ruling). One request.
+ */
+async function laughAlong(d: FeedbackDeps, r: ReplyToSort, quip: string): Promise<void> {
+  try {
+    await d.api.postMessage(r.channel_id, {
+      ...renderJokeRejected(quip),
+      message_reference: { message_id: r.message_id, fail_if_not_exists: false },
+    });
+  } catch (err) {
+    log("joke_reply_failed", { reply: r.message_id, error: String(err) });
+    if (err instanceof RateLimitedError) throw err;
   }
 }
 

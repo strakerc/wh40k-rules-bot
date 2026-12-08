@@ -20,7 +20,16 @@ import {
 import type { Answer } from "./answer";
 import { RefusedError, storedAnswerText } from "./answer";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
-import { renderAnswer, renderCorrectionPosted, renderError, renderNothingIndexed, withQuestion } from "./render";
+import type { ReplyVerdict } from "./classify";
+import {
+  renderAnswer,
+  renderCorrectionPosted,
+  renderError,
+  renderJokeRejected,
+  renderNotACorrection,
+  renderNothingIndexed,
+  withQuestion,
+} from "./render";
 import type { MemberStore } from "./members";
 import { Glossary } from "./glossary";
 import { glossaryInteraction, isGlossaryInteraction } from "./glossaryCommand";
@@ -44,6 +53,27 @@ export interface AnswerJob {
   enqueuedAt: number;
 }
 
+/**
+ * A correction sent with the Correct this form, screened by Claude in the queue consumer before it counts: only a
+ * serious rules claim becomes a note; jokes, trolling and opinions get a laugh and are saved as rejected.
+ */
+export interface CorrectionJob {
+  kind: "correction";
+  interactionId: string;
+  applicationId: string;
+  token: string;
+  answerId: string;
+  correction: string;
+  reference: string | null;
+  authorId: string;
+  authorName: string;
+  enqueuedAt: number;
+}
+
+export function isCorrectionJob(job: unknown): job is CorrectionJob {
+  return typeof job === "object" && job !== null && (job as { kind?: unknown }).kind === "correction";
+}
+
 /** Discord interaction tokens last 15 minutes. Past this, a reply can't be posted, so don't spend a Claude call. */
 const TOKEN_LIFETIME_MS = 14 * 60 * 1000;
 
@@ -52,8 +82,10 @@ export interface Deps {
   search: Search;
   ask(question: string, ctx: Context): Promise<Answer>;
   editOriginal(applicationId: string, token: string, body: DiscordMessageBody): Promise<{ id: string }>;
-  /** Answering can take longer than waitUntil allows, so it goes through a queue. /matchup questions too. */
-  enqueueAnswer(job: AnswerJob | MatchupJob): Promise<void>;
+  /** Answering can take longer than waitUntil allows, so it goes through a queue. /matchup questions and corrections too. */
+  enqueueAnswer(job: AnswerJob | MatchupJob | CorrectionJob): Promise<void>;
+  /** Sorts a correction: a serious rules claim, or a joke, opinion, question… (see classify.ts). */
+  classify(question: string, answer: string, text: string): Promise<ReplyVerdict>;
   /** Run short work after the response is sent (ctx.waitUntil in the Worker). */
   defer(work: Promise<unknown>): void;
   now(): string;
@@ -256,6 +288,8 @@ async function component(i: Interaction, deps: Deps): Promise<Response> {
         data: { components: [{ type: 1, components: [{ type: 2, style: 2, label: "Withdrawn: its author was wiped", custom_id: "done", disabled: true }] }], allowed_mentions: NO_MENTIONS },
       });
       if (c.status === "rejected" && c.reviewed_by === "forgotten") return withdrawn();
+      // Another moderator has to vouch for it: nobody verifies their own correction.
+      if (kind === "ok" && c.author_id === user.id) return ephemeral("You can't verify your own correction. Ask another moderator to check it.");
       const status = kind === "ok" ? "verified" : "rejected";
       if (!(await deps.store.reviewCorrection(id, status, user.id, deps.now()))) return withdrawn();
       if (status === "rejected") {
@@ -284,29 +318,94 @@ async function modalSubmit(i: Interaction, deps: Deps): Promise<Response> {
   if (!correction) return ephemeral("The correction was empty.");
 
   const user = invoker(i);
-  const cited = JSON.parse(answer.sources || "[]") as SourceRef[];
-  const docVersions = Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version]));
   const name = displayName(i);
-  const id = await deps.store.addCorrection({
-    answerId: answer.id, question: answer.question, correction, reference,
-    authorId: user.id, authorName: name, docVersions, createdAt: deps.now(),
-  });
   // A correction to a private answer stays private: it is kept on record but not posted or indexed,
   // because moderators can't review it and it would leak the private question into other answers.
   if (answer.is_private) {
+    await deps.store.addCorrection({
+      answerId: answer.id, question: answer.question, correction, reference,
+      authorId: user.id, authorName: name, docVersions: citedVersions(answer.sources), createdAt: deps.now(),
+    });
     return ephemeral(
       "Thanks, your correction is saved. Because your question was private, it isn't posted and won't change future answers. Ask again without private:true and correct that answer if you'd like the bot to learn it.",
     );
   }
-  // Index it so similar questions find it. If this fails the correction is still saved; log and move on.
-  deps.defer(
-    deps.search.embed(noteEmbeddingText(answer.question, correction))
-      .then((v) => deps.search.upsertNote(id, v))
-      .catch((err) => console.error(JSON.stringify({ event: "note_index_failed", id, error: String(err) }))),
-  );
-  return json({
-    type: ResponseType.CHANNEL_MESSAGE,
-    data: { ...renderCorrectionPosted(id, name, answer.question, correction, reference), allowed_mentions: NO_MENTIONS },
+  // Claude checks it's a serious rules claim before it counts; that can take longer than Discord waits.
+  await deps.enqueueAnswer({
+    kind: "correction", interactionId: i.id, applicationId: i.application_id, token: i.token, answerId: answer.id,
+    correction, reference, authorId: user.id, authorName: name, enqueuedAt: deps.nowMs(),
   });
+  return json({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: {} });
+}
+
+function citedVersions(sources: string): Record<string, string> {
+  const cited = JSON.parse(sources || "[]") as SourceRef[];
+  return Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version]));
+}
+
+/**
+ * Runs in the queue consumer. Screens a Correct this form with Claude, then posts the result in place of
+ * "thinking…": a serious rules claim becomes a note (the review card, then indexed so answers find it); anything else
+ * is saved as rejected and never used, with a laugh for a joke. Never throws; a job delivered twice saves one
+ * correction (by its interaction id) and posts the same outcome again.
+ */
+export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<void> {
+  const id = job.interactionId;
+  const log = (event: string, data: Record<string, unknown> = {}) =>
+    console.error(JSON.stringify({ event, interaction: id, ...data }));
+  if (deps.nowMs() - job.enqueuedAt > TOKEN_LIFETIME_MS) return log("correction_expired");
+  const post = (body: DiscordMessageBody) =>
+    deps.editOriginal(job.applicationId, job.token, body).then(() => true, (err) => {
+      log("correction_post_failed", { error: String(err) });
+      return false;
+    });
+  try {
+    const answer = await deps.store.getAnswer(job.answerId);
+    if (!answer?.answer) {
+      await post({ content: "That answer is no longer on record, so the correction wasn't saved." });
+      return;
+    }
+    let row = await deps.store.getCorrectionByInteraction(id);
+    let quip = "";
+    if (!row) {
+      const text = job.reference ? `${job.correction}\n\nWhere it says so: ${job.reference}` : job.correction;
+      let verdict: ReplyVerdict;
+      try {
+        verdict = await deps.classify(answer.question, answer.answer, text);
+      } catch (err) {
+        log("correction_screen_failed", { error: String(err) });
+        await post({ content: "I couldn't check that correction just now, so it wasn't saved. Please try Correct this again in a minute." });
+        return;
+      }
+      quip = verdict.quip ?? "";
+      const accepted = verdict.kind === "correction";
+      const noteId = await deps.store.addCorrection({
+        answerId: answer.id, question: answer.question, correction: job.correction, reference: job.reference,
+        authorId: job.authorId, authorName: job.authorName, docVersions: citedVersions(answer.sources), createdAt: deps.now(),
+        screen: verdict.kind, rejectedByScreen: !accepted, interactionId: id,
+      });
+      row = await deps.store.getCorrection(noteId);
+      if (!row) throw new Error("saved correction not found");
+    }
+    if (row.reviewed_by === "screen") {
+      await post(row.screen === "joke" || !row.screen ? renderJokeRejected(quip) : renderNotACorrection(notCorrectionKind(row.screen)));
+      return;
+    }
+    if (row.status === "rejected") return; // a moderator rejected it, or its author was wiped, since: nothing to show
+    // Moderators see it (and can reject it) before answers can use it.
+    if (!(await post(renderCorrectionPosted(row.id, row.author_name, answer.question, row.correction, row.reference)))) return;
+    try {
+      await deps.search.upsertNote(row.id, await deps.search.embed(noteEmbeddingText(answer.question, row.correction)));
+    } catch (err) {
+      log("note_index_failed", { id: row.id, error: String(err) });
+    }
+  } catch (err) {
+    log("correction_failed", { error: String(err) });
+    await post(renderError("please try Correct this again in a minute."));
+  }
+}
+
+function notCorrectionKind(kind: string): "disagree" | "agree" | "question" | "other" {
+  return kind === "disagree" || kind === "agree" || kind === "question" ? kind : "other";
 }
 
