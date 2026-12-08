@@ -92,6 +92,11 @@ export interface Store {
    * each with classifyChunk. Cached for a while, since it reads the whole chunks table.
    */
   amendmentCandidates(): Promise<ChunkRow[]>;
+  /**
+   * The headings of the live Core Rules' chunks (id and heading), so a rule the question names can be looked up by
+   * name. Cached for a while; an id from a re-issued document simply isn't found by getChunks.
+   */
+  coreRuleHeadings(): Promise<{ id: string; heading: string }[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
@@ -170,6 +175,7 @@ const MAX_AMENDMENT_CANDIDATES = 3000;
  */
 export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
 const amendmentCache = new WeakMap<D1Database, { at: number; rows: Promise<ChunkRow[]> }>();
+const headingCache = new WeakMap<D1Database, { at: number; rows: Promise<{ id: string; heading: string }[]> }>();
 
 async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
   const { results } = await db
@@ -264,6 +270,24 @@ export function d1Store(db: D1Database): Store {
       const entry = { at: Date.now(), rows };
       amendmentCache.set(db, entry);
       rows.catch(() => { if (amendmentCache.get(db) === entry) amendmentCache.delete(db); });
+      return rows;
+    },
+
+    async coreRuleHeadings() {
+      const hit = headingCache.get(db);
+      if (hit && Date.now() - hit.at < AMENDMENT_CACHE_MS) return hit.rows;
+      // A few hundred rows, by the documents' title: the Core Rules is one document.
+      const rows = db
+        .prepare(
+          `SELECT c.id, c.heading FROM chunks c JOIN documents d ON d.object_id = c.doc_id
+           WHERE d.removed_at IS NULL AND c.doc_version = d.file AND d.title LIKE 'Core Rules%' AND c.heading IS NOT NULL
+           LIMIT 2000`,
+        )
+        .all<{ id: string; heading: string }>()
+        .then((r) => r.results);
+      const entry = { at: Date.now(), rows };
+      headingCache.set(db, entry);
+      rows.catch(() => { if (headingCache.get(db) === entry) headingCache.delete(db); });
       return rows;
     },
 

@@ -364,8 +364,8 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"do
   let cardUp = false;
   try {
     const answer = await deps.store.getAnswer(job.answerId);
-    const save = (screen: string | null, heldAs: "screen" | "pending" | "expired") => deps.store.addCorrection({
-      answerId: job.answerId, question: answer?.question ?? "", correction: job.correction, reference: job.reference,
+    const save = (screen: string | null, heldAs: "screen" | "pending" | "expired", correction = job.correction) => deps.store.addCorrection({
+      answerId: job.answerId, question: answer?.question ?? "", correction, reference: job.reference,
       authorId: job.authorId, authorName: job.authorName, docVersions: citedVersions(answer?.sources ?? "[]"),
       createdAt: deps.now(), screen: screen ?? undefined, heldAs, interactionId: id,
     });
@@ -381,6 +381,7 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"do
       return "done";
     }
     let quip = "";
+    let ruling = job.correction;
     if (!row) {
       const text = job.reference ? `${job.correction}\n\nWhere it says so: ${job.reference}` : job.correction;
       let kind: string;
@@ -388,6 +389,8 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"do
         const verdict = await deps.classify(answer.question, answer.answer, text);
         kind = verdict.kind;
         quip = verdict.quip ?? "";
+        // Claude's restatement says the ruling outright, even when the member put it as a pointed question.
+        if (kind === "correction" && verdict.correction.length >= 10) ruling = verdict.correction.slice(0, 1500);
       } catch (err) {
         log("correction_screen_failed", { error: String(err) });
         if (!(err instanceof RefusedError)) {
@@ -396,7 +399,7 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"do
         }
         kind = "refused"; // asking again gets the same refusal: kept on record, never used
       }
-      row = await deps.store.getCorrection(await save(kind, kind === "correction" ? "pending" : "screen"));
+      row = await deps.store.getCorrection(await save(kind, kind === "correction" ? "pending" : "screen", ruling));
       if (!row) throw new Error("saved correction not found");
     }
     if (row.reviewed_by === "screen") {

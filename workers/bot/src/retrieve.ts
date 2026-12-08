@@ -81,6 +81,67 @@ export const MAX_EXTRA_AMENDMENTS = 6;
  */
 export const SHORT_CHUNK_CHARS = 400;
 export const MAX_SHORT_NEIGHBOURS = 4;
+/**
+ * Core Rules sections the question names ("Fire Overwatch", "Rapid Ingress", "Melta"), added beside the closest
+ * chunks. A long question about many rules embeds as a blur of all of them, so a rule it names outright can rank
+ * below the top hits; looking it up by name means a stacked question still gets each rule's own text.
+ */
+export const MAX_NAMED_RULES = 4;
+/** Rule names too common in questions to mean "this rule": they would crowd out the ones that do. */
+const COMMON_NAMES = new Set([
+  "shooting", "charge", "charging", "movement", "fight", "fighting", "command", "stratagems", "stratagem", "objectives",
+  "objective", "cover", "units", "models", "weapons", "terrain", "battle", "attacks", "engaged", "visible", "the battle",
+  "abilities", "keywords", "transports", "aircraft", "monsters", "vehicles", "characters", "missions", "deployment",
+]);
+
+/** "15.08 Fire Overwatch 1CP" → "Fire Overwatch". null for headings that aren't one rule's name (diagrams, steps, continuations). */
+export function ruleName(heading: string): string | null {
+  const h = cleanHeading(heading)?.replace(/\s+/g, " ").trim() ?? "";
+  if (/[:►]|,\s*continued\b|^see also\b/i.test(h)) return null;
+  const name = h.replace(/^\d{1,2}\.\d{2}\s+/, "").replace(/\s+\d+\s*CP$/i, "").replace(/^\[(.+)\]$/, "$1").trim();
+  if (name.length < 5 || name.length > 40 || !/^[\p{L}][\p{L} '’-]*$/u.test(name)) return null;
+  const key = name.toLowerCase();
+  if (COMMON_NAMES.has(key) || /\bphase$/.test(key)) return null;
+  return name;
+}
+
+/**
+ * Ids of the Core Rules chunks whose rule the question names, longest names first (they say more), one chunk per name
+ * (the first under that heading: its short continuations are added next to it later), at most `max`.
+ */
+export function namedRuleIds(question: string, headings: { id: string; heading: string }[], max = MAX_NAMED_RULES): string[] {
+  const byName = new Map<string, string>();
+  for (const h of [...headings].sort((a, b) => compareChunkIds(a.id, b.id))) {
+    const name = ruleName(h.heading);
+    if (name && !byName.has(name.toLowerCase())) byName.set(name.toLowerCase(), h.id);
+  }
+  const asked = { heading: null, text: question };
+  return [...byName]
+    .filter(([name]) => termMatches(asked, [name]) > 0)
+    .sort((a, b) => b[0].length - a[0].length)
+    .slice(0, max)
+    .map(([, id]) => id);
+}
+
+/** Chunk ids end in ":<page>:<n>": page order, then reading order. */
+function compareChunkIds(a: string, b: string): number {
+  const pa = /:(\d+):(\d+)$/.exec(a), pb = /:(\d+):(\d+)$/.exec(b);
+  if (!pa || !pb) return a.localeCompare(b);
+  return Number(pa[1]) - Number(pb[1]) || Number(pa[2]) - Number(pb[2]);
+}
+
+/** The Core Rules sections the question names. Extra context only: a failed lookup adds none. */
+async function namedCoreRules(question: string, store: Store): Promise<ChunkRow[]> {
+  try {
+    const ids = namedRuleIds(question, await store.coreRuleHeadings());
+    const order = new Map(ids.map((id, i) => [id, i]));
+    return (await store.getChunks(ids)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  } catch (err) {
+    console.error("named rule lookup failed", err);
+    return [];
+  }
+}
+
 /** Notes used per answer. We fetch more hits than this so stale vectors can't crowd out good notes. */
 export const NOTES_TOP_K = 5;
 const NOTES_QUERY_K = 15;
@@ -115,7 +176,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
     search.queryNotes(noteVector, NOTES_QUERY_K),
   ]);
 
-  const chunks = await rulesWithAmendments(ruleHits, store);
+  const chunks = await rulesWithAmendments(ruleHits, store, await namedCoreRules(text, store));
   const sources: Source[] = chunks.map((c, i) => toSource(c, i));
 
   const noteIds = noteHits.filter((h) => h.score >= NOTE_MIN_SCORE).map((h) => Number(h.id.replace(/^c:/, "")));
@@ -167,14 +228,16 @@ function toSource(c: ChunkRow, i: number): Source {
 const isAmendment = (c: ChunkRow) => AMENDMENT_KINDS.has(classifyChunk(c));
 
 /**
- * The closest RULES_TOP_K chunks, then the rules updates and FAQs that may change them: amendments among the lower
+ * The closest RULES_TOP_K chunks (and the Core Rules sections the question names), then the rules updates and FAQs that may change them: amendments among the lower
  * vector hits first, then ones that name a rule or section the found text is about. Without this, a question about a
  * stratagem finds the stratagem and misses the faction pack line that rewrote it.
  */
-export async function rulesWithAmendments(hits: { id: string; score: number }[], store: Store): Promise<ChunkRow[]> {
+export async function rulesWithAmendments(hits: { id: string; score: number }[], store: Store, named: ChunkRow[] = []): Promise<ChunkRow[]> {
   const order = new Map(hits.map((h, i) => [h.id, i]));
   const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-  const top = all.slice(0, RULES_TOP_K);
+  const closest = all.slice(0, RULES_TOP_K);
+  // Rules the question names count as found too: their neighbours, sections and updates are looked up like the rest.
+  const top = [...closest, ...named.filter((c) => !closest.some((x) => x.id === c.id))];
   const sectionRules: ChunkRow[] = [];
   const base = await withSectionRules(await withShortNeighbours(top, store), store, new Set(top.map((c) => c.id)), sectionRules);
   const seen = new Set(base.map((c) => c.id));

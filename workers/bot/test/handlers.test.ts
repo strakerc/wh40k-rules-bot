@@ -182,6 +182,16 @@ describe("corrections", () => {
     expect(f.search.upserted).toEqual([1]);
   });
 
+  it("a pointed question that challenges the answer is saved as the ruling it implies", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "correction", correction: "Fire Overwatch can't be used in your own Movement phase, so this can't happen.", reference: "", quip: "" });
+    await handle(submitCorrection("Can you overwatch a unit in your own movement phase?"), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)).toMatchObject({
+      status: "active", screen: "correction", correction: "Fire Overwatch can't be used in your own Movement phase, so this can't happen.",
+    });
+  });
+
   function submitCorrection(value: string, id = "int2") {
     return interaction({
       id, type: 5,

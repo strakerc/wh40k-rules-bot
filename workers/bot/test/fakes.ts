@@ -35,6 +35,11 @@ export class MemoryStore implements Store {
   async amendmentCandidates() {
     return [...this.chunks.values()].sort((a, b) => (b.last_updated ?? "").localeCompare(a.last_updated ?? ""));
   }
+  async coreRuleHeadings() {
+    return [...this.chunks.values()]
+      .filter((c) => /^core rules/i.test(c.title) && c.heading)
+      .map((c) => ({ id: c.id, heading: c.heading! }));
+  }
   async currentFiles(docIds: string[]) {
     return Object.fromEntries(docIds.filter((d) => d in this.files).map((d) => [d, this.files[d]!]));
   }
