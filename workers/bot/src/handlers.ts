@@ -347,10 +347,12 @@ function citedVersions(sources: string): Record<string, string> {
  * Runs in the queue consumer. Screens a Correct this form with Claude, then posts the result in place of
  * "thinking…": a serious rules claim becomes a note (saved pending, the review card posted, then made active and
  * indexed so answers find it); anything else is saved as rejected and never used, with a laugh for a joke. Never
- * throws. A job delivered twice, even at once, saves one correction (by its interaction id) and screens it once
- * unless the deliveries overlap.
+ * throws. A job delivered twice, even at once, saves one correction (by its interaction id). Returns "retry" when
+ * a serious correction's card couldn't be put up (or made to count): the consumer has the queue deliver it again,
+ * and the correction stays pending, unused, until then. (A redelivered joke is posted without its quip, which isn't
+ * kept.) The form itself limits a correction to 10–1500 characters.
  */
-export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<void> {
+export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"done" | "retry"> {
   const id = job.interactionId;
   const log = (event: string, data: Record<string, unknown> = {}) =>
     console.error(JSON.stringify({ event, interaction: id, ...data }));
@@ -359,6 +361,7 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<voi
       log("correction_post_failed", { error: String(err) });
       return false;
     });
+  let cardUp = false;
   try {
     const answer = await deps.store.getAnswer(job.answerId);
     const save = (screen: string | null, heldAs: "screen" | "pending" | "expired") => deps.store.addCorrection({
@@ -371,11 +374,11 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<voi
       // Too late to screen it or tell the member: kept on record, never used.
       if (answer) await save(null, "expired");
       log("correction_expired");
-      return;
+      return "done";
     }
     if (!answer?.answer) {
       await post({ content: "That answer is no longer on record, so the correction wasn't saved." });
-      return;
+      return "done";
     }
     let quip = "";
     if (!row) {
@@ -389,7 +392,7 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<voi
         log("correction_screen_failed", { error: String(err) });
         if (!(err instanceof RefusedError)) {
           await post({ content: "I couldn't check that correction just now, so it wasn't saved. Please try Correct this again in a minute." });
-          return;
+          return "done";
         }
         kind = "refused"; // asking again gets the same refusal: kept on record, never used
       }
@@ -398,25 +401,33 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<voi
     }
     if (row.reviewed_by === "screen") {
       await post(row.screen === "joke" ? renderJokeRejected(quip) : renderNotACorrection(notCorrectionKind(row.screen ?? "")));
-      return;
+      return "done";
     }
     // Only a correction still waiting for its card gets one: a moderator may have verified or rejected it since.
-    if (row.reviewed_by !== "pending") return;
+    if (row.reviewed_by !== "pending") return "done";
     // Moderators see it (and can reject it) before answers can use it or a follow-up is written from it.
-    if (!(await post(renderCorrectionPosted(row.id, row.author_name, answer.question, row.correction, row.reference)))) return;
-    if (!(await deps.store.activateCorrection(row.id))) return;
+    if (!(await post(renderCorrectionPosted(row.id, row.author_name, answer.question, row.correction, row.reference)))) return "retry";
+    cardUp = true;
+    if (!(await deps.store.activateCorrection(row.id))) {
+      // A moderator got to the card first: index it only if they verified it.
+      if ((await deps.store.getCorrection(row.id))?.status !== "verified") return "done";
+    }
     try {
       await deps.search.upsertNote(row.id, await deps.search.embed(noteEmbeddingText(answer.question, row.correction)));
     } catch (err) {
       log("note_index_failed", { id: row.id, error: String(err) });
     }
+    return "done";
   } catch (err) {
-    log("correction_failed", { error: String(err) });
+    log("correction_failed", { error: String(err), card_up: cardUp });
+    // With the card up, leave it there: the next delivery puts it up again and makes the correction count.
+    if (cardUp) return "retry";
     await post(renderError("please try Correct this again in a minute."));
+    return "done";
   }
 }
 
-function notCorrectionKind(kind: string): "disagree" | "agree" | "question" | "other" {
-  return kind === "disagree" || kind === "agree" || kind === "question" ? kind : "other";
+function notCorrectionKind(kind: string): "disagree" | "agree" | "question" | "refused" | "other" {
+  return kind === "disagree" || kind === "agree" || kind === "question" || kind === "refused" ? kind : "other";
 }
 

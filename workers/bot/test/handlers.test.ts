@@ -244,7 +244,7 @@ describe("corrections", () => {
     await handle(submitCorrection("Only within 12 inches."), f.deps);
     await f.settle();
     expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "screen", screen: "refused" });
-    expect(f.edits.at(-1)!.content).not.toContain("try Correct this again in a minute");
+    expect(f.edits.at(-1)!.content).toContain("couldn't check that correction, so it won't change");
   });
 
   it("an accepted correction whose card can't be posted stays pending: never used, indexed or followed up", async () => {
@@ -267,6 +267,30 @@ describe("corrections", () => {
     expect(f.store.corrections.get(1)).toMatchObject({ status: "active", reviewed_by: null });
     expect(f.search.upserted).toEqual([1]);
     expect(f.classified).toHaveLength(1);
+  });
+
+  it("indexes a correction a moderator verified the moment its card went up", async () => {
+    const f = await answered();
+    f.store.activateCorrection = async (id) => {
+      Object.assign(f.store.corrections.get(id)!, { status: "verified", reviewed_by: "mod" });
+      return false;
+    };
+    await handle(submitCorrection("Only within 12 inches."), f.deps);
+    await f.settle();
+    expect(f.search.upserted).toEqual([1]);
+  });
+
+  it("if the card is up but making it count fails, the card stays and the job asks to be delivered again", async () => {
+    const f = await answered();
+    f.store.activateCorrection = async () => { throw new Error("D1 busy"); };
+    const { correctionJob } = await import("../src/handlers");
+    const job = {
+      kind: "correction" as const, interactionId: "int2", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "Only within 12 inches.", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000,
+    };
+    expect(await correctionJob(job, f.deps)).toBe("retry");
+    expect((f.edits.at(-1)!.embeds as { title?: string }[])[0]!.title).toBe("📝 Rules correction");
+    expect(f.store.corrections.get(1)).toMatchObject({ reviewed_by: "pending" });
   });
 
   it("a redelivered job leaves a verified correction's card alone", async () => {

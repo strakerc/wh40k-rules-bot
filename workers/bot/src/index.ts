@@ -146,7 +146,11 @@ export default {
           }); // never throws; a failure is recorded and retried by the cron
         }
       } else if (isCorrectionJob(job)) {
-        await correctionJob(job, d); // never throws; the outcome (or an apology) is posted to Discord
+        // Never throws; the outcome (or an apology) is posted to Discord. A card that couldn't go up is tried again.
+        if ((await correctionJob(job, d)) === "retry") {
+          msg.retry({ delaySeconds: 30 });
+          continue;
+        }
       } else if (isMatchupJob(job)) {
         const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
         await matchupJob(job, matchupDeps(env.DB, client, env.CLAUDE_MODEL || DEFAULT_MODEL, d.editOriginal)); // never throws

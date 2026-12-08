@@ -114,8 +114,10 @@ export function fakeDeps(over: Partial<Deps> = {}) {
     ask: async (question, ctx) => { asked.push({ question, ctx }); return answer; },
     editOriginal: async (_a, _t, body) => { edits.push(body); return { id: `msg-${edits.length}` }; },
     // Stands in for the queue: the job runs after the interaction response, like the real consumer.
-    enqueueAnswer: async (job) => void pending.push(Promise.resolve().then(() =>
-      isCorrectionJob(job) ? correctionJob(job, deps) : answerJob(job as AnswerJob, deps))),
+    enqueueAnswer: async (job) => void pending.push(Promise.resolve().then(async () => {
+      if (isCorrectionJob(job)) await correctionJob(job, deps);
+      else await answerJob(job as AnswerJob, deps);
+    })),
     defer: (p) => void pending.push(p),
     now: () => "2026-11-27T00:00:00.000Z",
     nowMs: () => 1_000_000,

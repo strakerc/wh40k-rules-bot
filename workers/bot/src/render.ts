@@ -310,7 +310,10 @@ export function renderJokeRejected(quip: string): DiscordMessageBody {
 }
 
 /** Shown when a Correct this form held no ruling to learn (a question, thanks, "this is wrong"). Nothing was saved to the notes. */
-export function renderNotACorrection(kind: "disagree" | "agree" | "question" | "other"): DiscordMessageBody {
+export function renderNotACorrection(kind: "disagree" | "agree" | "question" | "refused" | "other"): DiscordMessageBody {
+  if (kind === "refused") {
+    return { content: "-# 📝 I couldn't check that correction, so it won't change future answers. Try wording it as what the rules say, and name the rule or document." };
+  }
   const why = {
     disagree: "says the answer is wrong but not what the right ruling is",
     agree: "agrees with the answer",
