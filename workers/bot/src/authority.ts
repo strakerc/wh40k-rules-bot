@@ -12,6 +12,7 @@ import type { ChunkRow } from "./store";
  * - unofficial-summary: community summaries (Rapid Ingress), never Games Workshop text.
  * - community-reference: community transcriptions of the rules (Wahapedia). Official text wins over them.
  * - change-log: what a new version of an official document changed (changes.ts); never a chunk.
+ * - update-log: an entry of GW's official rules update log (changes.ts); never a chunk.
  * - update-article: a Warhammer Community article about an update (changes.ts); never a chunk.
  */
 export type SourceKind =
@@ -24,6 +25,7 @@ export type SourceKind =
   | "unofficial-summary"
   | "community-reference"
   | "change-log"
+  | "update-log"
   | "update-article"
   | "other";
 

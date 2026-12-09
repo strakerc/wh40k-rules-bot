@@ -37,6 +37,12 @@ describe("sentences", () => {
     expect(a).toEqual(b);
   });
 
+  it("ignores the stray characters of text indexed before cleaning", () => {
+    const old = [chunk(32, 0, "SERAPTEK", "must take a Battle-shock test\ufffd DAMAGED: 1-9 WOUNDS")];
+    const current = [chunk(32, 0, "SERAPTEK", "must take a Battle-shock test. DAMAGED: 1-9 WOUNDS", "v2")];
+    expect(compareVersions(old, current, "necrons")).toEqual([]);
+  });
+
   it("splits bullet points", () => {
     expect(sentences("You gain 1 Miracle dice:\n▪ At the start of each turn.\n▪ Each time a unit is destroyed.")).toEqual([
       "You gain 1 Miracle dice:", "At the start of each turn.", "Each time a unit is destroyed.",
