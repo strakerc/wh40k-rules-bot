@@ -1,7 +1,7 @@
 // Answers "what changed?" questions ("biggest changes in the dataslate", "what changed for Space Wolves?", "did
-// Guilliman go up?") from the changelog: rule_changes, written by indexing/changelog.ts (what each new version of an
-// official download changed, by army and section) and indexing/updateArticles.ts (Warhammer Community articles
-// about the update). The changes go to Claude as extra sources beside the usual rules search.
+// Guilliman go up?") from the changelog: rule_changes, written by indexing/updateLog.ts (GW's official rules update
+// log), indexing/changelog.ts (what each new version of an official download changed, by army and section) and
+// indexing/updateArticles.ts (Warhammer Community articles about the update). The changes go to Claude as extra sources beside the usual rules search.
 
 import { FACTIONS } from "./glossaryData";
 import type { Glossary } from "./glossary";
@@ -9,7 +9,8 @@ import type { Source } from "./retrieve";
 
 export interface ChangeRow {
   id: number;
-  source: "document" | "article";
+  /** official-log: GW's rules update log; document: our comparison of two PDF versions; article: a preview article. */
+  source: "official-log" | "document" | "article";
   ref: string;
   version: string;
   title: string;
@@ -24,6 +25,8 @@ export interface ChangeRow {
 
 /** What the changelog holds: so an answer can say which update it is about, and when the newest isn't in yet. */
 export interface ChangelogStatus {
+  /** The current version of GW's official rules update log, when it has been read. */
+  latestLog?: { version: string; released: string } | null;
   /** The newest update whose documents were compared: its date and the documents it changed. */
   latestDocuments: { released: string; titles: string[] } | null;
   /** The newest Warhammer Community update articles read, newest first. */
@@ -47,6 +50,8 @@ export const MAX_CHANGE_CHARS = 24_000;
 export const MAX_CHANGE_SOURCES = 30;
 /** Per source: core and general changes get more room than one army's in an overview. */
 const GENERAL_CHARS = 1_500;
+/** An update-log row is sent whole: it is GW's own list of errata (indexing/updateLog.ts MAX_ROW_CHARS). */
+export const OFFICIAL_CHARS = 1_200;
 const ARMY_CHARS = 900;
 const OVERVIEW_ARMY_CHARS = 450;
 
@@ -146,8 +151,12 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
   });
 }
 
+/** GW's own update log first, then the PDF comparisons, then the previews: official text before commentary. */
+const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, document: 1, article: 2 };
+
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
-  rows = newestFirst(rows);
+  // Newest first; on the same day, official before commentary.
+  rows = newestFirst(rows).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
   const score = (r: ChangeRow) => mentions(r, words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   let ordered: { row: ChangeRow; cap: number }[];
@@ -172,7 +181,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   for (const { row, cap } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
     seen.add(row.id);
-    const chars = Math.min(cap, MAX_CHANGE_CHARS - total);
+    const chars = Math.min(row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (chars < 150) break;
     out.push({ row, chars });
     total += chars;
@@ -189,11 +198,13 @@ function clip(s: string, max: number): string {
 export function changeSource(p: Picked, key: string): Source {
   const { row } = p;
   const army = row.faction ? FACTION_BY_KEY.get(row.faction)?.name ?? null : null;
-  // "Death Guard – DATASHEETS", but not "Death Guard – Death Guard" when the heading is the army's name.
-  const own = army && row.heading && row.heading.toLowerCase() === army.toLowerCase();
+  // "Death Guard – DATASHEETS", but not "Death Guard – Death Guard" or "Necrons – Codex: Necrons – Errata" when the
+  // heading already names the army.
+  const escaped = army?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const own = army && row.heading && new RegExp(`^(?:(?:codex|index)(?: supplement)?:\\s*)?${escaped}\\b`, "i").test(row.heading.replace(/[‘’]/g, "'"));
   const heading = [own ? null : army, row.heading].filter(Boolean).join(" – ") || null;
   let text: string;
-  if (row.source === "article") {
+  if (row.source !== "document") {
     text = clip(row.added, p.chars);
   } else {
     const parts: string[] = [];
@@ -215,7 +226,7 @@ export function changeSource(p: Picked, key: string): Source {
     heading,
     text,
     url: page ? `${row.url.split("#")[0]}#page=${page}` : row.url,
-    kind: row.source === "article" ? "update-article" : "change-log",
+    kind: row.source === "article" ? "update-article" : row.source === "official-log" ? "update-log" : "change-log",
     updated: row.released,
   };
 }
@@ -238,7 +249,8 @@ export async function changeSourcesFor(question: string, store: ChangeStore, glo
   if (!isChangeQuestion(question)) return null;
   const status = await store.changelogStatus();
   const today = now.toISOString().slice(0, 10);
-  const anchor = status.latestDocuments?.released ?? status.latestArticles.find((a) => a.published)?.published ?? (status.latestArticles.length ? today : null);
+  const official = [status.latestLog?.released, status.latestDocuments?.released].filter((d): d is string => !!d).sort().at(-1);
+  const anchor = official ?? status.latestArticles.find((a) => a.published)?.published ?? (status.latestArticles.length ? today : null);
   if (!anchor) return { sources: [], status: { ...status, today } };
   const armies = questionFactions(question, glossary);
   const rows = await store.ruleChanges(daysBefore(anchor, UPDATE_WINDOW_DAYS), [...armies]);
@@ -259,8 +271,9 @@ export function d1ChangeStore(db: D1Database): ChangeStore {
       const { results } = await db
         .prepare(
           `SELECT id, source, ref, version, title, url, released, faction, heading, page, added, removed
-           FROM rule_changes WHERE released >= ?1 ${only}
-           ORDER BY released DESC, source = 'article', ref, page, id LIMIT ${MAX_CHANGE_ROWS}`,
+           FROM rule_changes WHERE released >= ?1 AND ref NOT LIKE '%#pending' ${only}
+           ORDER BY released DESC, CASE source WHEN 'official-log' THEN 0 WHEN 'document' THEN 1 ELSE 2 END, ref, page, id
+           LIMIT ${MAX_CHANGE_ROWS}`,
         )
         .bind(since, ...armies)
         .all<ChangeRow>();
@@ -277,7 +290,11 @@ export function d1ChangeStore(db: D1Database): ChangeStore {
       const { results: articles } = await db
         .prepare("SELECT published, title FROM update_articles ORDER BY published DESC, fetched_at DESC LIMIT 4")
         .all<{ published: string | null; title: string }>();
+      const log = await db
+        .prepare("SELECT version, released FROM update_log_versions ORDER BY released DESC, fetched_at DESC LIMIT 1")
+        .first<{ version: string; released: string }>();
       return {
+        latestLog: log ?? null,
         latestDocuments: docs.length ? { released: docs[0]!.released, titles: docs.map((d) => d.title) } : null,
         latestArticles: articles,
       };

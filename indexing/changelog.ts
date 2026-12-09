@@ -83,6 +83,11 @@ const chunkOrder = (a: ArchivedChunk, b: ArchivedChunk) => {
 /** Text as compared: one kind of quote and dash, single spaces, no soft hyphens. */
 export function normalize(s: string): string {
   return s
+    // Text indexed before cleaning has a replacement character where the PDF had a full stop, and control characters
+    // between words.
+    .replace(/\ufffd(?=\s|$)/g, ".")
+    .replace(/\ufffd/g, " ")
+    .replace(/[\u0000-\u0008\u000b-\u001f]/g, " ")
     .replace(/[­​]/g, "")
     .replace(/[‘’ʼ]/g, "'")
     .replace(/[“”]/g, '"')
@@ -128,11 +133,18 @@ export function sectionsOf(chunks: ArchivedChunk[], docFaction: string | null): 
   return out;
 }
 
+/**
+ * What two sentences are compared by: without spaces and sentence punctuation, which text indexed before cleaning
+ * gets wrong (stray characters where the new text has full stops). Symbols that carry rules (+, -, ") still count.
+ */
+export const compareKey = (s: string) => s.toLowerCase().replace(/[\s.,;:!?]+/g, "");
+
 /** The sentences of `a` that `b` lacks, counting repeats, in `a`'s order. */
 function missingFrom(a: string[], b: string[]): string[] {
   const left = new Map<string, number>();
-  for (const s of b) left.set(s, (left.get(s) ?? 0) + 1);
-  return a.filter((s) => {
+  for (const s of b) left.set(compareKey(s), (left.get(compareKey(s)) ?? 0) + 1);
+  return a.filter((x) => {
+    const s = compareKey(x);
     const n = left.get(s) ?? 0;
     if (n > 0) {
       left.set(s, n - 1);

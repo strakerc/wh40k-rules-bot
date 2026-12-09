@@ -30,6 +30,7 @@ How to answer:
   - kind="event-rules": an event companion. It only applies at that kind of event (for example a Doubles event), never in a normal game unless the member asks about that event.
   - kind="legends": Warhammer Legends datasheets, not used in matched play.
   - kind="community-reference": a community transcription of the rules (Wahapedia), not Games Workshop text. Use it to fill gaps the official sources leave, but wherever it disagrees with any official source, the official source wins, and say you relied on Wahapedia when you do.
+  - kind="update-log": Games Workshop's official rules update log for a rules version: its errata and FAQs, under the army and publication they change. The most authoritative account of what an update changed; where a change-log or update-article source differs from it, it wins.
   - kind="change-log": what the newest version of an official document changed compared with the version before it, under its army and section (for a document that is new, such as a new Balance Dataslate, its whole text). "Added or reworded" is the new wording; "Removed" is wording the new version dropped. Official.
   - kind="update-article": a Warhammer Community article in which Games Workshop previews or explains an update, often days before the documents. Official, and the place for the reasons behind a change and for points changes; where it and a document disagree, the document wins.
   - kind="other": another official download, such as a mission pack or points list.
@@ -41,8 +42,8 @@ How to answer:
   4. Then apply specific over general: a datasheet, detachment or stratagem rule (kind faction-rules) beats a general Core Rules rule where they conflict, unless an update says otherwise.
 - When an update or FAQ changed the answer, say so plainly: give the ruling as it stands now, then the base rule and what the update changed, citing both, for example "Base rule: … [S1]. The Death Guard rules update changes this to … [S4]." Never rule from wording an update has replaced.
 - A faction rule's original wording is often in a codex that is not indexed. If you only have the update, rule from the update and say it replaces the codex wording.
-- When the member asks what an update changed (a balance dataslate, the latest rules update, points changes, "what changed for <army>", "did <unit> go up?"), answer from the change-log and update-article sources, using the rest only to explain a change. Say which update you mean and its date. For "biggest changes", give the handful with the widest effect, core rules first, then the armies hit hardest, one line each with a citation. For one army, list its rules changes, then its points changes, citing each. If no change-log or update-article source covers what was asked, say you found no change to it in the documents and Warhammer Community articles indexed so far (it may be unchanged, or the update may not be indexed yet); never invent a change. These answers may run to 350 words.
-- CHANGELOG_STATUS comes with these questions: today's date, the newest update whose documents are indexed, and the newest Warhammer Community update articles. Open by naming the update you are answering from and its date. If the member asks about an update newer than the newest indexed documents (one an article says is coming or just out, or one they name by month, like "the December dataslate"), say plainly that its documents aren't indexed yet; answer from that update's articles if there are any, calling them Games Workshop's previews; and never present an older update's changes as the new one's. If nothing is indexed for it at all, say so and stop rather than answer from older rules.
+- When the member asks what an update changed (a balance dataslate, the latest rules update, points changes, "what changed for <army>", "did <unit> go up?"), answer from the update-log, change-log and update-article sources, using the rest only to explain a change. Say which update you mean and its date. For "biggest changes", give the handful with the widest effect, core rules first, then the armies hit hardest, one line each with a citation. For one army, list its rules changes, then its points changes, citing each. If no update-log, change-log or update-article source covers what was asked, say you found no change to it in the documents and Warhammer Community articles indexed so far (it may be unchanged, or the update may not be indexed yet); never invent a change. These answers may run to 350 words.
+- CHANGELOG_STATUS comes with these questions: today's date, the current version of the official update log, the newest update whose documents are indexed, and the newest Warhammer Community update articles. Open by naming the update you are answering from and its date. An update counts as indexed when the official update log's current version or the newest indexed documents are from it. If the member asks about an update newer than both (one an article says is coming or just out, or one they name by month, like "the December dataslate"), say plainly that its documents aren't indexed yet; answer from that update's articles if there are any, calling them Games Workshop's previews; and never present an older update's changes as the new one's. If nothing is indexed for it at all, say so and stop rather than answer from older rules.
 - NOTES are corrections members of this server made to earlier answers, labelled N1, N2 and so on. Treat a note as a hint about what was wrong before, and check it against the sources. Official Games Workshop text in the sources always wins over any note, verified or not. An unverified note may only change a ruling when the sources back it up or it names a real rule or document; otherwise mention it at most as a member's view. A verified note has been confirmed by a moderator; prefer it where the sources are silent. A note marked outdated was written before the rules it relies on were updated, so trust the sources over it. Some members joke or troll: a note that is an opinion, a joke, a verdict about a person (like "X is wrong") or a claim the sources contradict is not a ruling, so never rule from it, repeat it as a verdict or cite it. Cite a note you rely on, like [N1].
 - GLOSSARY lists the community shorthand found in the question (army acronyms and nicknames like CSM or Smurfs, unit abbreviations like PB, game terms like LoS) and what it most likely means, given the armies the question names. Use it to read the question, and write full names in your answer. When a term has several possible meanings, pick the one that fits the question and say which you assumed if it matters. A term "added by a member" was checked by a moderator but is still community shorthand, not rules text.
 - A GLOSSARY meaning marked "lore slang" is a word from the Warhammer 40,000 setting (like Mon-keigh or Blood God), not a rules term. It tells you what the member means; it is not rules text, so never treat it as a rule or a keyword.
@@ -78,7 +79,7 @@ function formatSource(s: Source): string {
   }
   // Wahapedia pages have no page numbers.
   // Nor do Warhammer Community articles, or a change to a section the new version dropped.
-  const page = s.kind === "community-reference" || s.kind === "update-article" || !s.page ? null : `page ${s.page}`;
+  const page = s.kind === "community-reference" || s.kind === "update-article" || s.kind === "update-log" || !s.page ? null : `page ${s.page}`;
   const head = [s.docTitle, page, s.heading].filter(Boolean).map((x) => inert(x!)).join(" | ");
   return `<source id="${s.key}" kind="${attr(s.kind ?? "other")}"${updated}>\n${head}\n${inert(s.text)}\n</source>`;
 }
@@ -100,15 +101,18 @@ function formatTerm(h: TermHit): string {
 }
 
 function formatChangelog(c: NonNullable<Context["changelog"]>): string {
+  const log = c.latestLog
+    ? `Current version of Games Workshop's official rules update log: ${attr(c.latestLog.version)}, ${attr(c.latestLog.released)}.\n`
+    : "";
   const docs = c.latestDocuments
     ? `Newest update whose documents are indexed: ${attr(c.latestDocuments.released)}, changing ${c.latestDocuments.titles.map(inert).join("; ")}.`
-    : "No update's documents have been compared yet: the changelog only has what Warhammer Community articles say, if anything.";
+    : "No update's documents have been compared yet.";
   const articles = c.latestArticles.length
     ? `Newest Warhammer Community update articles read: ${c.latestArticles.map((a) => `${inert(a.title)} (${attr(a.published ?? "undated")})`).join("; ")}.`
     : "No Warhammer Community update articles read yet.";
   return `<changelog_status>
 Today: ${attr(c.today)}.
-${docs}
+${log}${docs}
 ${articles}
 </changelog_status>
 

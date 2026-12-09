@@ -94,6 +94,8 @@ describe("changeSource", () => {
     const art = changeSource({ row: row({ source: "article", ref: "https://w.example/a/", url: "https://w.example/a/", title: "December update", faction: "death-guard", heading: "Death Guard", page: null, added: "Mortarion goes up." }), chars: 900 }, "S2");
     expect(art).toMatchObject({ kind: "update-article", url: "https://w.example/a/", page: 0 });
     expect(citationLabel(art)).toBe("Warhammer Community: December update, Death Guard");
+    const other = changeSource({ row: row({ faction: "space-marines", heading: "Chaos Space Marines allies", page: 2, added: "x." }), chars: 900 }, "S3");
+    expect(other.heading).toBe("Space Marines – Chaos Space Marines allies");
   });
 });
 
@@ -130,6 +132,7 @@ describe("changeSourcesFor (D1)", () => {
     expect(got!.sources.map((s) => s.text)).toEqual(["Added or reworded: Boyz cost 80 points.", "Orks get cheaper."]);
     expect(got!.status).toEqual({
       today: "2026-12-09",
+      latestLog: null,
       latestDocuments: { released: "2026-12-09", titles: ["Balance Dataslate"] },
       latestArticles: [{ published: "2026-12-08", title: "December update" }],
     });
@@ -140,7 +143,7 @@ describe("changeSourcesFor (D1)", () => {
     const { d1, raw } = sqliteD1();
     const store = d1ChangeStore(d1);
     const empty = await changeSourcesFor("What are the biggest changes in the dataslate?", store, Glossary.builtin, NOW);
-    expect(empty).toEqual({ sources: [], status: { today: "2026-12-09", latestDocuments: null, latestArticles: [] } });
+    expect(empty).toEqual({ sources: [], status: { today: "2026-12-09", latestLog: null, latestDocuments: null, latestArticles: [] } });
     const msg = buildUserMessage("q", { sources: [], notes: [], changelog: empty!.status });
     expect(msg).toContain("<changelog_status>\nToday: 2026-12-09.\nNo update's documents have been compared yet");
 
@@ -169,5 +172,27 @@ describe("retrieve with the changelog", () => {
     const plain = await retrieve("How does Deep Strike work?", search, withChanges);
     expect(plain.sources.map((s) => s.kind)).toEqual(["core-rules"]);
     expect(plain.changelog).toBeUndefined();
+  });
+});
+
+describe("the official update log", () => {
+  it("comes first, anchors the update, is cited as the log, and skips rows still being written", async () => {
+    const { d1, raw } = sqliteD1();
+    const ins = raw.prepare(
+      `INSERT INTO rule_changes (source, ref, version, title, url, released, faction, heading, page, added, removed, created_at)
+       VALUES (?, ?, 'v', ?, 'https://x.example/', '2026-12-09', 'necrons', ?, ?, ?, '', '')`,
+    );
+    ins.run("article", "https://a.example/", "December update", "Necrons", null, "Necrons get cheaper.");
+    ins.run("document", "np", "Faction Pack: Necrons", "Datasheets", 29, "Add Strategic Commander.");
+    ins.run("official-log", "log#v1.7", "Warhammer 40,000 rules update log v1.7", "Codex: Necrons – Errata", null, "Reanimation Protocols: change to D3+1.");
+    ins.run("official-log", "log#v1.8#pending", "Warhammer 40,000 rules update log v1.8", "Codex: Necrons – Errata", null, "Half-written row.");
+    raw.prepare("INSERT INTO update_log_versions (version, released, hash, fetched_at) VALUES ('v1.7', '2026-12-09', 'h', '')").run();
+    const got = await changeSourcesFor("What changed for Necrons?", d1ChangeStore(d1), Glossary.builtin, new Date("2026-12-09T20:00:00Z"));
+    expect(got!.status.latestLog).toEqual({ version: "v1.7", released: "2026-12-09" });
+    expect(got!.sources.map((s) => s.kind)).toEqual(["update-log", "change-log", "update-article"]);
+    expect(citationLabel(got!.sources[0]!)).toBe("Warhammer 40,000 rules update log v1.7, Codex: Necrons – Errata");
+    expect(buildUserMessage("q", { sources: got!.sources, notes: [], changelog: got!.status })).toContain(
+      "Current version of Games Workshop's official rules update log: v1.7, 2026-12-09.",
+    );
   });
 });

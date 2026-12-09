@@ -8,6 +8,7 @@ import { CATEGORY as RI_CATEGORY, cardLoader, checkRapidIngress, type Card } fro
 import { checkCommunity, communitySummary, restCommunityStore } from "./community";
 import { changelogSummary, updateChangelog } from "./changelog";
 import { articlesSummary, checkUpdateArticles } from "./updateArticles";
+import { checkUpdateLog, logSummary } from "./updateLog";
 import { dailyCapFrom, restLedger } from "./embeddingBudget";
 import { runIndexing, summary } from "./run";
 import { CATEGORY as WP_CATEGORY } from "./wahapedia";
@@ -89,6 +90,11 @@ try {
   changelog = changelogSummary(await updateChangelog(query, { log: (line) => console.log(oneLine(line)) }));
 } catch (err) {
   warn(`Changelog failed: ${err instanceof Error ? err.message : String(err)}`);
+}
+try {
+  changelog += logSummary(await checkUpdateLog(query, { log: (line) => console.log(oneLine(line)) }));
+} catch (err) {
+  warn(`Official update log check failed: ${err instanceof Error ? err.message : String(err)}`);
 }
 try {
   const r = await checkUpdateArticles(query, { log: (line) => console.log(oneLine(line)) });
