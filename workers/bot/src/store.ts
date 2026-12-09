@@ -42,6 +42,7 @@ export interface CorrectionRow {
 
 export interface AnswerRow {
   id: string;
+  user_id: string;
   question: string;
   is_private: number;
   answer: string | null;
@@ -365,12 +366,12 @@ export function d1Store(db: D1Database): Store {
     },
 
     async getAnswer(id) {
-      return db.prepare("SELECT id, question, is_private, answer, sources, message_id FROM bot_answers WHERE id = ?1").bind(id).first<AnswerRow>();
+      return db.prepare("SELECT id, user_id, question, is_private, answer, sources, message_id FROM bot_answers WHERE id = ?1").bind(id).first<AnswerRow>();
     },
 
     async getAnswerByMessage(messageId) {
       return db
-        .prepare("SELECT id, question, is_private, answer, sources, message_id FROM bot_answers WHERE message_id = ?1")
+        .prepare("SELECT id, user_id, question, is_private, answer, sources, message_id FROM bot_answers WHERE message_id = ?1")
         .bind(messageId)
         .first<AnswerRow>();
     },

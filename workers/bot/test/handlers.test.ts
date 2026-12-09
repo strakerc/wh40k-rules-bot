@@ -35,7 +35,7 @@ describe("/rules", () => {
     expect(refs.value).toContain("Core Rules, p. 12, Lone Operative");
     expect(msg.embeds[0].description).toBe("Yes, see ([Core Rules, p. 12, Lone Operative](https://assets.warhammer-community.com/core_v1.pdf#page=12)).");
     expect(refs.value).toContain("https://assets.warhammer-community.com/core_v1.pdf#page=12");
-    expect(msg.components[0].components.map((c: any) => c.custom_id)).toEqual(["up:int1", "down:int1", "fix:int1"]);
+    expect(msg.components[0].components.map((c: any) => c.custom_id)).toEqual(["up:int1", "down:int1", "fix:int1", "more:int1"]);
 
     const saved = f.store.answers.get("int1")!;
     expect(saved.message_id).toBe("msg-1");
@@ -233,14 +233,54 @@ describe("corrections", () => {
     expect(posted.content).toContain("changes no ruling");
   });
 
-  it("a form with no ruling in it (a question, thanks) isn't learned", async () => {
+  it("a form with no ruling in it (thanks) isn't learned", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "agree", correction: "", reference: "", quip: "" });
+    await handle(submitCorrection("thanks, that was right"), f.deps);
+    await f.settle();
+    expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "screen", screen: "agree" });
+    expect(f.edits.at(-1)!.content).toContain("agrees with the answer");
+    expect(f.search.upserted).toEqual([]);
+  });
+
+  it("a follow-up question sent with Correct this is answered as a follow-up, and never learned", async () => {
     const f = await answered();
     f.setVerdict({ kind: "question", correction: "", reference: "", quip: "" });
-    await handle(submitCorrection("but what about overwatch?"), f.deps);
+    const submit = submitCorrection("I think this was right, but what about tournament play?");
+    submit.guild_id = "1472109229916684288";
+    submit.channel_id = "1542623067904278589";
+    f.store.answers.get("int1")!.message_id = "1580259651419906208";
+    await handle(submit, f.deps);
     await f.settle();
     expect(f.store.corrections.get(1)).toMatchObject({ status: "rejected", reviewed_by: "screen", screen: "question" });
-    expect(f.edits.at(-1)!.content).toContain("new question");
     expect(f.search.upserted).toEqual([]);
+    // Claude gets the earlier question and answer, and the member's own words as the question.
+    const asked = f.asked.at(-1)!;
+    expect(asked.question).toBe("I think this was right, but what about tournament play?");
+    expect(asked.followUp).toEqual({ previousQuestion: "Can I shoot a Lone Operative?", previousAnswer: "Yes, see [S1]." });
+    // Saved with the question it follows, so it stands on its own (and can be corrected or followed up in turn).
+    expect(f.store.answers.get("int2")).toMatchObject({
+      user_id: "u9",
+      question: "I think this was right, but what about tournament play?\n(Follow-up to: Can I shoot a Lone Operative?)",
+      message_id: `msg-${f.edits.length}`,
+    });
+    const msg = f.edits.at(-1)! as any;
+    expect(msg.content).toContain(
+      "**<@u9> asked a follow-up to [this answer](https://discord.com/channels/1472109229916684288/1542623067904278589/1580259651419906208):**",
+    );
+    expect(msg.content).toContain("> I think this was right, but what about tournament play?");
+    expect(msg.content).toContain("follow-up question, not a correction");
+    expect(msg.embeds[0].title).toBe("Ruling");
+    expect(msg.components[0].components.map((c: any) => c.custom_id)).toEqual(["up:int2", "down:int2", "fix:int2", "more:int2"]);
+
+    // Delivered again: nothing is asked or posted twice.
+    const before = { edits: f.edits.length, asked: f.asked.length };
+    const { correctionJob } = await import("../src/handlers");
+    await correctionJob({
+      kind: "correction", interactionId: "int2", applicationId: APP_ID, token: "tok", answerId: "int1",
+      correction: "I think this was right, but what about tournament play?", reference: null, authorId: "u9", authorName: "Alex", enqueuedAt: 1_000_000,
+    }, f.deps);
+    expect({ edits: f.edits.length, asked: f.asked.length }).toEqual(before);
   });
 
   it("when Claude can't screen it, nothing is saved and the member is asked to try again", async () => {
@@ -518,5 +558,100 @@ describe("corrections", () => {
     await handle(interaction({ type: 3, data: { custom_id: Ids.voteUp("int1") } }), f.deps);
     await handle(interaction({ type: 3, data: { custom_id: Ids.voteDown("int1") } }), f.deps);
     expect([...f.store.votes.entries()]).toEqual([["int1/u1", -1]]);
+  });
+});
+
+describe("follow-up questions", () => {
+  async function answered(isPrivate = false) {
+    const f = fakeDeps();
+    f.store.chunks.set("doc1:12:0", chunk("doc1:12:0"));
+    f.search.ruleHits = [{ id: "doc1:12:0", score: 0.9 }];
+    await handle(ask("Can I shoot a Lone Operative?", isPrivate ? [{ name: "private", type: 5, value: true }] : []), f.deps);
+    await f.settle();
+    return f;
+  }
+
+  function submitFollowUp(value: string, userId = "u9", id = "int5") {
+    return interaction({
+      id, type: 5,
+      member: { user: { id: userId, username: "alex", global_name: "Alex" }, roles: [], permissions: "0" },
+      data: { custom_id: Ids.followUpModal("int1"), components: [{ type: 1, components: [{ type: 4, custom_id: "question", value }] }] },
+    });
+  }
+
+  it("the Ask a follow-up button opens a form for the next question", async () => {
+    const f = await answered();
+    const res = await body(await handle(interaction({ type: 3, data: { custom_id: Ids.followUp("int1") } }), f.deps));
+    expect(res.type).toBe(ResponseType.MODAL);
+    expect(res.data.custom_id).toBe("morem:int1");
+    expect(res.data.components[0].components[0].custom_id).toBe("question");
+  });
+
+  it("answers the follow-up with the earlier question and answer as context, searching with both", async () => {
+    const f = await answered();
+    const res = await body(await handle(submitFollowUp("What about at a tournament?"), f.deps));
+    expect(res.type).toBe(ResponseType.DEFERRED_CHANNEL_MESSAGE);
+    expect(res.data.flags).toBeUndefined();
+    await f.settle();
+    const asked = f.asked.at(-1)!;
+    expect(asked.question).toBe("What about at a tournament?");
+    expect(asked.followUp).toEqual({ previousQuestion: "Can I shoot a Lone Operative?", previousAnswer: "Yes, see [S1]." });
+    expect(f.search.embedded.at(-1)).toContain("What about at a tournament?\n(Follow-up to: Can I shoot a Lone Operative?)");
+    const msg = f.edits.at(-1)! as any;
+    // No server and channel ids in this interaction, so no link; still marked as a follow-up.
+    expect(msg.content).toBe("**<@u9> asked a follow-up:**\n> What about at a tournament?");
+    expect(f.store.answers.get("int5")!.message_id).toBe(`msg-${f.edits.length}`);
+  });
+
+  it("a follow-up to a follow-up keeps the chain short enough to save", async () => {
+    const f = await answered();
+    await handle(submitFollowUp("x".repeat(1000)), f.deps);
+    await f.settle();
+    const second = interaction({
+      id: "int6", type: 5,
+      data: { custom_id: Ids.followUpModal("int5"), components: [{ type: 1, components: [{ type: 4, custom_id: "question", value: "And in a Doubles game?" }] }] },
+    });
+    await handle(second, f.deps);
+    await f.settle();
+    const saved = f.store.answers.get("int6")!.question;
+    expect(saved.startsWith("And in a Doubles game?\n(Follow-up to: ")).toBe(true);
+    expect(saved.length).toBeLessThan(600);
+    expect(f.asked.at(-1)!.followUp).toMatchObject({ previousQuestion: f.store.answers.get("int5")!.question });
+  });
+
+  it("a follow-up to a private answer stays private, and only its asker can send one", async () => {
+    const f = await answered(true);
+    const other = await body(await handle(submitFollowUp("And then?", "someone-else"), f.deps));
+    expect(other.data.flags).toBe(64);
+    expect(other.data.content).toContain("private");
+    await f.settle();
+    expect(f.asked).toHaveLength(1);
+
+    const own = await body(await handle(submitFollowUp("And then?", "u1"), f.deps));
+    expect(own.type).toBe(ResponseType.DEFERRED_CHANNEL_MESSAGE);
+    expect(own.data.flags).toBe(64);
+    await f.settle();
+    expect(f.store.answers.get("int5")!.is_private).toBe(1);
+    expect(f.asked.at(-1)!.followUp).toMatchObject({ previousQuestion: "Can I shoot a Lone Operative?" });
+  });
+
+  it("a private answer's text never reaches a public follow-up", async () => {
+    const f = await answered(true);
+    const { answerJob } = await import("../src/handlers");
+    await answerJob({
+      interactionId: "int7", applicationId: APP_ID, token: "tok", userId: "u1", question: "And then?", isPrivate: false,
+      enqueuedAt: 1_000_000, followUpTo: "int1",
+    }, f.deps);
+    expect(f.asked.at(-1)!.followUp).toBeUndefined();
+    expect(f.store.answers.get("int7")!.question).toBe("And then?");
+  });
+
+  it("an answer that is gone is answered as a question on its own", async () => {
+    const f = await answered();
+    const res = await body(await handle(interaction({
+      id: "int8", type: 5,
+      data: { custom_id: Ids.followUpModal("nope"), components: [{ type: 1, components: [{ type: 4, custom_id: "question", value: "And then?" }] }] },
+    }), f.deps));
+    expect(res.data.content).toContain("no longer on record");
   });
 });

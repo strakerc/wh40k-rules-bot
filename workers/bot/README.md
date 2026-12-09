@@ -5,8 +5,9 @@ A Cloudflare Worker that answers Warhammer 40,000 rules questions in Discord, ci
 ## What members see
 
 - **`/rules question:<text>`** asks a question. Add `private:true` to see the answer only yourself.
-  The bot replies with the ruling, a **References** list (document, rule, page, linked to the official PDF opened at that page), and three buttons: 👍, 👎 and **Correct this**.
+  The bot replies with the ruling, a **References** list (document, rule, page, linked to the official PDF opened at that page), and four buttons: 👍, 👎, **Correct this** and **Ask a follow-up**.
 - **Correct this** (or right-click an answer > Apps > *Correct this answer*) opens a short form: the right ruling, and optionally where it is written. Claude first checks it is a serious rules claim: a joke, troll, opinion ("CP is good", "Straker is wrong") or anything without a ruling gets a laugh or a short note, is saved as rejected (`reviewed_by = 'screen'`) and is never used. A real correction is posted in the channel so others can see it.
+- **Ask a follow-up** opens a form for the next question in the conversation. Claude answers it with the earlier question and answer as context, and it is searched together with the earlier question, so "what about tournament play?" means the same situation. The answer links back to the one it follows and has the same buttons, so a conversation can keep going. A follow-up to a private answer is private and only its asker can send one. A Correct this form that Claude sorts as a follow-up question ("right, but what about…?") is answered the same way instead of being turned away; it is still never used as a correction.
 - **Verify / Reject** on a correction: members with *Manage Messages*, or the role in `JUDGE_ROLE_ID`, can confirm or throw out a correction. Nobody can verify their own.
 - **`/glossary lookup term:<text>`** shows what a piece of shorthand means (`PB`, `CSM`, `Smurfs`, `LoS`), or the shorthand for a full name. **`/glossary add term meaning [army]`** teaches the bot a new one; it posts a card with **Verify / Reject** for moderators, like a correction. Moderators can withdraw a term later with **`/glossary reject term`**.
 

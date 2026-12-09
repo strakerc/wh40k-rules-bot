@@ -17,7 +17,7 @@ import {
   type DiscordMessageBody,
   type Interaction,
 } from "./discord";
-import type { Answer } from "./answer";
+import type { Answer, FollowUp } from "./answer";
 import { RefusedError, storedAnswerText } from "./answer";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
 import type { ReplyVerdict } from "./classify";
@@ -28,6 +28,7 @@ import {
   renderJokeRejected,
   renderNotACorrection,
   renderNothingIndexed,
+  messageUrl,
   withQuestion,
 } from "./render";
 import type { MemberStore } from "./members";
@@ -37,7 +38,7 @@ import { toEntry, type GlossaryStore } from "./glossaryStore";
 import { isLoreInteraction, loreInteraction } from "./loreCommand";
 import { isMatchupInteraction, matchupCommand, type MatchupJob } from "./matchup";
 import { isRosterInteraction, rosterInteraction } from "./roster";
-import { docVersionsOf, type SourceRef, type Store } from "./store";
+import { docVersionsOf, type AnswerRow, type SourceRef, type Store } from "./store";
 
 /** Everything the queue consumer needs to answer a /rules call. The token is valid for 15 minutes. */
 export interface AnswerJob {
@@ -51,6 +52,8 @@ export interface AnswerJob {
   isPrivate: boolean;
   /** ms since epoch when the job was queued; used to give up once the interaction token has expired. */
   enqueuedAt: number;
+  /** For a follow-up question (the Ask a follow-up button): the answer it follows on from. */
+  followUpTo?: string;
 }
 
 /**
@@ -68,6 +71,9 @@ export interface CorrectionJob {
   authorId: string;
   authorName: string;
   enqueuedAt: number;
+  /** Where the form was sent, so a follow-up question sent with it can link the answer it follows. */
+  guildId?: string;
+  channelId?: string;
 }
 
 export function isCorrectionJob(job: unknown): job is CorrectionJob {
@@ -80,7 +86,7 @@ const TOKEN_LIFETIME_MS = 14 * 60 * 1000;
 export interface Deps {
   store: Store;
   search: Search;
-  ask(question: string, ctx: Context): Promise<Answer>;
+  ask(question: string, ctx: Context, followUp?: FollowUp): Promise<Answer>;
   editOriginal(applicationId: string, token: string, body: DiscordMessageBody): Promise<{ id: string }>;
   /** Answering can take longer than waitUntil allows, so it goes through a queue. /matchup questions and corrections too. */
   enqueueAnswer(job: AnswerJob | MatchupJob | CorrectionJob): Promise<void>;
@@ -152,12 +158,60 @@ async function rulesCommand(i: Interaction, deps: Deps): Promise<Response> {
 
 /** Runs in the queue consumer. Never throws: on any failure it posts an apology instead. */
 export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
-  const { interactionId: id, question } = job;
+  await answerInto({ ...job, id: job.interactionId }, deps);
+}
+
+/** What a question is answered into: the deferred interaction reply, and what it follows on from. */
+interface AnswerTarget {
+  /** The interaction id, which is also the answer's id. */
+  id: string;
+  applicationId: string;
+  token: string;
+  guildId?: string;
+  channelId?: string;
+  userId: string;
+  /** The question as the member wrote it. */
+  question: string;
+  isPrivate: boolean;
+  enqueuedAt: number;
+  /** The answer this question follows on from, if it is a follow-up. */
+  followUpTo?: string;
+  /** A short line shown under the quoted question. */
+  notice?: string;
+}
+
+/** Longest a follow-up's saved question gets: the member's words, then the question it follows on from. */
+const FOLLOW_UP_OWN_LIMIT = 1500;
+const FOLLOW_UP_CONTEXT_LIMIT = 500;
+
+/**
+ * A follow-up question as saved and searched: the member's words, then the question they follow on from, so it
+ * makes sense on its own (to retrieval, to the Correct this form, to the feedback sorter).
+ */
+export function followUpQuestion(question: string, previousQuestion: string): string {
+  const earlier = truncate(previousQuestion.replace(/\s+/g, " ").trim(), FOLLOW_UP_CONTEXT_LIMIT);
+  return `${truncate(question.trim(), FOLLOW_UP_OWN_LIMIT)}\n(Follow-up to: ${earlier})`;
+}
+
+/**
+ * The earlier answer a follow-up may build on. A private answer only ever follows on into a private answer to the
+ * member who asked it, so its text never reaches anyone else.
+ */
+function previousFor(row: AnswerRow | null, t: AnswerTarget): (AnswerRow & { answer: string }) | null {
+  if (!row?.answer) return null;
+  if (row.is_private && !(t.isPrivate && row.user_id === t.userId)) return null;
+  return row as AnswerRow & { answer: string };
+}
+
+/** Answers a question into its deferred reply. Never throws: on any failure it posts an apology instead. */
+async function answerInto(t: AnswerTarget, deps: Deps): Promise<void> {
+  const { id } = t;
   let body: DiscordMessageBody;
   let answered = false;
   let refused = false;
+  let previous: (AnswerRow & { answer: string }) | null = null;
   try {
-    if (deps.nowMs() - job.enqueuedAt > TOKEN_LIFETIME_MS) {
+    if (deps.nowMs() - t.enqueuedAt > TOKEN_LIFETIME_MS) {
       console.error(JSON.stringify({ event: "answer_expired", interaction: id }));
       return;
     }
@@ -165,8 +219,11 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
     // (If it was saved but never posted, answer again: the member is still waiting.)
     const existing = await deps.store.getAnswer(id);
     if (existing?.message_id) return;
+    // An earlier answer that is gone (or private to someone else) just means the question is answered on its own.
+    previous = t.followUpTo ? previousFor(await deps.store.getAnswer(t.followUpTo), t) : null;
+    const question = previous ? followUpQuestion(t.question, previous.question) : t.question;
     await deps.store.startAnswer({
-      id, guildId: job.guildId, channelId: job.channelId, userId: job.userId, question, isPrivate: job.isPrivate,
+      id, guildId: t.guildId, channelId: t.channelId, userId: t.userId, question, isPrivate: t.isPrivate,
       createdAt: deps.now(),
     });
     // Members' shorthand is a nice-to-have: if it can't be loaded, read the question with the built-in terms.
@@ -176,11 +233,14 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
       return [];
     });
     const verified = memberTerms.filter((t) => t.status === "verified").map(toEntry);
+    // A follow-up is searched with the question it follows, so "what about tournaments?" finds the right rules.
     const ctx = await retrieve(question, deps.search, deps.store, Glossary.withMemberTerms(verified));
     if (!ctx.sources.length && !ctx.notes.length) {
       body = renderNothingIndexed();
     } else {
-      const answer = await deps.ask(question, ctx);
+      const answer = previous
+        ? await deps.ask(t.question, ctx, { previousQuestion: previous.question, previousAnswer: previous.answer })
+        : await deps.ask(t.question, ctx);
       const sources: SourceRef[] = ctx.sources
         .filter((s) => answer.sourceKeys.includes(s.key))
         .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page, ...(s.unofficial ? { unofficial: true as const } : {}) }));
@@ -201,13 +261,15 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
   let messageId: string;
   try {
     // Quote the question so others can review it, except when Claude refused it: don't repeat that text.
-    const reply = refused ? body : withQuestion(body, job.userId, question);
-    messageId = (await deps.editOriginal(job.applicationId, job.token, reply)).id;
+    const withNotice = t.notice && !refused ? { ...body, content: [t.notice, body.content].filter(Boolean).join("\n\n") } : body;
+    const followUpTo = previous ? { url: messageUrl(t.guildId, t.channelId, previous.message_id) } : undefined;
+    const reply = refused ? body : withQuestion(withNotice, t.userId, t.question, followUpTo);
+    messageId = (await deps.editOriginal(t.applicationId, t.token, reply)).id;
   } catch (err) {
     console.error(JSON.stringify({ event: "edit_failed", interaction: id, error: String(err) }));
     // Don't leave the member staring at "thinking…": fall back to a plain message.
     // No quoted question here: the question's content may be what Discord rejected.
-    await deps.editOriginal(job.applicationId, job.token, renderError("please try again in a minute."))
+    await deps.editOriginal(t.applicationId, t.token, renderError("please try again in a minute."))
       .catch((e) => console.error(JSON.stringify({ event: "edit_fallback_failed", interaction: id, error: String(e) })));
     return;
   }
@@ -216,6 +278,48 @@ export async function answerJob(job: AnswerJob, deps: Deps): Promise<void> {
     await deps.store.setAnswerMessage(id, messageId)
       .catch((err) => console.error(JSON.stringify({ event: "save_message_id_failed", interaction: id, error: String(err) })));
   }
+}
+
+// ---- follow-up questions ----
+
+/** The Ask a follow-up form. The question is answered with the earlier question and answer as context. */
+function followUpModal(answerId: string, question: string) {
+  return json({
+    type: ResponseType.MODAL,
+    data: {
+      custom_id: Ids.followUpModal(answerId),
+      title: "Ask a follow-up",
+      components: [{
+        type: 1,
+        components: [{
+          type: 4, custom_id: "question", style: 2, label: "What else do you want to know?", required: true,
+          min_length: 3, max_length: FOLLOW_UP_QUESTION_MAX, placeholder: truncate(`Following on from: ${question}`, 100),
+        }],
+      }],
+    },
+  });
+}
+
+/** Longest follow-up question the form takes. */
+const FOLLOW_UP_QUESTION_MAX = 1000;
+
+async function followUpSubmit(i: Interaction, answerId: string, deps: Deps): Promise<Response> {
+  const previous = await deps.store.getAnswer(answerId);
+  if (!previous?.answer) return ephemeral("That answer is no longer on record. Ask with /rules instead.");
+  const user = invoker(i);
+  // A private answer is only the asker's to follow on from, and the follow-up stays private too.
+  const isPrivate = previous.is_private === 1;
+  if (isPrivate && previous.user_id !== user.id) return ephemeral("That answer is private to whoever asked it. Ask with /rules instead.");
+  const question = modalValue(i, "question")?.trim().slice(0, FOLLOW_UP_QUESTION_MAX);
+  if (!question) return ephemeral("Please include a question.");
+  await deps.enqueueAnswer({
+    interactionId: i.id, applicationId: i.application_id, token: i.token, guildId: i.guild_id,
+    channelId: i.channel_id, userId: user.id, question, isPrivate, enqueuedAt: deps.nowMs(), followUpTo: previous.id,
+  });
+  return json({
+    type: ResponseType.DEFERRED_CHANNEL_MESSAGE,
+    data: isPrivate ? { flags: MessageFlags.EPHEMERAL } : {},
+  });
 }
 
 // ---- corrections ----
@@ -276,6 +380,11 @@ async function component(i: Interaction, deps: Deps): Promise<Response> {
       if (!answer?.answer) return ephemeral("That answer is no longer on record.");
       return correctionModal(answer.id, answer.question);
     }
+    case "more": {
+      const answer = await deps.store.getAnswer(arg);
+      if (!answer?.answer) return ephemeral("That answer is no longer on record. Ask with /rules instead.");
+      return followUpModal(answer.id, answer.question);
+    }
     case "ok":
     case "no": {
       if (!canModerate(i, deps.judgeRoleId)) return ephemeral("Only moderators can verify or reject corrections.");
@@ -310,6 +419,7 @@ async function component(i: Interaction, deps: Deps): Promise<Response> {
 
 async function modalSubmit(i: Interaction, deps: Deps): Promise<Response> {
   const { kind, arg } = parseId(i.data?.custom_id ?? "");
+  if (kind === "morem") return followUpSubmit(i, arg, deps);
   if (kind !== "fixm") return ephemeral("That form has expired.");
   const answer = await deps.store.getAnswer(arg);
   if (!answer?.answer) return ephemeral("That answer is no longer on record.");
@@ -334,6 +444,7 @@ async function modalSubmit(i: Interaction, deps: Deps): Promise<Response> {
   await deps.enqueueAnswer({
     kind: "correction", interactionId: i.id, applicationId: i.application_id, token: i.token, answerId: answer.id,
     correction, reference, authorId: user.id, authorName: name, enqueuedAt: deps.nowMs(),
+    guildId: i.guild_id, channelId: i.channel_id,
   });
   return json({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: {} });
 }
@@ -405,6 +516,16 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"do
       row = await deps.store.getCorrection(await save(kind, kind === "correction" ? "pending" : "screen", ruling));
       if (!row) throw new Error("saved correction not found");
     }
+    if (row.reviewed_by === "screen" && row.screen === "question") {
+      // A member who used Correct this to ask what comes next ("right, but what about…?") is answered, as if they
+      // had pressed Ask a follow-up. The form is kept on record as a question, never used as a note.
+      await answerInto({
+        id, applicationId: job.applicationId, token: job.token, guildId: job.guildId, channelId: job.channelId,
+        userId: job.authorId, question: job.reference ? `${job.correction}\n${job.reference}` : job.correction,
+        isPrivate: false, enqueuedAt: job.enqueuedAt, followUpTo: job.answerId, notice: FOLLOW_UP_NOTICE,
+      }, deps);
+      return "done";
+    }
     if (row.reviewed_by === "screen") {
       await post(row.screen === "joke" ? renderJokeRejected(quip) : renderNotACorrection(notCorrectionKind(row.screen ?? "")));
       return "done";
@@ -432,6 +553,8 @@ export async function correctionJob(job: CorrectionJob, deps: Deps): Promise<"do
     return "done";
   }
 }
+
+const FOLLOW_UP_NOTICE = "-# 💬 That reads as a follow-up question, not a correction, so here's an answer. Next time you can press Ask a follow-up.";
 
 function notCorrectionKind(kind: string): "disagree" | "agree" | "question" | "refused" | "other" {
   return kind === "disagree" || kind === "agree" || kind === "question" || kind === "refused" ? kind : "other";

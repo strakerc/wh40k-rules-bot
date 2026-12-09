@@ -1,4 +1,4 @@
-import type { Answer } from "../src/answer";
+import type { Answer, FollowUp } from "../src/answer";
 import type { DiscordMessageBody, Interaction } from "../src/discord";
 import type { ReplyVerdict } from "../src/classify";
 import { answerJob, correctionJob, isCorrectionJob, type AnswerJob, type Deps } from "../src/handlers";
@@ -52,8 +52,8 @@ export class MemoryStore implements Store {
   async getCorrectionByInteraction(interactionId: string) {
     return [...this.corrections.values()].find((c) => (c as { interaction_id?: string }).interaction_id === interactionId) ?? null;
   }
-  async startAnswer(a: { id: string; question: string; isPrivate: boolean }) {
-    this.answers.set(a.id, { id: a.id, question: a.question, is_private: a.isPrivate ? 1 : 0, answer: null, sources: "[]", message_id: null });
+  async startAnswer(a: { id: string; userId: string; question: string; isPrivate: boolean }) {
+    this.answers.set(a.id, { id: a.id, user_id: a.userId, question: a.question, is_private: a.isPrivate ? 1 : 0, answer: null, sources: "[]", message_id: null });
   }
   async finishAnswer(a: { id: string; answer: string; sources: unknown[]; noteIds: number[] }) {
     const row = this.answers.get(a.id)!;
@@ -109,7 +109,7 @@ export function fakeDeps(over: Partial<Deps> = {}) {
   const search = new FakeSearch();
   const edits: DiscordMessageBody[] = [];
   const pending: Promise<unknown>[] = [];
-  const asked: { question: string; ctx: Context }[] = [];
+  const asked: { question: string; ctx: Context; followUp?: FollowUp }[] = [];
   let answer: Answer = { answer: "Yes, see [S1].", sourceKeys: ["S1"], noteKeys: [], confidence: "high", model: "claude-opus-5-5" };
   const { d1, raw } = sqliteD1();
   const members = d1MemberStore(d1);
@@ -118,7 +118,7 @@ export function fakeDeps(over: Partial<Deps> = {}) {
   const deps: Deps = {
     store, search, members, glossary: d1GlossaryStore(d1),
     classify: async (_q, _a, text) => { classified.push(text); return verdict; },
-    ask: async (question, ctx) => { asked.push({ question, ctx }); return answer; },
+    ask: async (question, ctx, followUp) => { asked.push({ question, ctx, followUp }); return answer; },
     editOriginal: async (_a, _t, body) => { edits.push(body); return { id: `msg-${edits.length}` }; },
     // Stands in for the queue: the job runs after the interaction response, like the real consumer.
     enqueueAnswer: async (job) => void pending.push(Promise.resolve().then(async () => {
