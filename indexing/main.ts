@@ -6,6 +6,8 @@ import { pdfLoader, r2Archive, restCardStore, restDeps, restJobStore } from "./d
 import { CATEGORY as FP_CATEGORY, updatesAndFaqPages, keptWhole } from "./factionPacks";
 import { CATEGORY as RI_CATEGORY, cardLoader, checkRapidIngress, type Card } from "./rapidIngress";
 import { checkCommunity, communitySummary, restCommunityStore } from "./community";
+import { changelogSummary, updateChangelog } from "./changelog";
+import { articlesSummary, checkUpdateArticles } from "./updateArticles";
 import { dailyCapFrom, restLedger } from "./embeddingBudget";
 import { runIndexing, summary } from "./run";
 import { CATEGORY as WP_CATEGORY } from "./wahapedia";
@@ -79,7 +81,24 @@ const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category
   log: (line) => console.log(oneLine(line)),
 });
 
-const md = summary(report, cf.requests) + missions + community + (warnings.length ? `\n### Warnings\n${warnings.map((w) => `- ${w}`).join("\n")}\n` : "");
+// The changelog after indexing, so a version finished this run is compared this run. Text only: no embeddings, so no
+// draw on the daily cap. A failure here never fails the run; the next run carries on.
+const query = <Row>(sql: string, params?: unknown[]) => cf.query<Row>(sql, params);
+let changelog = "";
+try {
+  changelog = changelogSummary(await updateChangelog(query, { log: (line) => console.log(oneLine(line)) }));
+} catch (err) {
+  warn(`Changelog failed: ${err instanceof Error ? err.message : String(err)}`);
+}
+try {
+  const r = await checkUpdateArticles(query, { log: (line) => console.log(oneLine(line)) });
+  changelog += articlesSummary(r);
+  for (const f of r.failed) warn(`Update article failed: ${f}`);
+} catch (err) {
+  warn(`Update articles check failed: ${err instanceof Error ? err.message : String(err)}`);
+}
+
+const md = summary(report, cf.requests) + missions + community + changelog + (warnings.length ? `\n### Warnings\n${warnings.map((w) => `- ${w}`).join("\n")}\n` : "");
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
 else console.log(md);
 // A failed document is retried next run; only fail the workflow when nothing worked at all.

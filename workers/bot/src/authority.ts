@@ -11,6 +11,8 @@ import type { ChunkRow } from "./store";
  * - legends: Warhammer Legends datasheets, not for matched play.
  * - unofficial-summary: community summaries (Rapid Ingress), never Games Workshop text.
  * - community-reference: community transcriptions of the rules (Wahapedia). Official text wins over them.
+ * - change-log: what a new version of an official document changed (changes.ts); never a chunk.
+ * - update-article: a Warhammer Community article about an update (changes.ts); never a chunk.
  */
 export type SourceKind =
   | "core-rules"
@@ -21,6 +23,8 @@ export type SourceKind =
   | "legends"
   | "unofficial-summary"
   | "community-reference"
+  | "change-log"
+  | "update-article"
   | "other";
 
 /** Kinds that amend other rules: they win over the text they change. */

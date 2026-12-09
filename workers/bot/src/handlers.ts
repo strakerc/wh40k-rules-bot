@@ -340,7 +340,8 @@ async function modalSubmit(i: Interaction, deps: Deps): Promise<Response> {
 
 function citedVersions(sources: string): Record<string, string> {
   const cited = JSON.parse(sources || "[]") as SourceRef[];
-  return Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version]));
+  // Warhammer Community articles aren't documents (their id is their address), so they can't make a note outdated.
+  return Object.fromEntries(cited.filter((s) => !/^https?:/.test(s.doc_id)).map((s) => [s.doc_id, s.doc_version]));
 }
 
 /**

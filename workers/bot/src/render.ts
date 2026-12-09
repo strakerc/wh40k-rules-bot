@@ -36,6 +36,8 @@ export function citationLabel(s: Source, docMax = 60, headingMax = 60): string {
     const title = /^rapid ingress summary\b/i.test(s.docTitle) ? s.docTitle : `Rapid Ingress summary: ${s.docTitle}`;
     return `${linkText(title, docMax)}${section}`;
   }
+  // A Warhammer Community article, or a change whose section the new version dropped: no page to point at.
+  if (s.kind === "update-article" || !s.page) return `${linkText(s.docTitle, docMax)}${section}`;
   return `${linkText(s.docTitle, docMax)}, p. ${s.page}${section}`;
 }
 

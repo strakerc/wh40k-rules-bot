@@ -12,7 +12,7 @@ Built on Cloudflare Workers.
 | `indexing/` (GitHub Actions): PDF text extraction, chunking and search index (D1 + Vectorize) | Done |
 | `workers/bot`: Discord Q&A bot with citations and corrections | Done |
 | Feedback from reactions and replies, weekly self-improvement, release announcements | Done |
-| Rule-level diffs and change summaries | Next |
+| Changelog: what each update changed, by army, for "what changed?" questions | Done |
 
 ## How the daily check works
 
@@ -41,6 +41,17 @@ Workers AI's free allowance is 10,000 neurons a day, so each run embeds at most 
 Faction packs are indexed for their Rules Updates and FAQ pages only, since their detachments and datasheets are out of date (Chaos Daemons is current and is indexed whole). Running the workflow with `force` set to `faction-packs` removes everything indexed for those packs and indexes them again.
 
 The repo and its Actions logs are public, so the script logs only titles and counts, and the workflow uploads no artifacts.
+
+## What changed (the changelog)
+
+Members ask `/rules` what an update changed: "What are the biggest changes in the dataslate?", "What changed for Space Wolves?", "Did Guilliman go up in points?". Those questions (`workers/bot/src/changes.ts`, `isChangeQuestion`) get the latest update's changes as extra sources, before the usual rules search: for one army, that army's changes (and its main army's, so Space Wolves get Space Marines changes too); otherwise an overview of the core and general changes and a little of every army's. Answers cite the document page or the article.
+
+The changes come from two places, both written by the rules indexing workflow after each run and kept in D1 (migration 0006). Both are searched as text and never embedded, so they use none of the Workers AI allowance.
+
+- **Documents** (`indexing/changelog.ts`). Re-indexing a document deletes its old chunks, so every fully indexed version of an official download is first copied to `chunk_archive`. A new version is then compared with the one before it, section by section and sentence by sentence (text that only reflowed onto other lines isn't a change), and each section with added or removed text becomes a `rule_changes` row with its army and page. A heading that names an army (in a document about many, like a Balance Dataslate) starts that army's part; a faction pack is all its army's. A document first seen on or after 9 December 2026 (`TRACKING_START`) is new, so all of it is a change; anything older with no earlier version archived is the baseline. Progress is in `doc_releases`.
+- **Warhammer Community articles** (`indexing/updateArticles.ts`). Games Workshop previews and explains each update in news articles, often days before the PDFs. The site's own news listing (the JSON its news pages load) is read once a run; articles whose titles look like rules updates are read in their first week, at most once every 20 hours, one request a second, as robots.txt allows. Each is split at its headings, tagged by army like the documents, and stored as `rule_changes` rows with source `article`. The documents win where both cover a rule.
+
+As with every other source, no GW text goes into this repo or its logs: only titles and counts are logged.
 
 ## Missions (Rapid Ingress)
 
