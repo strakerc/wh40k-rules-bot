@@ -76,6 +76,17 @@ describe("compareVersions", () => {
     expect(compareVersions(old, current, null).map((c) => [c.heading, c.added, c.removed])).toEqual([["UPDATES", "Gamma rule. Change to 3.", ""]]);
   });
 
+  it("doesn't pair a new section with an old one it shares nothing with, when another fits", () => {
+    const old = [chunk(1, 0, "UPDATES", "Alpha rule. Change to 1."), chunk(2, 0, "FAQS", "Q: x? A: y."), chunk(3, 0, "UPDATES", "Beta rule. Change to 2.")];
+    const current = [
+      chunk(1, 0, "UPDATES", "Gamma rule. Change to 3.", "v2"), chunk(2, 0, "FAQS", "Q: z? A: w.", "v2"),
+      chunk(3, 0, "UPDATES", "Alpha rule. Change to 1.", "v2"), chunk(4, 0, "FAQS", "Q: x? A: y.", "v2"), chunk(5, 0, "UPDATES", "Beta rule. Change to 2.", "v2"),
+    ];
+    expect(compareVersions(old, current, null).map((c) => [c.heading, c.added, c.removed])).toEqual([
+      ["UPDATES", "Gamma rule. Change to 3.", ""], ["FAQS", "Q: z? A: w.", ""],
+    ]);
+  });
+
   it("tags each army's part of a document about many armies, and tells repeated headings apart", () => {
     const doc = [
       chunk(1, 0, "CORE RULES", "Deep Strike. Change 9\" to 6\"."),

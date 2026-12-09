@@ -53,8 +53,8 @@ const OVERVIEW_ARMY_CHARS = 450;
 const CHANGE_QUESTION = new RegExp(
   [
     "dataslate", "balance (?:update|pass|changes?)", "biggest changes", "big changes", "what(?:'s|’s| has| have)? changed",
-    "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:got|get|gets|been|were|was) (?:nerfed|buffed)",
-    "(?:nerfs|buffs|nerfed|buffed) (?:to|for|in)\\b", "what (?:got|was|were) (?:nerfed|buffed)",
+    "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:nerfed|buffed)\\b", "(?:nerfs|buffs) (?:to|for|in)\\b",
+    "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",
     "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
     "(?:latest|newest|new|recent|december|this|last) (?:update|errata|faqs?|changes)", "rules updates?", "patch notes",
   ].map((p) => `\\b${p}`).join("|"),
@@ -127,9 +127,9 @@ export interface Picked {
  * turns so each army gets a look-in. Rows that mention the question's own words ("Stealth", "Guilliman") go first.
  */
 /**
- * Rows of a document's older versions whose section a newer version changed again are dropped: the newer wording
- * wins. The rest (sections only the older version changed) are kept, cited as the document's newest version, since
- * that is the text they describe now.
+ * A document reissued twice inside one update has rows for each version. Rows from older versions are kept (they are
+ * diffs, so the newer version may well still hold their change) but say which version they came from, and lose their
+ * page, since pages move between versions. They are cited as the newest version, whose text they are part of now.
  */
 export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
   const newest = new Map<string, ChangeRow>();
@@ -138,13 +138,11 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
     const n = newest.get(r.ref);
     if (!n || r.released > n.released || (r.released === n.released && r.id > n.id)) newest.set(r.ref, r);
   }
-  const section = (r: ChangeRow) => `${r.ref}|${r.faction ?? ""}|${(r.heading ?? "").toLowerCase()}`;
-  const current = new Set(rows.filter((r) => r.source === "document" && r.version === newest.get(r.ref)?.version).map(section));
-  return rows.flatMap((r) => {
-    if (r.source !== "document") return [r];
-    const latest = newest.get(r.ref)!;
-    if (r.version === latest.version) return [r];
-    return current.has(section(r)) ? [] : [{ ...r, version: latest.version }];
+  return rows.map((r) => {
+    const latest = r.source === "document" ? newest.get(r.ref) : undefined;
+    if (!latest || r.version === latest.version) return r;
+    const note = `(From the ${r.released} version; the ${latest.released} version may have changed this section again.) `;
+    return { ...r, version: latest.version, page: null, added: r.added ? note + r.added : r.added, removed: r.added ? r.removed : note + r.removed };
   });
 }
 
@@ -240,7 +238,7 @@ export async function changeSourcesFor(question: string, store: ChangeStore, glo
   if (!isChangeQuestion(question)) return null;
   const status = await store.changelogStatus();
   const today = now.toISOString().slice(0, 10);
-  const anchor = status.latestDocuments?.released ?? status.latestArticles[0]?.published ?? null;
+  const anchor = status.latestDocuments?.released ?? status.latestArticles.find((a) => a.published)?.published ?? (status.latestArticles.length ? today : null);
   if (!anchor) return { sources: [], status: { ...status, today } };
   const armies = questionFactions(question, glossary);
   const rows = await store.ruleChanges(daysBefore(anchor, UPDATE_WINDOW_DAYS), [...armies]);
@@ -249,21 +247,20 @@ export async function changeSourcesFor(question: string, store: ChangeStore, glo
 }
 
 /** Rows read for one question: far more than are sent, so the army filter in pickChanges has all it needs. */
-export const MAX_CHANGE_ROWS = 1_500;
+export const MAX_CHANGE_ROWS = 1_000;
 
 /** Reads the changelog from D1. */
 export function d1ChangeStore(db: D1Database): ChangeStore {
   return {
     async ruleChanges(since, armies) {
-      // An army question reads that army's rows and the general ones (which may name it); text is cut in SQL to what
-      // a source can hold, so a long update can't make the read large.
+      // An army question reads that army's rows and the general ones (which may name it), whole, so a general change
+      // that names the army late in its text is still found. Each row's text is capped at indexing (4,000 characters).
       const only = armies.length ? `AND (faction IS NULL OR faction IN (${armies.map((_, i) => `?${i + 2}`).join(", ")}))` : "";
       const { results } = await db
         .prepare(
-          `SELECT id, source, ref, version, title, url, released, faction, heading, page,
-             substr(added, 1, ${GENERAL_CHARS + 100}) AS added, substr(removed, 1, ${GENERAL_CHARS + 100}) AS removed
+          `SELECT id, source, ref, version, title, url, released, faction, heading, page, added, removed
            FROM rule_changes WHERE released >= ?1 ${only}
-           ORDER BY released DESC, source, ref, page, id LIMIT ${MAX_CHANGE_ROWS}`,
+           ORDER BY released DESC, source = 'article', ref, page, id LIMIT ${MAX_CHANGE_ROWS}`,
         )
         .bind(since, ...armies)
         .all<ChangeRow>();

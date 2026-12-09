@@ -22,6 +22,8 @@ describe("isChangeQuestion", () => {
     "what got nerfed this update",
     "points changes for necrons",
     "What's changed with Stealth?",
+    "Were Eradicators nerfed?",
+    "Did Boyz cost more after the update?",
   ])("%s", (q) => expect(isChangeQuestion(q)).toBe(true));
 
   it.each([
@@ -96,12 +98,15 @@ describe("changeSource", () => {
 });
 
 describe("newestFirst", () => {
-  it("drops an older version's change to a section the newer version changed again, and cites the rest as the newest", () => {
-    const v2 = row({ ref: "orks", version: "v2", released: "2026-12-01", faction: "orks", heading: "STRATAGEMS", added: "2CP." });
-    const v2other = row({ ref: "orks", version: "v2", released: "2026-12-01", faction: "orks", heading: "DATASHEETS", added: "Boyz T5." });
-    const v3 = row({ ref: "orks", version: "v3", released: "2026-12-09", faction: "orks", heading: "STRATAGEMS", added: "1CP." });
-    const art = row({ source: "article", ref: "https://a.example/", version: "h", faction: "orks", heading: "Orks", added: "Cheaper." });
-    expect(newestFirst([v3, v2, v2other, art]).map((r) => [r.added, r.version])).toEqual([["1CP.", "v3"], ["Boyz T5.", "v3"], ["Cheaper.", "h"]]);
+  it("keeps an older version's changes, saying which version they came from, cited as the newest without a page", () => {
+    const v2 = row({ ref: "orks", version: "v2", released: "2026-12-01", faction: "orks", heading: "DATASHEETS", page: 12, added: "Boyz T5." });
+    const v3 = row({ ref: "orks", version: "v3", released: "2026-12-09", faction: "orks", heading: "DATASHEETS", page: 14, added: "Nobz 2W." });
+    const art = row({ source: "article", ref: "https://a.example/", version: "h", faction: "orks", heading: "Orks", page: null, added: "Cheaper." });
+    expect(newestFirst([v3, v2, art]).map((r) => [r.added, r.version, r.page])).toEqual([
+      ["Nobz 2W.", "v3", 14],
+      ["(From the 2026-12-01 version; the 2026-12-09 version may have changed this section again.) Boyz T5.", "v3", null],
+      ["Cheaper.", "h", null],
+    ]);
   });
 });
 

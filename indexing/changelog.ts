@@ -154,19 +154,36 @@ function cut(parts: string[]): string {
 export function compareVersions(previous: ArchivedChunk[], current: ArchivedChunk[], docFaction: string | null): ChangeEntry[] {
   const before = sectionsOf(previous, docFaction);
   const after = sectionsOf(current, docFaction);
+  // Pairs of old and new sections with the same army and heading, those sharing the most sentences first, so a new
+  // section with a repeated heading ("UPDATES") can't shift every later one onto the wrong partner. What is left of
+  // each heading is then paired in reading order (a section reworded through and through still has one partner).
+  const partner = new Map<Section, Section>();
   const used = new Set<Section>();
+  const pairs: { o: Section; n: Section; shared: number }[] = [];
+  for (const n of after) {
+    for (const o of before) {
+      if (o.key !== n.key) continue;
+      const shared = o.sentences.length - missingFrom(o.sentences, n.sentences).length;
+      if (shared > 0) pairs.push({ o, n, shared });
+    }
+  }
+  pairs.sort((a, b) => b.shared - a.shared);
+  for (const { o, n } of pairs) {
+    if (used.has(o) || partner.has(n)) continue;
+    partner.set(n, o);
+    used.add(o);
+  }
+  for (const n of after) {
+    if (partner.has(n)) continue;
+    const o = before.find((x) => x.key === n.key && !used.has(x));
+    if (o) {
+      partner.set(n, o);
+      used.add(o);
+    }
+  }
   const out: ChangeEntry[] = [];
   for (const s of after) {
-    // Among the old sections with the same army and heading, the one sharing the most sentences: a new section with a
-    // repeated heading ("UPDATES") then can't shift every later one onto the wrong partner.
-    let old: Section | null = null;
-    let best = -1;
-    for (const o of before) {
-      if (o.key !== s.key || used.has(o)) continue;
-      const shared = o.sentences.length - missingFrom(o.sentences, s.sentences).length;
-      if (shared > best) [old, best] = [o, shared];
-    }
-    if (old) used.add(old);
+    const old = partner.get(s) ?? null;
     const added = missingFrom(s.sentences, old?.sentences ?? []);
     const removed = old ? missingFrom(old.sentences, s.sentences) : [];
     if (added.length || removed.length) out.push({ faction: s.faction, heading: s.heading, page: s.page, added: cut(added), removed: cut(removed) });
@@ -213,18 +230,20 @@ const ROWS_PER_INSERT = 8;
 export async function updateChangelog(query: Query, opts: { now?: Date; log?: (line: string) => void } = {}): Promise<ChangelogReport> {
   const now = (opts.now ?? new Date()).toISOString();
   const log = opts.log ?? (() => {});
-  // Our own constants, written into the SQL so both statements below can share it.
-  const skipped = SKIPPED_CATEGORIES.map((c) => `'${c.replace(/[^a-z-]/g, "")}'`).join(", ");
+  // Our own constants, written into the SQL so both statements below can share it; checked, never rewritten.
+  for (const c of SKIPPED_CATEGORIES) if (!/^[a-z0-9_-]+$/.test(c)) throw new Error(`Unexpected category name ${c}`);
+  const skipped = SKIPPED_CATEGORIES.map((c) => `'${c}'`).join(", ");
   // Only versions whose indexing finished: a half-indexed version would look like it had lost most of its text.
   const live = `SELECT d.object_id, d.file FROM documents d
      JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done'
      WHERE d.category NOT IN (${skipped})`;
   // A live version re-indexed by hand (FORCE) may be chunked differently now. Its archive follows the chunks, so the
   // next version is compared with the text as it is now chunked: chunks that are gone leave the archive, and changed
-  // ones are rewritten.
+  // ones are rewritten. A version with no chunks at all keeps its archive whole: that is what the archive is for.
   await query(
     `DELETE FROM chunk_archive WHERE (doc_id, doc_version) IN (${live})
-       AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.id = chunk_archive.chunk_id)`,
+       AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.id = chunk_archive.chunk_id)
+       AND EXISTS (SELECT 1 FROM chunks c WHERE c.doc_id = chunk_archive.doc_id AND c.doc_version = chunk_archive.doc_version)`,
   );
   const archived = await query<{ n: number }>(
     `INSERT INTO chunk_archive (chunk_id, doc_id, doc_version, page, heading, text, archived_at)
