@@ -76,11 +76,12 @@ const plain = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\bShare\b
  * the title, with the whole article after them, never cut it.
  */
 function untilShare(html: string): string {
-  for (const m of html.matchAll(/>\s*Share\s*</gi)) {
-    const at = m.index! + 1;
+  const shares = [...html.matchAll(/>\s*Share\s*</gi)].map((m) => m.index! + 1);
+  for (const [i, at] of shares.entries()) {
+    // What follows these buttons, up to the next ones: the article's text, or the first card of another article.
     const before = plain(html.slice(0, at));
-    const after = plain(html.slice(at));
-    if (before && (CARD_DATE.test(after) || after.length < before.length)) return html.slice(0, at);
+    const next = plain(html.slice(at, shares[i + 1] ?? html.length));
+    if (before && (CARD_DATE.test(next) || next.length < before.length)) return html.slice(0, at);
   }
   return html;
 }
