@@ -62,7 +62,28 @@ export function articleBody(html: string): string {
   const from = html.lastIndexOf("<", start);
   const rest = html.slice(from);
   const end = rest.search(/<h2[^>]*>\s*More (?:from|warhammer)|class="site-footer/i);
-  return end > 0 ? rest.slice(0, end) : rest.slice(0, 400_000);
+  return untilShare(end > 0 ? rest.slice(0, end) : rest.slice(0, 400_000));
+}
+
+/** The date line on another article's card: "Mon 7 Dec 26". */
+const CARD_DATE = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{2}\b/;
+
+const plain = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\bShare\b/gi, " ").replace(/\s+/g, " ").trim();
+
+/**
+ * The article's own text ends at its share buttons; after them come cards for other articles. Cut at the first ones
+ * where what follows looks like those cards (their date lines) or is shorter than the article, so share buttons beside
+ * the title, with the whole article after them, never cut it.
+ */
+function untilShare(html: string): string {
+  const shares = [...html.matchAll(/>\s*Share\s*</gi)].map((m) => m.index! + 1);
+  for (const [i, at] of shares.entries()) {
+    // What follows these buttons, up to the next ones: the article's text, or the first card of another article.
+    const before = plain(html.slice(0, at));
+    const next = plain(html.slice(at, shares[i + 1] ?? html.length));
+    if (before && (CARD_DATE.test(next) || next.length < before.length)) return html.slice(0, at);
+  }
+  return html;
 }
 
 export interface ArticleChange {
@@ -71,18 +92,25 @@ export interface ArticleChange {
   text: string;
 }
 
+/** A list of links to other articles ("Read more on the balance update:"), not a change. */
+const READ_MORE = /^(?:read more\b|related (?:articles|reading|news|posts)\b|see also\s*:?\s*$|more from\b)/i;
+
 /**
  * An article as changes: each section with the army it is about, by its heading, carried down to subheadings until a
- * general heading ("Core Rules changes") ends that army's part.
+ * general heading ("Core Rules changes") ends that army's part. Leaves out lists of links to other articles and stray
+ * share buttons (articleBody already stops at the ones that end the article).
  */
 export function articleChanges(sections: Section[]): ArticleChange[] {
   let army: string | null = null;
-  return sections.map((s) => {
+  const out: ArticleChange[] = [];
+  for (const s of sections) {
+    const body = s.body.replace(/^\s*Share\s*$/gim, "").trim();
     const named = factionOfHeading(s.heading);
     if (named) army = named.key;
     else if (s.heading && GENERAL_HEADING.test(s.heading)) army = null;
-    return { faction: army, heading: s.heading, text: s.body };
-  });
+    if (body && !(s.heading && READ_MORE.test(s.heading))) out.push({ faction: army, heading: s.heading, text: body });
+  }
+  return out;
 }
 
 export interface ArticlesReport {

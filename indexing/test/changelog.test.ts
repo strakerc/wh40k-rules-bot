@@ -25,6 +25,7 @@ describe("factions", () => {
     expect(factionOfHeading("DATASHEETS")).toBeNull();
     expect(documentFaction("Faction Pack: Adepta Sororitas")).toBe("adepta-sororitas");
     expect(documentFaction("Space Marines")).toBe("space-marines");
+    expect(documentFaction("Faction Pack: Imperial Agents")).toBe("agents-of-the-imperium");
     expect(documentFaction("Balance Dataslate")).toBeNull();
     expect(documentFaction("Core Rules")).toBeNull();
   });

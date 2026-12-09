@@ -45,19 +45,23 @@ export interface ChangeStore {
 /** Changes released this many days before the newest one belong to the same update (previews come days early). */
 export const UPDATE_WINDOW_DAYS = 21;
 /** Most change text sent to Claude for one question. */
-export const MAX_CHANGE_CHARS = 24_000;
+export const MAX_CHANGE_CHARS = 32_000;
 /** Most change sources for one question. */
-export const MAX_CHANGE_SOURCES = 30;
+export const MAX_CHANGE_SOURCES = 60;
 /** Per source: core and general changes get more room than one army's in an overview. */
-const GENERAL_CHARS = 1_500;
-/** An update-log row is sent whole: it is GW's own list of errata (indexing/updateLog.ts MAX_ROW_CHARS). */
+const GENERAL_CHARS = 1_000;
+/**
+ * An update-log row is sent whole (indexing/updateLog.ts MAX_ROW_CHARS) for one army's changes, rows the question
+ * names, and core errata. An overview clips each army's rows to fit every army in; the clip ends in "…".
+ */
 export const OFFICIAL_CHARS = 1_200;
 const ARMY_CHARS = 900;
 const OVERVIEW_ARMY_CHARS = 450;
 
 const CHANGE_QUESTION = new RegExp(
   [
-    "dataslate", "balance (?:update|pass|changes?)", "biggest changes", "big changes", "what(?:'s|’s| has| have)? changed",
+    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|main|major|key|largest) (?:\\S+ ){0,3}changes",
+    "what(?:s|'s|’s| is)? new(?: (?:in|for|with|after|since|from)\\b|\\s*\\??\\s*$)", "what(?:s|'s|’s| has| have)? changed",
     "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:nerfed|buffed)\\b", "(?:nerfs|buffs) (?:to|for|in)\\b",
     "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",
     "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
@@ -97,7 +101,7 @@ export function questionFactions(question: string, glossary: Glossary): Set<stri
 
 const STOP = new Set([
   "what", "which", "where", "when", "does", "have", "with", "from", "that", "this", "there", "their", "they", "biggest",
-  "changes", "changed", "change", "dataslate", "balance", "update", "updates", "points", "point", "about", "army", "armies",
+  "changes", "changed", "change", "dataslate", "dataslates", "data", "slate", "slates", "balance", "main", "major", "largest", "key", "new", "whats", "what's", "what’s", "update", "updates", "points", "point", "about", "army", "armies",
   "rules", "rule", "latest", "december", "anything", "were", "been", "into", "more", "less", "cost", "costs", "went",
   "nerfed", "buffed", "nerf", "buff", "nerfs", "buffs", "biggest", "major", "important", "list", "tell", "give",
 ]);
@@ -110,9 +114,38 @@ export function keywords(question: string): string[] {
   return [...new Set(question.toLowerCase().match(/[a-z][a-z'’-]{3,}/g) ?? [])].filter((w) => !STOP.has(w) && !ARMY_WORDS.has(w));
 }
 
-function mentions(row: ChangeRow, words: string[]): number {
-  const hay = `${row.heading ?? ""} ${row.added} ${row.removed}`.toLowerCase();
-  return words.filter((w) => hay.includes(w)).length;
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Scores rows by how many of the question's words they mention, as whole words: "data" must not find "Datasheets". */
+function mentionScorer(words: string[]): (row: ChangeRow) => number {
+  const res = words.map((w) => new RegExp(`(?<![a-z])${escapeRe(w)}(?![a-z])`, "i"));
+  const scores = new Map<number, number>();
+  return (row) => {
+    let n = scores.get(row.id);
+    if (n === undefined) {
+      const hay = `${row.heading ?? ""} ${row.added} ${row.removed}`;
+      n = res.filter((re) => re.test(hay)).length;
+      scores.set(row.id, n);
+    }
+    return n;
+  };
+}
+
+/** FAQs answer questions about rules; they change less than errata do, so an overview gives them the least room. */
+export function isFaq(row: Pick<ChangeRow, "heading">): boolean {
+  return /\bFAQs?\b|\bfrequently asked\b/i.test(row.heading ?? "");
+}
+
+/**
+ * How much a change says about an update's biggest changes. First the sections of GW's own articles, which pick out
+ * the headline changes (for the core rules, and for each army); then errata from the official log; then our
+ * comparisons of the documents and the articles' untitled intros; then FAQs. All of it is Games Workshop's; the
+ * official log still wins on wording (SOURCE_RANK, and the prompt).
+ */
+function overviewRank(row: ChangeRow): number {
+  if (isFaq(row)) return 3;
+  if (row.source === "article") return row.heading ? 0 : 2;
+  return row.source === "official-log" ? 1 : 2;
 }
 
 function namesArmy(row: ChangeRow, armies: Set<string>): boolean {
@@ -126,11 +159,6 @@ export interface Picked {
   chars: number;
 }
 
-/**
- * The changes to send for a question. About one army (or a unit only one army has): that army's changes, and general
- * ones that name it. Otherwise an overview: core and general changes first, then a little of every army's, taking
- * turns so each army gets a look-in. Rows that mention the question's own words ("Stealth", "Guilliman") go first.
- */
 /**
  * A document reissued twice inside one update has rows for each version. Rows from older versions are kept (they are
  * diffs, so the newer version may well still hold their change) but say which version they came from, and lose their
@@ -154,34 +182,47 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
 /** GW's own update log first, then the PDF comparisons, then the previews: official text before commentary. */
 const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, document: 1, article: 2 };
 
+/**
+ * The changes to send for a question. About one army (or a unit only one army has): that army's changes, and general
+ * ones that name it. Otherwise an overview: core and general changes first, then a little of every army's, taking
+ * turns so each army gets a look-in, and general FAQs last. Rows that mention the question's own words ("Stealth",
+ * "Guilliman") go first.
+ */
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
   // Newest first; on the same day, official before commentary.
   rows = newestFirst(rows).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
-  const score = (r: ChangeRow) => mentions(r, words);
+  const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
-  let ordered: { row: ChangeRow; cap: number }[];
+  // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
+  let ordered: { row: ChangeRow; cap: number; whole?: boolean }[];
   if (armies.size) {
-    ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS }));
+    ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS, whole: true }));
   } else {
-    const general = rows.filter((r) => !r.faction);
+    // Overview: core and general changes, then every army's in turns, each army's most telling change first, and
+    // general FAQs last. Stable sorts keep newest-first within a rank.
+    const byRank = (a: ChangeRow, b: ChangeRow) => overviewRank(a) - overviewRank(b);
+    const general = rows.filter((r) => !r.faction).sort(byRank);
     const byArmy = new Map<string, ChangeRow[]>();
     for (const r of rows) if (r.faction) byArmy.set(r.faction, [...(byArmy.get(r.faction) ?? []), r]);
+    for (const l of byArmy.values()) l.sort(byRank);
     const turns: ChangeRow[] = [];
     for (let i = 0; [...byArmy.values()].some((l) => l.length > i); i++) for (const l of byArmy.values()) if (l[i]) turns.push(l[i]!);
     const relevant = rows.filter((r) => score(r) > 0).sort(byScore);
     ordered = [
-      ...relevant.map((row) => ({ row, cap: ARMY_CHARS })),
-      ...general.map((row) => ({ row, cap: GENERAL_CHARS })),
+      ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
+      // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
+      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true })),
       ...turns.map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
+      ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
   }
   const out: Picked[] = [];
   const seen = new Set<number>();
   let total = 0;
-  for (const { row, cap } of ordered) {
+  for (const { row, cap, whole } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
     seen.add(row.id);
-    const chars = Math.min(row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
+    const chars = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (chars < 150) break;
     out.push({ row, chars });
     total += chars;
@@ -237,6 +278,8 @@ function daysBefore(date: string, days: number): string {
 
 export interface ChangeContext {
   sources: Source[];
+  /** The changelog row behind each source, in the same order (for evals: workers/bot/evals/changes.ts). */
+  rows: ChangeRow[];
   status: ChangelogStatus & { today: string };
 }
 
@@ -251,11 +294,11 @@ export async function changeSourcesFor(question: string, store: ChangeStore, glo
   const today = now.toISOString().slice(0, 10);
   const official = [status.latestLog?.released, status.latestDocuments?.released].filter((d): d is string => !!d).sort().at(-1);
   const anchor = official ?? status.latestArticles.find((a) => a.published)?.published ?? (status.latestArticles.length ? today : null);
-  if (!anchor) return { sources: [], status: { ...status, today } };
+  if (!anchor) return { sources: [], rows: [], status: { ...status, today } };
   const armies = questionFactions(question, glossary);
   const rows = await store.ruleChanges(daysBefore(anchor, UPDATE_WINDOW_DAYS), [...armies]);
-  const sources = pickChanges(rows, armies, keywords(question)).map((p, i) => changeSource(p, `C${i + 1}`));
-  return { sources, status: { ...status, today } };
+  const picked = pickChanges(rows, armies, keywords(question));
+  return { sources: picked.map((p, i) => changeSource(p, `C${i + 1}`)), rows: picked.map((p) => p.row), status: { ...status, today } };
 }
 
 /** Rows read for one question: far more than are sent, so the army filter in pickChanges has all it needs. */

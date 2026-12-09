@@ -17,7 +17,7 @@ export const SITE = "https://40k-rules.warhammer-community.com";
 export const LOG_URL = `${SITE}/en/update-log`;
 /**
  * Each row's text: entries are kept whole, so a long part is split between entries. The bot sends an update-log row
- * whole (changes.ts OFFICIAL_CHARS), so this must not be larger.
+ * whole for one army's changes and for core errata (changes.ts OFFICIAL_CHARS), so this must not be larger.
  */
 export const MAX_ROW_CHARS = 1_200;
 

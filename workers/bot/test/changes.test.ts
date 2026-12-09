@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeSource, changeSourcesFor, d1ChangeStore, isChangeQuestion, keywords, newestFirst, pickChanges, questionFactions, type ChangeRow } from "../src/changes";
+import { changeSource, changeSourcesFor, d1ChangeStore, isChangeQuestion, keywords, MAX_CHANGE_CHARS, MAX_CHANGE_SOURCES, newestFirst, pickChanges, questionFactions, type ChangeRow } from "../src/changes";
 import { Glossary } from "../src/glossary";
 import { citationLabel } from "../src/render";
 import { sqliteD1 } from "./d1-sqlite";
@@ -75,8 +75,8 @@ describe("pickChanges", () => {
   it("stays inside its text budget", () => {
     const many = Array.from({ length: 200 }, (_, i) => row({ faction: "orks", added: "x".repeat(2000) + i }));
     const picked = pickChanges(many, new Set(["orks"]), []);
-    expect(picked.length).toBeLessThanOrEqual(30);
-    expect(picked.reduce((n, p) => n + p.chars, 0)).toBeLessThanOrEqual(24_000);
+    expect(picked.length).toBeLessThanOrEqual(MAX_CHANGE_SOURCES);
+    expect(picked.reduce((n, p) => n + p.chars, 0)).toBeLessThanOrEqual(MAX_CHANGE_CHARS);
   });
 });
 
@@ -143,7 +143,7 @@ describe("changeSourcesFor (D1)", () => {
     const { d1, raw } = sqliteD1();
     const store = d1ChangeStore(d1);
     const empty = await changeSourcesFor("What are the biggest changes in the dataslate?", store, Glossary.builtin, NOW);
-    expect(empty).toEqual({ sources: [], status: { today: "2026-12-09", latestLog: null, latestDocuments: null, latestArticles: [] } });
+    expect(empty).toEqual({ sources: [], rows: [], status: { today: "2026-12-09", latestLog: null, latestDocuments: null, latestArticles: [] } });
     const msg = buildUserMessage("q", { sources: [], notes: [], changelog: empty!.status });
     expect(msg).toContain("<changelog_status>\nToday: 2026-12-09.\nNo update's documents have been compared yet");
 

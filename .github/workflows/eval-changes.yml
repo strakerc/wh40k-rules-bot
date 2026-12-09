@@ -1,0 +1,34 @@
+name: Eval changelog
+# Checks what the bot would hand Claude for "what changed?" questions, against the live changelog in D1
+# (workers/bot/evals/changes.ts). Runs after every indexing run, and on demand. Read-only.
+#
+# This repo is public, and so are these logs: the script prints case names and expectations only, never rules text.
+on:
+  workflow_run:
+    workflows: ["Index rules PDFs"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Eval
+        run: npx tsx workers/bot/scripts/eval-changes.ts
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 7a560783eb547bf830dbcb92eb07a7aa
+          D1_DATABASE_ID: 18deaa64-5da3-44a5-b6f8-46c493f835fc

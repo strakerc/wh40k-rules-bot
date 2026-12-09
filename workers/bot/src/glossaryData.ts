@@ -85,7 +85,7 @@ export const FACTIONS: Faction[] = [
     key: "imperial-knights", name: "Imperial Knights", names: ["Imperial Knights", "Imperial Knight", "Questor Imperialis"],
     lore: ["noble houses of giant stompy robots", "a whole army in five models, and still running out of table"],
   },
-  { key: "agents-of-the-imperium", name: "Agents of the Imperium", names: ["Agents of the Imperium", "Inquisition"], lore: ["when the Inquisitor shows up, everyone is suddenly very busy"] },
+  { key: "agents-of-the-imperium", name: "Agents of the Imperium", names: ["Agents of the Imperium", "Imperial Agents", "Inquisition"], lore: ["when the Inquisitor shows up, everyone is suddenly very busy"] },
   {
     key: "chaos-space-marines", name: "Chaos Space Marines", names: ["Chaos Space Marines", "Chaos Space Marine", "Heretic Astartes", "Chaos Marines"],
     lore: ["the spiky marines: they turned on the Emperor and kept the armour", "Abaddon is still working on that Black Crusade"],
