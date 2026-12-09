@@ -63,6 +63,9 @@ describe("articleChanges", () => {
     const sharedFirst = `<div class="article-content"><p>Share</p><h3>Read more on the balance update:</h3><p>Core rules changes</p><p>Changes to Imperial armies</p><p>Changes to Chaos armies</p><p>Changes to Xenos armies</p><p>For those of you downloading the update to the app, these updates will be live in the next day or so.</p><p>Share</p>
 <h3>REVEALED – New agents sighted</h3><p>Model Reveal, an article about something else entirely.</p></div>`;
     expect(articleChanges(sectionsOf(articleBody(sharedFirst)))).toEqual([]);
+    const lede = "A long lede beside the title that runs on for quite a while before the share buttons appear. ".repeat(3);
+    const titleShare = `<div class="article-content"><p>${lede}</p><p>Share</p><h3>Necrons</h3><p>${lede}</p><h3>Orks</h3><p>${lede}</p><h3>Tyranids</h3><p>${lede}</p></div>`;
+    expect(articleChanges(sectionsOf(articleBody(titleShare))).map((c) => c.heading)).toEqual([null, "Necrons", "Orks", "Tyranids"]);
     const changes = articleChanges(sectionsOf(articleBody(withCards)));
     expect(changes.map((c) => [c.heading, c.text])).toEqual([[null, "The balance update is here, with changes for every army. The new rules section of the website now holds a full update log organised by month, the core rules with their FAQ, and shortcuts to every faction's updates."]]);
   });

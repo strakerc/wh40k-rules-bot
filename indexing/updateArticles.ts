@@ -65,17 +65,23 @@ export function articleBody(html: string): string {
   return untilShare(end > 0 ? rest.slice(0, end) : rest.slice(0, 400_000));
 }
 
+/** The date line on another article's card: "Mon 7 Dec 26". */
+const CARD_DATE = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{2}\b/;
+
+const plain = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\bShare\b/gi, " ").replace(/\s+/g, " ").trim();
+
 /**
- * The article's own text ends at its share buttons; after them come cards for other articles. Share buttons before
- * the text (at the top, beside the title) are not its end.
+ * The article's own text ends at its last share buttons; after them come cards for other articles. Cut there only when
+ * what follows looks like those cards (their date lines) or is shorter than the article, so share buttons beside the
+ * title, with the whole article after them, never cut it.
  */
 function untilShare(html: string): string {
-  const share = />\s*Share\s*</gi;
-  for (let m = share.exec(html); m; m = share.exec(html)) {
-    const before = html.slice(0, m.index + 1).replace(/<[^>]*>/g, " ").replace(/\bShare\b/gi, " ").replace(/\s+/g, " ").trim();
-    if (before.length >= 200) return html.slice(0, m.index + 1);
-  }
-  return html;
+  let last = -1;
+  for (const m of html.matchAll(/>\s*Share\s*</gi)) last = m.index! + 1;
+  if (last < 0) return html;
+  const before = plain(html.slice(0, last));
+  const after = plain(html.slice(last));
+  return CARD_DATE.test(after) || after.length < before.length ? html.slice(0, last) : html;
 }
 
 export interface ArticleChange {
