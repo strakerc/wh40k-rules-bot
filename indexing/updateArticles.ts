@@ -5,7 +5,8 @@
 // The site's own news listing (the JSON its news pages load) gives the latest 40k articles in one request; articles
 // whose titles look like rules updates are read, at most once every 20 hours and only in their first week, one
 // request a second (or slower if robots.txt sets a Crawl-delay), as robots.txt allows. Each article is split at its
-// headings; a heading that names an army starts that army's part. Stored in rule_changes (source 'article'), never embedded, never in this repo or its logs.
+// headings; a heading that names an army starts that army's part. Stored in rule_changes (source 'article'), never
+// embedded, never in this repo or its logs.
 
 import { createHash } from "node:crypto";
 import { USER_AGENT, cappedText, crawlDelay, robotsAllows, sectionsOf, MAX_RESPONSE_BYTES, type Section } from "./community";
