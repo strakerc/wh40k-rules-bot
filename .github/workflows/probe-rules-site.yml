@@ -14,22 +14,22 @@ jobs:
         run: |
           UA="wh40k-rules-bot (+https://github.com/strakerc/wh40k-rules-bot)"
           B=https://40k-rules.warhammer-community.com
-          echo "== robots"; curl -sS -A "$UA" -w "\n%{http_code}\n" "$B/robots.txt" | head -40
-          echo "== sitemap"; curl -sS -A "$UA" -o sm.xml -w "%{http_code} %{content_type} %{size_download}\n" "$B/sitemap.xml"; grep -o '<loc>[^<]*</loc>' sm.xml | head -80; grep -c '<loc>' sm.xml
-          echo "== page"; curl -sS -A "$UA" -L -o p.html -w "%{http_code} %{content_type} %{size_download} %{url_effective}\n" "$B/en/chaos-daemons/updates"
-          grep -o '<script[^>]*src="[^"]*"' p.html | head -10
-          grep -o '__NEXT_DATA__\|__NUXT__\|window.__[A-Z_]*' p.html | sort | uniq -c
-          grep -o 'href="/en/[^"]*"' p.html | sort -u | head -80
-          grep -o '"[^"]*api[^"]*"' p.html | sort -u | head -20
-          python3 - <<'PY'
+          for path in /en/chaos-daemons/updates /en/core-rules/updates /en/update-log /en/space-wolves/updates /en/orks/updates; do
+            echo "=== $path"
+            curl -sS -A "$UA" -L -o p.html -w "%{http_code} %{size_download} %{url_effective}\n" "$B$path"
+            python3 - <<'PY'
           import re
           h=open('p.html',encoding='utf-8',errors='replace').read()
-          body=re.sub(r'<(script|style)[\s\S]*?</\1>','',h)
+          body=re.sub(r'<(script|style|svg)[\s\S]*?</\1>','',h)
+          i=body.find('FACTION UPDATES')
+          if i<0: i=body.find('<h1')
+          seg=body[max(0,i-300):i+5000]
+          for m in re.finditer(r'<(/?)([a-z0-9]+)([^>]*)>([^<]{0,40})', seg):
+              cls=re.search(r'class="([^"]*)"', m.group(3))
+              t=m.group(4).strip()
+              if m.group(1) and not t: continue
+              print(m.group(1)+m.group(2), (cls.group(1)[:50] if cls else ''), repr(t[:40]))
           for m in re.finditer(r'<(h[1-4])[^>]*>([\s\S]{0,200}?)</\1>', body):
-              t=re.sub(r'<[^>]+>','',m.group(2)).strip()
-              print(m.group(1), t[:80])
-          txt=re.sub(r'<[^>]+>',' ',body); txt=re.sub(r'\s+',' ',txt)
-          print('TEXTLEN', len(txt))
-          for kw in ['Updated','update','2026','December','Change','Errata']:
-              print(kw, len(re.findall(kw, txt)))
+              print('HEAD', m.group(1), re.sub(r'<[^>]+>','',m.group(2)).strip()[:80])
           PY
+          done 2>&1 | head -400
