@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeSource, changeSourcesFor, d1ChangeStore, isChangeQuestion, keywords, pickChanges, questionFactions, type ChangeRow } from "../src/changes";
+import { changeSource, changeSourcesFor, d1ChangeStore, isChangeQuestion, keywords, newestFirst, pickChanges, questionFactions, type ChangeRow } from "../src/changes";
 import { Glossary } from "../src/glossary";
 import { citationLabel } from "../src/render";
 import { sqliteD1 } from "./d1-sqlite";
@@ -25,6 +25,8 @@ describe("isChangeQuestion", () => {
   ])("%s", (q) => expect(isChangeQuestion(q)).toBe(true));
 
   it.each([
+    "Do buffs from two auras stack?",
+    "Does it cost more CP to use a stratagem twice?",
     "Can I fire overwatch in my own turn?",
     "How does Stealth work against Ignores Cover?",
     "Can Thunderwolves move through ruins?",
@@ -93,20 +95,54 @@ describe("changeSource", () => {
   });
 });
 
+describe("newestFirst", () => {
+  it("drops an older version's change to a section the newer version changed again, and cites the rest as the newest", () => {
+    const v2 = row({ ref: "orks", version: "v2", released: "2026-12-01", faction: "orks", heading: "STRATAGEMS", added: "2CP." });
+    const v2other = row({ ref: "orks", version: "v2", released: "2026-12-01", faction: "orks", heading: "DATASHEETS", added: "Boyz T5." });
+    const v3 = row({ ref: "orks", version: "v3", released: "2026-12-09", faction: "orks", heading: "STRATAGEMS", added: "1CP." });
+    const art = row({ source: "article", ref: "https://a.example/", version: "h", faction: "orks", heading: "Orks", added: "Cheaper." });
+    expect(newestFirst([v3, v2, v2other, art]).map((r) => [r.added, r.version])).toEqual([["1CP.", "v3"], ["Boyz T5.", "v3"], ["Cheaper.", "h"]]);
+  });
+});
+
 describe("changeSourcesFor (D1)", () => {
-  it("reads the latest update's changes for a change question, and nothing otherwise", async () => {
+  const ins = (raw: ReturnType<typeof sqliteD1>["raw"]) => raw.prepare(
+    `INSERT INTO rule_changes (source, ref, version, title, url, released, faction, heading, page, added, removed, created_at)
+     VALUES (?, 'r', 'v', 'Balance Dataslate', 'https://x.example/s.pdf', ?, ?, 'H', 3, ?, '', '')`,
+  );
+  const NOW = new Date("2026-12-09T09:00:00Z");
+
+  it("reads the latest update's changes for a change question, with what the changelog holds, and nothing otherwise", async () => {
     const { d1, raw } = sqliteD1();
-    const ins = raw.prepare(
-      `INSERT INTO rule_changes (source, ref, version, title, url, released, faction, heading, page, added, removed, created_at)
-       VALUES (?, 'r', 'v', 'Balance Dataslate', 'https://x.example/s.pdf', ?, ?, 'H', 3, ?, '', '')`,
-    );
-    ins.run("document", "2026-12-09", "orks", "Boyz cost 80 points.");
-    ins.run("article", "2026-12-08", "orks", "Orks get cheaper.");
-    ins.run("document", "2026-06-01", "orks", "An old change from June.");
+    ins(raw).run("document", "2026-12-09", "orks", "Boyz cost 80 points.");
+    ins(raw).run("article", "2026-12-08", "orks", "Orks get cheaper.");
+    ins(raw).run("document", "2026-12-09", "necrons", "Necron change.");
+    ins(raw).run("document", "2026-06-01", "orks", "An old change from June.");
+    raw.prepare("INSERT INTO doc_releases (doc_id, doc_version, title, released, status, changes, compared_at) VALUES ('r', 'v', 'Balance Dataslate', '2026-12-09', 'new-document', 3, '')").run();
+    raw.prepare("INSERT INTO update_articles (url, title, published, hash, fetched_at) VALUES ('https://a.example/', 'December update', '2026-12-08', 'h', '')").run();
     const store = d1ChangeStore(d1);
-    const got = await changeSourcesFor("What changed for Orks?", store, Glossary.builtin);
-    expect(got.map((s) => s.text)).toEqual(["Added or reworded: Boyz cost 80 points.", "Orks get cheaper."]);
-    expect(await changeSourcesFor("Can Orks fire overwatch?", store, Glossary.builtin)).toEqual([]);
+    const got = await changeSourcesFor("What changed for Orks?", store, Glossary.builtin, NOW);
+    expect(got!.sources.map((s) => s.text)).toEqual(["Added or reworded: Boyz cost 80 points.", "Orks get cheaper."]);
+    expect(got!.status).toEqual({
+      today: "2026-12-09",
+      latestDocuments: { released: "2026-12-09", titles: ["Balance Dataslate"] },
+      latestArticles: [{ published: "2026-12-08", title: "December update" }],
+    });
+    expect(await changeSourcesFor("Can Orks fire overwatch?", store, Glossary.builtin, NOW)).toBeNull();
+  });
+
+  it("says so when no update is indexed yet, and answers from the previews when only they are", async () => {
+    const { d1, raw } = sqliteD1();
+    const store = d1ChangeStore(d1);
+    const empty = await changeSourcesFor("What are the biggest changes in the dataslate?", store, Glossary.builtin, NOW);
+    expect(empty).toEqual({ sources: [], status: { today: "2026-12-09", latestDocuments: null, latestArticles: [] } });
+    const msg = buildUserMessage("q", { sources: [], notes: [], changelog: empty!.status });
+    expect(msg).toContain("<changelog_status>\nToday: 2026-12-09.\nNo update's documents have been compared yet");
+
+    ins(raw).run("article", "2026-12-08", null, "Deep Strike changes.");
+    raw.prepare("INSERT INTO update_articles (url, title, published, hash, fetched_at) VALUES ('https://a.example/', 'Core Rules updates', '2026-12-07', 'h', '')").run();
+    const previews = await changeSourcesFor("What are the biggest changes in the dataslate?", store, Glossary.builtin, NOW);
+    expect(previews!.sources.map((s) => s.kind)).toEqual(["update-article"]);
   });
 });
 
@@ -116,7 +152,7 @@ describe("retrieve with the changelog", () => {
     const rules = { id: "core:1:5:0", doc_id: "core", page: 5, heading: "DEEP STRIKE", text: "Set up more than 9\" away.", doc_version: "1", title: "Core Rules", url: "https://x.example/core.pdf", current_file: "1", category: "core-rules-and-key-downloads", last_updated: "2026-06-01", on_update_page: 0 };
     store.chunks.set(rules.id, rules);
     const withChanges = Object.assign(store, {
-      async latestRelease() { return "2026-12-09"; },
+      async changelogStatus() { return { latestDocuments: { released: "2026-12-09", titles: ["Balance Dataslate"] }, latestArticles: [] }; },
       async ruleChanges() { return [row({ heading: "CORE RULES", added: "Deep Strike: 6 inches." })]; },
     });
     const search = new FakeSearch();
@@ -124,7 +160,9 @@ describe("retrieve with the changelog", () => {
     const ctx = await retrieve("What are the biggest changes in the dataslate?", search, withChanges);
     expect(ctx.sources.map((s) => [s.key, s.kind])).toEqual([["S1", "change-log"], ["S2", "core-rules"]]);
     expect(buildUserMessage("q", ctx)).toContain('<source id="S1" kind="change-log" updated="2026-12-09">\nBalance Dataslate | page 1 | CORE RULES\nAdded or reworded: Deep Strike: 6 inches.');
+    expect(ctx.changelog?.latestDocuments?.released).toBe("2026-12-09");
     const plain = await retrieve("How does Deep Strike work?", search, withChanges);
     expect(plain.sources.map((s) => s.kind)).toEqual(["core-rules"]);
+    expect(plain.changelog).toBeUndefined();
   });
 });

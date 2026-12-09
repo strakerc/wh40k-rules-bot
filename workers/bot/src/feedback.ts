@@ -12,7 +12,7 @@ import type { ReplyVerdict } from "./classify";
 import { NEVER_AGAIN, type FeedbackStore, type NewReply, type ReplyToSort, type TrackedAnswer } from "./feedbackStore";
 import { renderCorrectionPosted, renderJokeRejected } from "./render";
 import { noteEmbeddingText, type Search } from "./retrieve";
-import type { SourceRef, Store } from "./store";
+import { docVersionsOf, type SourceRef, type Store } from "./store";
 
 /** Answers older than this are no longer watched. */
 export const WATCH_DAYS = 7;
@@ -298,7 +298,7 @@ async function sortReplies(d: FeedbackDeps, summary: FeedbackSummary): Promise<v
     const cited = parseSources(r.sources);
     const id = await d.store.addCorrection({
       answerId: r.answer_id, question: r.question, correction, reference, authorId: r.author_id, authorName: name,
-      docVersions: Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version])), createdAt: d.now(), source: "reply",
+      docVersions: docVersionsOf(cited), createdAt: d.now(), source: "reply",
     });
     // Waiting for its card from here, so a run that stops now still shows it later. Checked once more: if the
     // member asked to be forgotten while the note was made, it is rejected and never shown or used.

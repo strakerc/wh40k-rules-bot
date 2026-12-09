@@ -24,7 +24,8 @@ const page = `<html><body><h1>Warhammer 40,000: December update</h1>
 <h3><strong><span class="font-bold">Chaos Space Marines</span></strong></h3></div>
 <div class="wysiwyg"><p>Vindicators, Chosen, Legionaries and Warp Talons all drop in points this time around.</p>
 <h3><strong><span>Death Guard</span></strong></h3><p>Mortarion and Typhus go up, while the Nurgle Daemon Prince comes down by 15 points.</p>
-<h4>Detachments</h4><p>Several Death Guard detachments get their stratagems reworded for clarity.</p></div></div>
+<h4>Detachments</h4><p>Several Death Guard detachments get their stratagems reworded for clarity.</p>
+<h3>Core Rules changes</h3><p>Deep Strike and Stealth both change for every army in this update.</p></div></div>
 <h2 class="heading-anton-md">More from warhammer 40,000</h2><h3>Unrelated card</h3><p>Something else entirely that is not the article.</p>
 </body></html>`;
 
@@ -49,6 +50,7 @@ describe("articleChanges", () => {
       ["chaos-space-marines", "Chaos Space Marines"],
       ["death-guard", "Death Guard"],
       ["death-guard", "Detachments"],
+      [null, "Core Rules changes"],
     ]);
     expect(changes.map((c) => c.text).join(" ")).not.toMatch(/Something else/);
   });
@@ -85,6 +87,7 @@ describe("checkUpdateArticles", () => {
       { source: "article", faction: "chaos-space-marines", released: "2026-12-08", page: null },
       { source: "article", faction: "death-guard", released: "2026-12-08", page: null },
       { source: "article", faction: "death-guard", released: "2026-12-08", page: null },
+      { source: "article", faction: null, released: "2026-12-08", page: null },
     ]);
     // An hour later nothing is due: only robots.txt and the listing are read.
     calls.length = 0;
@@ -95,7 +98,19 @@ describe("checkUpdateArticles", () => {
     const later = await checkUpdateArticles(cf.query, { fetch: f, sleep, now: new Date(TODAY.getTime() + 86400_000) });
     expect(later.read).toHaveLength(2);
     expect(later.changed).toEqual([]);
-    expect(cf.db.prepare("SELECT count(*) AS n FROM rule_changes").get()).toEqual({ n: 8 });
+    expect(cf.db.prepare("SELECT count(*) AS n FROM rule_changes").get()).toEqual({ n: 10 });
+  });
+
+  it("stays away while robots.txt can't be read", async () => {
+    const f = (async () => new Response("down", { status: 503 })) as unknown as typeof fetch;
+    await expect(checkUpdateArticles(db().query, { fetch: f, sleep, now: TODAY })).rejects.toThrow(/robots.txt returned HTTP 503/);
+  });
+
+  it("waits as long as robots.txt's Crawl-delay asks", async () => {
+    const { f } = fakeFetch("User-Agent: *\nCrawl-delay: 5\nAllow: /\n");
+    const waits: number[] = [];
+    await checkUpdateArticles(db().query, { fetch: f, sleep: async (ms) => void waits.push(ms), now: TODAY });
+    expect(waits).toEqual([5000, 5000, 5000]);
   });
 
   it("stays away when robots.txt says so", async () => {

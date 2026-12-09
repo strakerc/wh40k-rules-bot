@@ -70,6 +70,12 @@ describe("compareVersions", () => {
     ]);
   });
 
+  it("pairs repeated headings by what they share, so a new one doesn't shift the rest", () => {
+    const old = [chunk(1, 0, "UPDATES", "Alpha rule. Change to 1."), chunk(2, 0, "FAQS", "Q: x? A: y."), chunk(3, 0, "UPDATES", "Beta rule. Change to 2.")];
+    const current = [chunk(1, 0, "UPDATES", "Gamma rule. Change to 3.", "v2"), ...old.map((c) => ({ ...c, chunk_id: c.chunk_id.replace("v1", "v2"), page: c.page + 1 }))];
+    expect(compareVersions(old, current, null).map((c) => [c.heading, c.added, c.removed])).toEqual([["UPDATES", "Gamma rule. Change to 3.", ""]]);
+  });
+
   it("tags each army's part of a document about many armies, and tells repeated headings apart", () => {
     const doc = [
       chunk(1, 0, "CORE RULES", "Deep Strike. Change 9\" to 6\"."),
@@ -118,6 +124,15 @@ describe("updateChangelog", () => {
     // Nothing new: nothing to do, and the old version's text is still archived.
     expect(await updateChangelog(cf.query, { now: new Date("2026-12-09T18:00:00Z") })).toMatchObject({ archived: 0, compared: [] });
     expect(cf.db.prepare("SELECT count(*) AS n FROM chunk_archive").get()).toEqual({ n: 2 });
+  });
+
+  it("follows a hand re-index of the same version, so the next version is compared with text chunked the same way", async () => {
+    const cf = db();
+    seed(cf, { created: "2026-06-01", file: "orks-1.pdf", text: "Boyz. Old chunking.", heading: "OLD HEADING" });
+    await updateChangelog(cf.query, { now: new Date("2026-12-09T06:00:00Z") });
+    seed(cf, { created: "2026-06-01", file: "orks-1.pdf", text: "Boyz. New chunking.", heading: "DATASHEETS" });
+    expect(await updateChangelog(cf.query, { now: new Date("2026-12-09T07:00:00Z") })).toMatchObject({ archived: 1 });
+    expect(cf.db.prepare("SELECT heading, text FROM chunk_archive").all()).toEqual([{ heading: "DATASHEETS", text: "Boyz. New chunking." }]);
   });
 
   it("takes a document first seen after the changelog started as all new", async () => {

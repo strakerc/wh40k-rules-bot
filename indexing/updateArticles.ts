@@ -4,12 +4,12 @@
 //
 // The site's own news listing (the JSON its news pages load) gives the latest 40k articles in one request; articles
 // whose titles look like rules updates are read, at most once every 20 hours and only in their first week, one
-// request a second, as robots.txt allows. Each article is split at its headings; a heading that names an army starts
-// that army's part. Stored in rule_changes (source 'article'), never embedded, never in this repo or its logs.
+// request a second (or slower if robots.txt sets a Crawl-delay), as robots.txt allows. Each article is split at its
+// headings; a heading that names an army starts that army's part. Stored in rule_changes (source 'article'), never embedded, never in this repo or its logs.
 
 import { createHash } from "node:crypto";
-import { USER_AGENT, cappedText, robotsAllows, sectionsOf, MAX_RESPONSE_BYTES, type Section } from "./community";
-import { factionOfHeading } from "./changelog";
+import { USER_AGENT, cappedText, crawlDelay, robotsAllows, sectionsOf, MAX_RESPONSE_BYTES, type Section } from "./community";
+import { GENERAL_HEADING, factionOfHeading } from "./changelog";
 
 type Query = <Row>(sql: string, params?: unknown[]) => Promise<Row[]>;
 
@@ -70,12 +70,16 @@ export interface ArticleChange {
   text: string;
 }
 
-/** An article as changes: each section with the army it is about (by its heading, carried down to subheadings). */
+/**
+ * An article as changes: each section with the army it is about, by its heading, carried down to subheadings until a
+ * general heading ("Core Rules changes") ends that army's part.
+ */
 export function articleChanges(sections: Section[]): ArticleChange[] {
   let army: string | null = null;
   return sections.map((s) => {
     const named = factionOfHeading(s.heading);
     if (named) army = named.key;
+    else if (s.heading && GENERAL_HEADING.test(s.heading)) army = null;
     return { faction: army, heading: s.heading, text: s.body };
   });
 }
@@ -116,10 +120,13 @@ export async function checkUpdateArticles(query: Query, opts: ArticleOptions = {
   const log = opts.log ?? (() => {});
   const report: ArticlesReport = { listed: 0, read: [], changed: [], failed: [] };
 
+  // As RFC 9309: no robots.txt (4xx) means no rules; one we can't read (5xx) means stay away until it can be read.
   const robots = await request(f, `${BASE}/robots.txt`);
+  if (robots.status >= 500) throw new Error(`robots.txt returned HTTP ${robots.status}`);
   const rules = robots.status === 200 ? robots.body : "";
   if (!robotsAllows(rules, new URL(NEWS_API).pathname)) return { ...report, skipped: "robots.txt disallows the news listing" };
-  await sleep(1000);
+  const gap = Math.max(1000, crawlDelay(rules) * 1000);
+  await sleep(gap);
   const listing = await request(f, NEWS_API, { method: "POST", body: JSON.stringify(LISTING_BODY), headers: { "content-type": "application/json" } });
   if (listing.status !== 200) throw new Error(`news listing returned HTTP ${listing.status}`);
   let json: unknown;
@@ -149,7 +156,7 @@ export async function checkUpdateArticles(query: Query, opts: ArticleOptions = {
       continue;
     }
     try {
-      await sleep(1000);
+      await sleep(gap);
       const page = await request(f, a.url);
       if (page.status !== 200) throw new Error(`HTTP ${page.status}`);
       const changes = articleChanges(sectionsOf(articleBody(page.body)));

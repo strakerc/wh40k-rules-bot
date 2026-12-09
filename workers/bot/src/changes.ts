@@ -22,11 +22,21 @@ export interface ChangeRow {
   removed: string;
 }
 
+/** What the changelog holds: so an answer can say which update it is about, and when the newest isn't in yet. */
+export interface ChangelogStatus {
+  /** The newest update whose documents were compared: its date and the documents it changed. */
+  latestDocuments: { released: string; titles: string[] } | null;
+  /** The newest Warhammer Community update articles read, newest first. */
+  latestArticles: { published: string | null; title: string }[];
+}
+
 export interface ChangeStore {
-  /** Changes released on or after `since` (YYYY-MM-DD), documents first, in reading order. */
-  ruleChanges(since: string): Promise<ChangeRow[]>;
-  /** The newest release date in the changelog, or null when it is empty. */
-  latestRelease(): Promise<string | null>;
+  /**
+   * Changes released on or after `since` (YYYY-MM-DD), newest first: for the given armies and general changes only,
+   * or every army's when none are given. Text is cut to what a source can hold.
+   */
+  ruleChanges(since: string, armies: string[]): Promise<ChangeRow[]>;
+  changelogStatus(): Promise<ChangelogStatus>;
 }
 
 /** Changes released this many days before the newest one belong to the same update (previews come days early). */
@@ -43,10 +53,10 @@ const OVERVIEW_ARMY_CHARS = 450;
 const CHANGE_QUESTION = new RegExp(
   [
     "dataslate", "balance (?:update|pass|changes?)", "biggest changes", "big changes", "what(?:'s|’s| has| have)? changed",
-    "changes? (?:to|for|in) ", "changed (?:for|in|with)", "nerf\\w*", "buff\\w*",
+    "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:got|get|gets|been|were|was) (?:nerfed|buffed)",
+    "(?:nerfs|buffs|nerfed|buffed) (?:to|for|in)\\b", "what (?:got|was|were) (?:nerfed|buffed)",
     "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
-    "(?:cost|costs) (?:more|less)", "(?:latest|newest|new|recent|december|this|last) (?:update|errata|faqs?|changes)",
-    "rules updates?", "patch notes",
+    "(?:latest|newest|new|recent|december|this|last) (?:update|errata|faqs?|changes)", "rules updates?", "patch notes",
   ].map((p) => `\\b${p}`).join("|"),
   "i",
 );
@@ -116,7 +126,30 @@ export interface Picked {
  * ones that name it. Otherwise an overview: core and general changes first, then a little of every army's, taking
  * turns so each army gets a look-in. Rows that mention the question's own words ("Stealth", "Guilliman") go first.
  */
+/**
+ * Rows of a document's older versions whose section a newer version changed again are dropped: the newer wording
+ * wins. The rest (sections only the older version changed) are kept, cited as the document's newest version, since
+ * that is the text they describe now.
+ */
+export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
+  const newest = new Map<string, ChangeRow>();
+  for (const r of rows) {
+    if (r.source !== "document") continue;
+    const n = newest.get(r.ref);
+    if (!n || r.released > n.released || (r.released === n.released && r.id > n.id)) newest.set(r.ref, r);
+  }
+  const section = (r: ChangeRow) => `${r.ref}|${r.faction ?? ""}|${(r.heading ?? "").toLowerCase()}`;
+  const current = new Set(rows.filter((r) => r.source === "document" && r.version === newest.get(r.ref)?.version).map(section));
+  return rows.flatMap((r) => {
+    if (r.source !== "document") return [r];
+    const latest = newest.get(r.ref)!;
+    if (r.version === latest.version) return [r];
+    return current.has(section(r)) ? [] : [{ ...r, version: latest.version }];
+  });
+}
+
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
+  rows = newestFirst(rows);
   const score = (r: ChangeRow) => mentions(r, words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   let ordered: { row: ChangeRow; cap: number }[];
@@ -193,31 +226,64 @@ function daysBefore(date: string, days: number): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) - days * 86400_000).toISOString().slice(0, 10);
 }
 
-/** The changelog sources for a "what changed?" question (keys C1, C2…, renumbered by the caller), or none. */
-export async function changeSourcesFor(question: string, store: ChangeStore, glossary: Glossary): Promise<Source[]> {
-  if (!isChangeQuestion(question)) return [];
-  const latest = await store.latestRelease();
-  if (!latest) return [];
-  const rows = await store.ruleChanges(daysBefore(latest, UPDATE_WINDOW_DAYS));
-  return pickChanges(rows, questionFactions(question, glossary), keywords(question)).map((p, i) => changeSource(p, `C${i + 1}`));
+export interface ChangeContext {
+  sources: Source[];
+  status: ChangelogStatus & { today: string };
 }
+
+/**
+ * The changelog for a "what changed?" question: its sources (keys C1, C2…, renumbered by the caller) and what the
+ * changelog holds, or null for any other question. The update is the one whose documents were compared last (or,
+ * before any were, the newest articles); its previews from the weeks before it, and anything since, come with it.
+ */
+export async function changeSourcesFor(question: string, store: ChangeStore, glossary: Glossary, now = new Date()): Promise<ChangeContext | null> {
+  if (!isChangeQuestion(question)) return null;
+  const status = await store.changelogStatus();
+  const today = now.toISOString().slice(0, 10);
+  const anchor = status.latestDocuments?.released ?? status.latestArticles[0]?.published ?? null;
+  if (!anchor) return { sources: [], status: { ...status, today } };
+  const armies = questionFactions(question, glossary);
+  const rows = await store.ruleChanges(daysBefore(anchor, UPDATE_WINDOW_DAYS), [...armies]);
+  const sources = pickChanges(rows, armies, keywords(question)).map((p, i) => changeSource(p, `C${i + 1}`));
+  return { sources, status: { ...status, today } };
+}
+
+/** Rows read for one question: far more than are sent, so the army filter in pickChanges has all it needs. */
+export const MAX_CHANGE_ROWS = 1_500;
 
 /** Reads the changelog from D1. */
 export function d1ChangeStore(db: D1Database): ChangeStore {
   return {
-    async ruleChanges(since) {
+    async ruleChanges(since, armies) {
+      // An army question reads that army's rows and the general ones (which may name it); text is cut in SQL to what
+      // a source can hold, so a long update can't make the read large.
+      const only = armies.length ? `AND (faction IS NULL OR faction IN (${armies.map((_, i) => `?${i + 2}`).join(", ")}))` : "";
       const { results } = await db
         .prepare(
-          `SELECT id, source, ref, version, title, url, released, faction, heading, page, added, removed FROM rule_changes
-           WHERE released >= ?1 ORDER BY source = 'article', released DESC, ref, page, id LIMIT 800`,
+          `SELECT id, source, ref, version, title, url, released, faction, heading, page,
+             substr(added, 1, ${GENERAL_CHARS + 100}) AS added, substr(removed, 1, ${GENERAL_CHARS + 100}) AS removed
+           FROM rule_changes WHERE released >= ?1 ${only}
+           ORDER BY released DESC, source, ref, page, id LIMIT ${MAX_CHANGE_ROWS}`,
         )
-        .bind(since)
+        .bind(since, ...armies)
         .all<ChangeRow>();
       return results;
     },
-    async latestRelease() {
-      const row = await db.prepare("SELECT MAX(released) AS latest FROM rule_changes").first<{ latest: string | null }>();
-      return row?.latest ?? null;
+    async changelogStatus() {
+      const changed = "status IN ('compared', 'new-document') AND changes > 0";
+      const { results: docs } = await db
+        .prepare(
+          `SELECT released, title FROM doc_releases
+           WHERE ${changed} AND released = (SELECT MAX(released) FROM doc_releases WHERE ${changed}) ORDER BY title LIMIT 12`,
+        )
+        .all<{ released: string; title: string }>();
+      const { results: articles } = await db
+        .prepare("SELECT published, title FROM update_articles ORDER BY published DESC, fetched_at DESC LIMIT 4")
+        .all<{ published: string | null; title: string }>();
+      return {
+        latestDocuments: docs.length ? { released: docs[0]!.released, titles: docs.map((d) => d.title) } : null,
+        latestArticles: articles,
+      };
     },
   };
 }

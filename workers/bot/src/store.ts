@@ -84,6 +84,15 @@ export interface NewCorrection {
   interactionId?: string;
 }
 
+/**
+ * The document versions an answer's cited sources came from, for a note made about it: a note is outdated once one
+ * of them is reissued. Warhammer Community articles aren't documents (their id is their address), so they are left
+ * out; otherwise a note would count as outdated the moment it was made.
+ */
+export function docVersionsOf(refs: Pick<SourceRef, "doc_id" | "doc_version">[]): Record<string, string> {
+  return Object.fromEntries(refs.filter((s) => !/^https?:/i.test(s.doc_id)).map((s) => [s.doc_id, s.doc_version]));
+}
+
 export interface Store extends Partial<ChangeStore> {
   getChunks(ids: string[]): Promise<ChunkRow[]>;
   /** Every live chunk on the given pages, each named by its id prefix ("doc:ver:62:"), in no particular order. */

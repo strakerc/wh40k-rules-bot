@@ -56,7 +56,7 @@ export function factionOfHeading(heading: string | null | undefined): Faction | 
 }
 
 /** Headings that end an army's part of a multi-army document: the core and general rules after it aren't that army's. */
-const GENERAL_HEADING = /^(?:core rules|universal|general|introduction|missions?|matched play|pariah nexus|chapter approved|force dispositions?|terrain|designer'?s notes?|balance dataslate|contents)\b/i;
+export const GENERAL_HEADING = /^(?:core rules|universal|general|introduction|missions?|matched play|pariah nexus|chapter approved|force dispositions?|terrain|designer'?s notes?|balance dataslate|contents)\b/i;
 
 /** The army a whole document is about, from its title ("Faction Pack: Orks", "Space Marines"), if it is about one. */
 export function documentFaction(title: string): string | null {
@@ -105,12 +105,11 @@ export function sentences(text: string): string[] {
 
 /**
  * A document version as sections. A heading that names an army (in a document about many) starts that army's part;
- * a general heading ends it. Repeated headings ("DATASHEETS" under each army) are told apart by their army and by
- * how many times they came before.
+ * a general heading ends it. A section's key is its army and heading, so "DATASHEETS" under each army are told apart;
+ * a heading used more than once for the same army gives several sections with one key (see compareVersions).
  */
 export function sectionsOf(chunks: ArchivedChunk[], docFaction: string | null): Section[] {
   const out: Section[] = [];
-  const seen = new Map<string, number>();
   let army: string | null = docFaction;
   let last = null as Section | null;
   for (const c of [...chunks].sort(chunkOrder)) {
@@ -121,10 +120,7 @@ export function sectionsOf(chunks: ArchivedChunk[], docFaction: string | null): 
       else if (heading && GENERAL_HEADING.test(heading)) army = null;
     }
     if (!last || heading !== last.heading || army !== last.faction) {
-      const base: string = `${army ?? ""}|${(heading ?? "").toLowerCase()}`;
-      const n = seen.get(base) ?? 0;
-      seen.set(base, n + 1);
-      last = { key: `${base}|${n}`, faction: army, heading, page: c.page, sentences: [] };
+      last = { key: `${army ?? ""}|${(heading ?? "").toLowerCase()}`, faction: army, heading, page: c.page, sentences: [] };
       out.push(last);
     }
     last.sentences.push(...sentences(c.text));
@@ -156,19 +152,27 @@ function cut(parts: string[]): string {
  * matched by army and heading; one whose heading changed counts as removed and added.
  */
 export function compareVersions(previous: ArchivedChunk[], current: ArchivedChunk[], docFaction: string | null): ChangeEntry[] {
-  const before = new Map(sectionsOf(previous, docFaction).map((s) => [s.key, s]));
+  const before = sectionsOf(previous, docFaction);
   const after = sectionsOf(current, docFaction);
+  const used = new Set<Section>();
   const out: ChangeEntry[] = [];
-  const matched = new Set<string>();
   for (const s of after) {
-    const old = before.get(s.key);
-    if (old) matched.add(s.key);
+    // Among the old sections with the same army and heading, the one sharing the most sentences: a new section with a
+    // repeated heading ("UPDATES") then can't shift every later one onto the wrong partner.
+    let old: Section | null = null;
+    let best = -1;
+    for (const o of before) {
+      if (o.key !== s.key || used.has(o)) continue;
+      const shared = o.sentences.length - missingFrom(o.sentences, s.sentences).length;
+      if (shared > best) [old, best] = [o, shared];
+    }
+    if (old) used.add(old);
     const added = missingFrom(s.sentences, old?.sentences ?? []);
     const removed = old ? missingFrom(old.sentences, s.sentences) : [];
     if (added.length || removed.length) out.push({ faction: s.faction, heading: s.heading, page: s.page, added: cut(added), removed: cut(removed) });
   }
-  for (const [key, s] of before) {
-    if (!matched.has(key) && s.sentences.length) out.push({ faction: s.faction, heading: s.heading, page: null, added: "", removed: cut(s.sentences) });
+  for (const o of before) {
+    if (!used.has(o) && o.sentences.length) out.push({ faction: o.faction, heading: o.heading, page: null, added: "", removed: cut(o.sentences) });
   }
   return out;
 }
@@ -209,17 +213,29 @@ const ROWS_PER_INSERT = 8;
 export async function updateChangelog(query: Query, opts: { now?: Date; log?: (line: string) => void } = {}): Promise<ChangelogReport> {
   const now = (opts.now ?? new Date()).toISOString();
   const log = opts.log ?? (() => {});
-  const skipped = SKIPPED_CATEGORIES.map((_, i) => `?${i + 2}`).join(", ");
+  // Our own constants, written into the SQL so both statements below can share it.
+  const skipped = SKIPPED_CATEGORIES.map((c) => `'${c.replace(/[^a-z-]/g, "")}'`).join(", ");
   // Only versions whose indexing finished: a half-indexed version would look like it had lost most of its text.
+  const live = `SELECT d.object_id, d.file FROM documents d
+     JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done'
+     WHERE d.category NOT IN (${skipped})`;
+  // A live version re-indexed by hand (FORCE) may be chunked differently now. Its archive follows the chunks, so the
+  // next version is compared with the text as it is now chunked: chunks that are gone leave the archive, and changed
+  // ones are rewritten.
+  await query(
+    `DELETE FROM chunk_archive WHERE (doc_id, doc_version) IN (${live})
+       AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.id = chunk_archive.chunk_id)`,
+  );
   const archived = await query<{ n: number }>(
-    `INSERT OR IGNORE INTO chunk_archive (chunk_id, doc_id, doc_version, page, heading, text, archived_at)
+    `INSERT INTO chunk_archive (chunk_id, doc_id, doc_version, page, heading, text, archived_at)
      SELECT c.id, c.doc_id, c.doc_version, c.page, c.heading, c.text, ?1
      FROM chunks c
-     JOIN documents d ON d.object_id = c.doc_id AND d.file = c.doc_version
-     JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done'
-     WHERE d.category NOT IN (${skipped})
+     JOIN (${live}) v ON v.object_id = c.doc_id AND v.file = c.doc_version
+     WHERE true
+     ON CONFLICT (chunk_id) DO UPDATE SET page = excluded.page, heading = excluded.heading, text = excluded.text
+       WHERE chunk_archive.text IS NOT excluded.text OR chunk_archive.heading IS NOT excluded.heading OR chunk_archive.page IS NOT excluded.page
      RETURNING 1 AS n`,
-    [now, ...SKIPPED_CATEGORIES],
+    [now],
   );
   const report: ChangelogReport = { archived: archived.length, compared: [], newDocuments: [], baselines: 0 };
 
