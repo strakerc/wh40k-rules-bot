@@ -19,6 +19,7 @@ import {
 } from "./discord";
 import type { Answer, FollowUp } from "./answer";
 import { RefusedError, storedAnswerText } from "./answer";
+import { withoutCitations } from "./followups";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
 import type { ReplyVerdict } from "./classify";
 import {
@@ -203,7 +204,11 @@ function previousFor(row: AnswerRow | null, t: AnswerTarget): (AnswerRow & { ans
   return row as AnswerRow & { answer: string };
 }
 
-/** Answers a question into its deferred reply. Never throws: on any failure it posts an apology instead. */
+/**
+ * Answers a question into its deferred reply. Never throws: on any failure it posts an apology instead. A job
+ * delivered again after its answer was posted is skipped; two deliveries at the very same moment may both answer,
+ * the later edit winning (as for /rules).
+ */
 async function answerInto(t: AnswerTarget, deps: Deps): Promise<void> {
   const { id } = t;
   let body: DiscordMessageBody;
@@ -239,7 +244,8 @@ async function answerInto(t: AnswerTarget, deps: Deps): Promise<void> {
       body = renderNothingIndexed();
     } else {
       const answer = previous
-        ? await deps.ask(t.question, ctx, { previousQuestion: previous.question, previousAnswer: previous.answer })
+        // Its [S#]/[N#] numbered another answer's sources and notes, which mean something else in this one.
+        ? await deps.ask(t.question, ctx, { previousQuestion: previous.question, previousAnswer: withoutCitations(previous.answer) })
         : await deps.ask(t.question, ctx);
       const sources: SourceRef[] = ctx.sources
         .filter((s) => answer.sourceKeys.includes(s.key))
@@ -261,8 +267,11 @@ async function answerInto(t: AnswerTarget, deps: Deps): Promise<void> {
   let messageId: string;
   try {
     // Quote the question so others can review it, except when Claude refused it: don't repeat that text.
-    const withNotice = t.notice && !refused ? { ...body, content: [t.notice, body.content].filter(Boolean).join("\n\n") } : body;
-    const followUpTo = previous ? { url: messageUrl(t.guildId, t.channelId, previous.message_id) } : undefined;
+    const withNotice = t.notice && answered ? { ...body, content: [t.notice, body.content].filter(Boolean).join("\n\n") } : body;
+    // A private (ephemeral) answer can't be opened by a link, so a follow-up to one just says it is a follow-up.
+    const followUpTo = previous
+      ? { url: previous.is_private ? undefined : messageUrl(t.guildId, t.channelId, previous.message_id) }
+      : undefined;
     const reply = refused ? body : withQuestion(withNotice, t.userId, t.question, followUpTo);
     messageId = (await deps.editOriginal(t.applicationId, t.token, reply)).id;
   } catch (err) {

@@ -257,7 +257,7 @@ describe("corrections", () => {
     // Claude gets the earlier question and answer, and the member's own words as the question.
     const asked = f.asked.at(-1)!;
     expect(asked.question).toBe("I think this was right, but what about tournament play?");
-    expect(asked.followUp).toEqual({ previousQuestion: "Can I shoot a Lone Operative?", previousAnswer: "Yes, see [S1]." });
+    expect(asked.followUp).toEqual({ previousQuestion: "Can I shoot a Lone Operative?", previousAnswer: "Yes, see." });
     // Saved with the question it follows, so it stands on its own (and can be corrected or followed up in turn).
     expect(f.store.answers.get("int2")).toMatchObject({
       user_id: "u9",
@@ -595,7 +595,7 @@ describe("follow-up questions", () => {
     await f.settle();
     const asked = f.asked.at(-1)!;
     expect(asked.question).toBe("What about at a tournament?");
-    expect(asked.followUp).toEqual({ previousQuestion: "Can I shoot a Lone Operative?", previousAnswer: "Yes, see [S1]." });
+    expect(asked.followUp).toEqual({ previousQuestion: "Can I shoot a Lone Operative?", previousAnswer: "Yes, see." });
     expect(f.search.embedded.at(-1)).toContain("What about at a tournament?\n(Follow-up to: Can I shoot a Lone Operative?)");
     const msg = f.edits.at(-1)! as any;
     // No server and channel ids in this interaction, so no link; still marked as a follow-up.
@@ -627,10 +627,16 @@ describe("follow-up questions", () => {
     await f.settle();
     expect(f.asked).toHaveLength(1);
 
-    const own = await body(await handle(submitFollowUp("And then?", "u1"), f.deps));
+    f.store.answers.get("int1")!.message_id = "1580259651419906208";
+    const submit = submitFollowUp("And then?", "u1");
+    submit.guild_id = "1472109229916684288";
+    submit.channel_id = "1542623067904278589";
+    const own = await body(await handle(submit, f.deps));
     expect(own.type).toBe(ResponseType.DEFERRED_CHANNEL_MESSAGE);
     expect(own.data.flags).toBe(64);
     await f.settle();
+    // An ephemeral answer can't be opened by a link.
+    expect(f.edits.at(-1)!.content).toBe("**<@u1> asked a follow-up:**\n> And then?");
     expect(f.store.answers.get("int5")!.is_private).toBe(1);
     expect(f.asked.at(-1)!.followUp).toMatchObject({ previousQuestion: "Can I shoot a Lone Operative?" });
   });
@@ -646,7 +652,21 @@ describe("follow-up questions", () => {
     expect(f.store.answers.get("int7")!.question).toBe("And then?");
   });
 
-  it("an answer that is gone is answered as a question on its own", async () => {
+  it("a Correct this question whose answer fails gets the apology without the follow-up notice", async () => {
+    const f = await answered();
+    f.setVerdict({ kind: "question", correction: "", reference: "", quip: "" });
+    f.deps.ask = async () => { throw new Error("overloaded"); };
+    await handle(interaction({
+      id: "int9", type: 5,
+      data: { custom_id: Ids.correctModal("int1"), components: [{ type: 1, components: [{ type: 4, custom_id: "correction", value: "right, but what about tournaments?" }] }] },
+    }), f.deps);
+    await f.settle();
+    const content = f.edits.at(-1)!.content!;
+    expect(content).toContain("something went wrong");
+    expect(content).not.toContain("not a correction");
+  });
+
+  it("an answer that is gone can't be followed up", async () => {
     const f = await answered();
     const res = await body(await handle(interaction({
       id: "int8", type: 5,
