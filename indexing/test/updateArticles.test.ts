@@ -54,6 +54,15 @@ describe("articleChanges", () => {
     ]);
     expect(changes.map((c) => c.text).join(" ")).not.toMatch(/Something else/);
   });
+
+  it("stops at the share buttons and skips lists of links to other articles", () => {
+    const withCards = `<div class="article-content"><p>The balance update is here, with changes for every army.</p>
+<h3>Read more on the balance update:</h3><p>Core rules changes</p><p>Changes to Xenos armies</p><p>Share</p><p>Share</p>
+<h3>REVEALED – New agents sighted</h3><p>Model Reveal</p><p>Mon 7 Dec 26</p>
+<h3>Christmas Countdown 7</h3><p>Painting</p></div>`;
+    const changes = articleChanges(sectionsOf(articleBody(withCards)));
+    expect(changes.map((c) => [c.heading, c.text])).toEqual([[null, "The balance update is here, with changes for every army."]]);
+  });
 });
 
 describe("checkUpdateArticles", () => {
