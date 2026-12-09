@@ -37,7 +37,7 @@ import { toEntry, type GlossaryStore } from "./glossaryStore";
 import { isLoreInteraction, loreInteraction } from "./loreCommand";
 import { isMatchupInteraction, matchupCommand, type MatchupJob } from "./matchup";
 import { isRosterInteraction, rosterInteraction } from "./roster";
-import type { SourceRef, Store } from "./store";
+import { docVersionsOf, type SourceRef, type Store } from "./store";
 
 /** Everything the queue consumer needs to answer a /rules call. The token is valid for 15 minutes. */
 export interface AnswerJob {
@@ -339,8 +339,7 @@ async function modalSubmit(i: Interaction, deps: Deps): Promise<Response> {
 }
 
 function citedVersions(sources: string): Record<string, string> {
-  const cited = JSON.parse(sources || "[]") as SourceRef[];
-  return Object.fromEntries(cited.map((s) => [s.doc_id, s.doc_version]));
+  return docVersionsOf(JSON.parse(sources || "[]") as SourceRef[]);
 }
 
 /**

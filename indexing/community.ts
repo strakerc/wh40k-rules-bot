@@ -129,7 +129,7 @@ function ourGroups(robots: string): RobotsGroup[] {
 
 // ---- parsing ----
 
-const text = (html: string) => decode(html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").replace(/ ([:,;.!?])/g, "$1").trim();
+export const text = (html: string) => decode(html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").replace(/ ([:,;.!?])/g, "$1").trim();
 
 /** Cuts a long section into parts at sentence ends, each under MAX_SECTION_CHARS. */
 function split(body: string): string[] {
@@ -227,7 +227,7 @@ export function toArticle(source: CommunitySource, post: WpPost): Article | null
 export type Get = (url: string, gapMs?: number) => Promise<{ status: number; body: string; finalUrl: string }>;
 
 /** A response body as text, refusing to read past `max` bytes. */
-async function cappedText(res: Response, url: string, max: number): Promise<string> {
+export async function cappedText(res: Response, url: string, max: number): Promise<string> {
   if (Number(res.headers.get("content-length") ?? 0) > max) throw new Error(`${url} is larger than ${max} bytes`);
   if (!res.body) return "";
   const reader = res.body.getReader();

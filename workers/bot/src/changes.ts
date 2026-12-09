@@ -1,0 +1,286 @@
+// Answers "what changed?" questions ("biggest changes in the dataslate", "what changed for Space Wolves?", "did
+// Guilliman go up?") from the changelog: rule_changes, written by indexing/changelog.ts (what each new version of an
+// official download changed, by army and section) and indexing/updateArticles.ts (Warhammer Community articles
+// about the update). The changes go to Claude as extra sources beside the usual rules search.
+
+import { FACTIONS } from "./glossaryData";
+import type { Glossary } from "./glossary";
+import type { Source } from "./retrieve";
+
+export interface ChangeRow {
+  id: number;
+  source: "document" | "article";
+  ref: string;
+  version: string;
+  title: string;
+  url: string;
+  released: string;
+  faction: string | null;
+  heading: string | null;
+  page: number | null;
+  added: string;
+  removed: string;
+}
+
+/** What the changelog holds: so an answer can say which update it is about, and when the newest isn't in yet. */
+export interface ChangelogStatus {
+  /** The newest update whose documents were compared: its date and the documents it changed. */
+  latestDocuments: { released: string; titles: string[] } | null;
+  /** The newest Warhammer Community update articles read, newest first. */
+  latestArticles: { published: string | null; title: string }[];
+}
+
+export interface ChangeStore {
+  /**
+   * Changes released on or after `since` (YYYY-MM-DD), newest first: for the given armies and general changes only,
+   * or every army's when none are given. Text is cut to what a source can hold.
+   */
+  ruleChanges(since: string, armies: string[]): Promise<ChangeRow[]>;
+  changelogStatus(): Promise<ChangelogStatus>;
+}
+
+/** Changes released this many days before the newest one belong to the same update (previews come days early). */
+export const UPDATE_WINDOW_DAYS = 21;
+/** Most change text sent to Claude for one question. */
+export const MAX_CHANGE_CHARS = 24_000;
+/** Most change sources for one question. */
+export const MAX_CHANGE_SOURCES = 30;
+/** Per source: core and general changes get more room than one army's in an overview. */
+const GENERAL_CHARS = 1_500;
+const ARMY_CHARS = 900;
+const OVERVIEW_ARMY_CHARS = 450;
+
+const CHANGE_QUESTION = new RegExp(
+  [
+    "dataslate", "balance (?:update|pass|changes?)", "biggest changes", "big changes", "what(?:'s|’s| has| have)? changed",
+    "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:nerfed|buffed)\\b", "(?:nerfs|buffs) (?:to|for|in)\\b",
+    "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",
+    "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
+    "(?:latest|newest|new|recent|december|this|last) (?:update|errata|faqs?|changes)", "rules updates?", "patch notes",
+  ].map((p) => `\\b${p}`).join("|"),
+  "i",
+);
+
+/** Whether a question asks what an update changed, rather than how a rule works. */
+export function isChangeQuestion(question: string): boolean {
+  return CHANGE_QUESTION.test(question);
+}
+
+const FACTION_BY_KEY = new Map(FACTIONS.map((f) => [f.key, f]));
+
+/**
+ * The armies a question is about: armies it names (by name or shorthand), and the army of a unit or character only
+ * one army has ("Guilliman"). A chapter brings its main army, whose changes apply to it too (Space Wolves → Space
+ * Marines).
+ */
+export function questionFactions(question: string, glossary: Glossary): Set<string> {
+  const keys = new Set(glossary.factionsIn(question).map((f) => f.key));
+  for (const hit of glossary.find(question)) {
+    const armies = new Set(hit.meanings.filter((m) => m.kind !== "lore").map((m) => m.faction));
+    const [only] = [...armies];
+    if (armies.size === 1 && only) {
+      const f = FACTIONS.find((x) => x.name === only);
+      if (f) keys.add(f.key);
+    }
+  }
+  for (const k of [...keys]) {
+    const parent = FACTION_BY_KEY.get(k)?.parent;
+    if (parent) keys.add(parent);
+  }
+  return keys;
+}
+
+const STOP = new Set([
+  "what", "which", "where", "when", "does", "have", "with", "from", "that", "this", "there", "their", "they", "biggest",
+  "changes", "changed", "change", "dataslate", "balance", "update", "updates", "points", "point", "about", "army", "armies",
+  "rules", "rule", "latest", "december", "anything", "were", "been", "into", "more", "less", "cost", "costs", "went",
+  "nerfed", "buffed", "nerf", "buff", "nerfs", "buffs", "biggest", "major", "important", "list", "tell", "give",
+]);
+
+/** Words of army names: the army filter already uses them, and as keywords they'd only favour rows that repeat them. */
+const ARMY_WORDS = new Set(FACTIONS.flatMap((f) => [f.name, ...f.names]).flatMap((n) => n.toLowerCase().split(/\s+/)));
+
+/** Words in the question worth looking for in the changes: "Guilliman", "Thunderwolf", "Stealth". */
+export function keywords(question: string): string[] {
+  return [...new Set(question.toLowerCase().match(/[a-z][a-z'’-]{3,}/g) ?? [])].filter((w) => !STOP.has(w) && !ARMY_WORDS.has(w));
+}
+
+function mentions(row: ChangeRow, words: string[]): number {
+  const hay = `${row.heading ?? ""} ${row.added} ${row.removed}`.toLowerCase();
+  return words.filter((w) => hay.includes(w)).length;
+}
+
+function namesArmy(row: ChangeRow, armies: Set<string>): boolean {
+  if (row.faction) return armies.has(row.faction);
+  const hay = `${row.heading ?? ""} ${row.added} ${row.removed}`.toLowerCase();
+  return [...armies].some((k) => FACTION_BY_KEY.get(k)!.names.some((n) => new RegExp(`\\b${n.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(hay)));
+}
+
+export interface Picked {
+  row: ChangeRow;
+  chars: number;
+}
+
+/**
+ * The changes to send for a question. About one army (or a unit only one army has): that army's changes, and general
+ * ones that name it. Otherwise an overview: core and general changes first, then a little of every army's, taking
+ * turns so each army gets a look-in. Rows that mention the question's own words ("Stealth", "Guilliman") go first.
+ */
+/**
+ * A document reissued twice inside one update has rows for each version. Rows from older versions are kept (they are
+ * diffs, so the newer version may well still hold their change) but say which version they came from, and lose their
+ * page, since pages move between versions. They are cited as the newest version, whose text they are part of now.
+ */
+export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
+  const newest = new Map<string, ChangeRow>();
+  for (const r of rows) {
+    if (r.source !== "document") continue;
+    const n = newest.get(r.ref);
+    if (!n || r.released > n.released || (r.released === n.released && r.id > n.id)) newest.set(r.ref, r);
+  }
+  return rows.map((r) => {
+    const latest = r.source === "document" ? newest.get(r.ref) : undefined;
+    if (!latest || r.version === latest.version) return r;
+    const note = `(From the ${r.released} version; the ${latest.released} version may have changed this section again.) `;
+    return { ...r, version: latest.version, page: null, added: r.added ? note + r.added : r.added, removed: r.added ? r.removed : note + r.removed };
+  });
+}
+
+export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
+  rows = newestFirst(rows);
+  const score = (r: ChangeRow) => mentions(r, words);
+  const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
+  let ordered: { row: ChangeRow; cap: number }[];
+  if (armies.size) {
+    ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS }));
+  } else {
+    const general = rows.filter((r) => !r.faction);
+    const byArmy = new Map<string, ChangeRow[]>();
+    for (const r of rows) if (r.faction) byArmy.set(r.faction, [...(byArmy.get(r.faction) ?? []), r]);
+    const turns: ChangeRow[] = [];
+    for (let i = 0; [...byArmy.values()].some((l) => l.length > i); i++) for (const l of byArmy.values()) if (l[i]) turns.push(l[i]!);
+    const relevant = rows.filter((r) => score(r) > 0).sort(byScore);
+    ordered = [
+      ...relevant.map((row) => ({ row, cap: ARMY_CHARS })),
+      ...general.map((row) => ({ row, cap: GENERAL_CHARS })),
+      ...turns.map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
+    ];
+  }
+  const out: Picked[] = [];
+  const seen = new Set<number>();
+  let total = 0;
+  for (const { row, cap } of ordered) {
+    if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
+    seen.add(row.id);
+    const chars = Math.min(cap, MAX_CHANGE_CHARS - total);
+    if (chars < 150) break;
+    out.push({ row, chars });
+    total += chars;
+  }
+  return out;
+}
+
+function clip(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return `${s.slice(0, Math.max(0, max - 1)).replace(/\s+\S*$/, "")}…`;
+}
+
+/** A change as a source Claude can cite: the document page or the article it came from. */
+export function changeSource(p: Picked, key: string): Source {
+  const { row } = p;
+  const army = row.faction ? FACTION_BY_KEY.get(row.faction)?.name ?? null : null;
+  // "Death Guard – DATASHEETS", but not "Death Guard – Death Guard" when the heading is the army's name.
+  const own = army && row.heading && row.heading.toLowerCase() === army.toLowerCase();
+  const heading = [own ? null : army, row.heading].filter(Boolean).join(" – ") || null;
+  let text: string;
+  if (row.source === "article") {
+    text = clip(row.added, p.chars);
+  } else {
+    const parts: string[] = [];
+    // Removed text matters less than the new wording, so it gets at most a third.
+    const removedRoom = row.added ? Math.floor(p.chars / 3) : p.chars;
+    const removed = row.removed ? `Removed: ${clip(row.removed, removedRoom)}` : "";
+    if (row.added) parts.push(`Added or reworded: ${clip(row.added, p.chars - removed.length)}`);
+    if (removed) parts.push(removed);
+    text = parts.join("\n");
+  }
+  const page = row.source === "document" && row.page ? row.page : 0;
+  return {
+    key,
+    chunkId: `change:${row.id}`,
+    docId: row.ref,
+    docTitle: row.source === "article" ? `Warhammer Community: ${row.title}` : row.title,
+    docVersion: row.version,
+    page,
+    heading,
+    text,
+    url: page ? `${row.url.split("#")[0]}#page=${page}` : row.url,
+    kind: row.source === "article" ? "update-article" : "change-log",
+    updated: row.released,
+  };
+}
+
+function daysBefore(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) - days * 86400_000).toISOString().slice(0, 10);
+}
+
+export interface ChangeContext {
+  sources: Source[];
+  status: ChangelogStatus & { today: string };
+}
+
+/**
+ * The changelog for a "what changed?" question: its sources (keys C1, C2…, renumbered by the caller) and what the
+ * changelog holds, or null for any other question. The update is the one whose documents were compared last (or,
+ * before any were, the newest articles); its previews from the weeks before it, and anything since, come with it.
+ */
+export async function changeSourcesFor(question: string, store: ChangeStore, glossary: Glossary, now = new Date()): Promise<ChangeContext | null> {
+  if (!isChangeQuestion(question)) return null;
+  const status = await store.changelogStatus();
+  const today = now.toISOString().slice(0, 10);
+  const anchor = status.latestDocuments?.released ?? status.latestArticles.find((a) => a.published)?.published ?? (status.latestArticles.length ? today : null);
+  if (!anchor) return { sources: [], status: { ...status, today } };
+  const armies = questionFactions(question, glossary);
+  const rows = await store.ruleChanges(daysBefore(anchor, UPDATE_WINDOW_DAYS), [...armies]);
+  const sources = pickChanges(rows, armies, keywords(question)).map((p, i) => changeSource(p, `C${i + 1}`));
+  return { sources, status: { ...status, today } };
+}
+
+/** Rows read for one question: far more than are sent, so the army filter in pickChanges has all it needs. */
+export const MAX_CHANGE_ROWS = 1_000;
+
+/** Reads the changelog from D1. */
+export function d1ChangeStore(db: D1Database): ChangeStore {
+  return {
+    async ruleChanges(since, armies) {
+      // An army question reads that army's rows and the general ones (which may name it), whole, so a general change
+      // that names the army late in its text is still found. Each row's text is capped at indexing (4,000 characters).
+      const only = armies.length ? `AND (faction IS NULL OR faction IN (${armies.map((_, i) => `?${i + 2}`).join(", ")}))` : "";
+      const { results } = await db
+        .prepare(
+          `SELECT id, source, ref, version, title, url, released, faction, heading, page, added, removed
+           FROM rule_changes WHERE released >= ?1 ${only}
+           ORDER BY released DESC, source = 'article', ref, page, id LIMIT ${MAX_CHANGE_ROWS}`,
+        )
+        .bind(since, ...armies)
+        .all<ChangeRow>();
+      return results;
+    },
+    async changelogStatus() {
+      const changed = "status IN ('compared', 'new-document') AND changes > 0";
+      const { results: docs } = await db
+        .prepare(
+          `SELECT released, title FROM doc_releases
+           WHERE ${changed} AND released = (SELECT MAX(released) FROM doc_releases WHERE ${changed}) ORDER BY title LIMIT 12`,
+        )
+        .all<{ released: string; title: string }>();
+      const { results: articles } = await db
+        .prepare("SELECT published, title FROM update_articles ORDER BY published DESC, fetched_at DESC LIMIT 4")
+        .all<{ published: string | null; title: string }>();
+      return {
+        latestDocuments: docs.length ? { released: docs[0]!.released, titles: docs.map((d) => d.title) } : null,
+        latestArticles: articles,
+      };
+    },
+  };
+}

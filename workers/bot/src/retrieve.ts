@@ -6,6 +6,7 @@ import { loreFor, loreUrl } from "./lore";
 import { cleanHeading } from "../../shared/heading";
 import { withSectionRules } from "./sections";
 import type { ChunkRow, CorrectionRow, Store } from "./store";
+import { changeSourcesFor, type ChangeContext, type ChangeStore } from "./changes";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
@@ -63,6 +64,8 @@ export interface Context {
   terms?: TermHit[];
   /** Left out when no lore fits. */
   lore?: Lore[];
+  /** For a "what changed?" question: what the changelog holds, so the answer can say which update it is about. */
+  changelog?: ChangeContext["status"];
 }
 
 /** Closest rules chunks used per answer. */
@@ -259,9 +262,18 @@ export async function retrieve(question: string, search: Search, store: Store, g
     search.queryNotes(noteVector, NOTES_QUERY_K),
   ]);
 
+  // "What changed?" questions also get the changelog. It is a nice-to-have: if it can't be read, answer from the rules.
+  const changes: Promise<ChangeContext | null> = hasChangelog(store)
+    ? changeSourcesFor(question, store, glossary).catch((err) => {
+        console.error(JSON.stringify({ event: "changelog_failed", error: String(err) }));
+        return null;
+      })
+    : Promise.resolve(null);
   const named = await namedCoreRules(text, headings, ruleHits.slice(0, RULES_TOP_K).map((h) => h.id), store);
   const chunks = await rulesWithAmendments(ruleHits, store, named);
-  const sources: Source[] = chunks.map((c, i) => toSource(c, i));
+  // Changes first, so an overview reads them before the rules they changed; then every source is numbered S1, S2….
+  const changelog = await changes;
+  const sources: Source[] = [...(changelog?.sources ?? []), ...chunks.map((c, i) => toSource(c, i))].map((s, i) => ({ ...s, key: `S${i + 1}` }));
 
   const noteIds = noteHits.filter((h) => h.score >= NOTE_MIN_SCORE).map((h) => Number(h.id.replace(/^c:/, "")));
   const rows = await store.getCorrections(noteIds.filter(Number.isFinite));
@@ -283,7 +295,11 @@ export async function retrieve(question: string, search: Search, store: Store, g
     }));
 
   const lore: Lore[] = loreFor(question, glossary).map((e, i) => ({ key: `L${i + 1}`, title: e.title, text: e.text, url: loreUrl(e) }));
-  return { sources, notes, terms, ...(lore.length ? { lore } : {}) };
+  return { sources, notes, terms, ...(lore.length ? { lore } : {}), ...(changelog ? { changelog: changelog.status } : {}) };
+}
+
+function hasChangelog(store: Store): store is Store & ChangeStore {
+  return typeof store.ruleChanges === "function" && typeof store.changelogStatus === "function";
 }
 
 function toSource(c: ChunkRow, i: number): Source {

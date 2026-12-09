@@ -1,5 +1,6 @@
 // Data access for the bot. Reads the ingest Worker's tables (documents, chunks) and owns bot_* tables.
 
+import { d1ChangeStore, type ChangeStore } from "./changes";
 
 export interface ChunkRow {
   id: string;
@@ -83,7 +84,16 @@ export interface NewCorrection {
   interactionId?: string;
 }
 
-export interface Store {
+/**
+ * The document versions an answer's cited sources came from, for a note made about it: a note is outdated once one
+ * of them is reissued. Warhammer Community articles aren't documents (their id is their address), so they are left
+ * out; otherwise a note would count as outdated the moment it was made.
+ */
+export function docVersionsOf(refs: Pick<SourceRef, "doc_id" | "doc_version">[]): Record<string, string> {
+  return Object.fromEntries(refs.filter((s) => !/^https?:/i.test(s.doc_id)).map((s) => [s.doc_id, s.doc_version]));
+}
+
+export interface Store extends Partial<ChangeStore> {
   getChunks(ids: string[]): Promise<ChunkRow[]>;
   /** Every live chunk on the given pages, each named by its id prefix ("doc:ver:62:"), in no particular order. */
   chunksOnPages(pagePrefixes: string[]): Promise<ChunkRow[]>;
@@ -227,6 +237,7 @@ function placeholders(n: number): string {
 
 export function d1Store(db: D1Database): Store {
   return {
+    ...d1ChangeStore(db),
     async getChunks(ids) {
       if (!ids.length) return [];
       const { results } = await db
