@@ -1,0 +1,37 @@
+name: Probe Warhammer Community (temporary)
+on:
+  push:
+    branches: [claude/project-thread-65b3sd]
+    paths: [.github/workflows/probe-warcom.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe
+        run: |
+          UA="wh40k-rules-bot (+https://github.com/strakerc/wh40k-rules-bot)"
+          B=https://www.warhammer-community.com
+          echo "== robots"; curl -sS -A "$UA" "$B/robots.txt" | head -40
+          echo "== sitemap"; curl -sS -A "$UA" -o sm.xml -w "%{http_code} %{content_type} %{size_download}\n" "$B/sitemap.xml"; head -c 1500 sm.xml; echo
+          for body in \
+            '{"index":"news","searchTerm":"","gameSystem":"warhammer-40000","language":"english","locale":"en-gb","page":0,"perPage":12,"sortBy":"date_desc"}' \
+            '{"sortBy":"date_desc","category":"","collections":["articles"],"game_systems":["warhammer-40000"],"index":"news","locale":"en-gb","page":0,"perPage":12,"topics":[]}' \
+            '{"index":"news_v2","searchTerm":"","gameSystem":"warhammer-40000","language":"english","locale":"en-gb"}' ; do
+            echo "== news api $body"
+            curl -sS -A "$UA" -X POST "$B/api/search/news/" -H 'content-type: application/json' -d "$body" -o news.json -w "%{http_code} %{content_type} %{size_download}\n"
+            head -c 300 news.json; echo
+            jq -r '(.hits // .results // [])[:12][] | [(.title // .id.title // ""), (.uri // .url // .slug // .id.uri // ""), (.date // .id.date // .id.created_at // "")] | @tsv' news.json 2>/dev/null || true
+            jq -r '(.hits // [])[0] | keys? ' news.json 2>/dev/null || true
+            jq -r '(.hits // [])[0].id | keys? ' news.json 2>/dev/null || true
+          done
+          echo "== article page"
+          curl -sS -A "$UA" -o art.html -w "%{http_code} %{content_type} %{size_download}\n" "$B/en-gb/articles/xtb6voup/warhammer-40000-december-update-forces-of-the-imperium/"
+          grep -o "Morvenn Vahl" art.html | head -2; grep -o '<script[^>]*__NUXT[^>]*>' art.html | head -2; grep -o '__NEXT_DATA__' art.html | head -1; grep -o '<h[23][^>]*>[^<]\{0,80\}' art.html | head -30
+          echo "== setting page"
+          curl -sS -A "$UA" -o set.html -w "%{http_code} %{size_download}\n" "$B/en-gb/setting/warhammer-40000/"
+          grep -o 'href="/en-gb/articles/[^"]*"' set.html | sort -u | head -30
+          echo "== rss"
+          for p in /rss/ /feed/ /en-gb/rss/ /rss.xml; do curl -sS -A "$UA" -o /dev/null -w "$p %{http_code} %{content_type}\n" "$B$p"; done
