@@ -71,17 +71,18 @@ const CARD_DATE = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (?:Jan|Feb|Mar|Apr|
 const plain = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\bShare\b/gi, " ").replace(/\s+/g, " ").trim();
 
 /**
- * The article's own text ends at its last share buttons; after them come cards for other articles. Cut there only when
- * what follows looks like those cards (their date lines) or is shorter than the article, so share buttons beside the
- * title, with the whole article after them, never cut it.
+ * The article's own text ends at its share buttons; after them come cards for other articles. Cut at the first ones
+ * where what follows looks like those cards (their date lines) or is shorter than the article, so share buttons beside
+ * the title, with the whole article after them, never cut it.
  */
 function untilShare(html: string): string {
-  let last = -1;
-  for (const m of html.matchAll(/>\s*Share\s*</gi)) last = m.index! + 1;
-  if (last < 0) return html;
-  const before = plain(html.slice(0, last));
-  const after = plain(html.slice(last));
-  return CARD_DATE.test(after) || after.length < before.length ? html.slice(0, last) : html;
+  for (const m of html.matchAll(/>\s*Share\s*</gi)) {
+    const at = m.index! + 1;
+    const before = plain(html.slice(0, at));
+    const after = plain(html.slice(at));
+    if (before && (CARD_DATE.test(after) || after.length < before.length)) return html.slice(0, at);
+  }
+  return html;
 }
 
 export interface ArticleChange {
