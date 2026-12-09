@@ -70,7 +70,7 @@ function deps(env: Env, ctx: ExecutionContext): Deps {
   return {
     store: d1Store(env.DB),
     search: cloudflareSearch(env),
-    ask: (question, context) => askClaude(client, question, context, model),
+    ask: (question, context, followUp) => askClaude(client, question, context, model, followUp),
     classify: (question, answer, text) => classifyReply(client, model, question, answer, text),
     editOriginal: (appId, token, msg) => editOriginal(appId, token, msg),
     enqueueAnswer: async (job) => void (await env.ANSWERS.send(job)),

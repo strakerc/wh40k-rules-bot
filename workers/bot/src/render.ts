@@ -171,6 +171,7 @@ export function buttons(answerId: string) {
         { type: 2, style: 2, emoji: { name: "👍" }, custom_id: Ids.voteUp(answerId) },
         { type: 2, style: 2, emoji: { name: "👎" }, custom_id: Ids.voteDown(answerId) },
         { type: 2, style: 1, label: "Correct this", emoji: { name: "✏️" }, custom_id: Ids.correct(answerId) },
+        { type: 2, style: 2, label: "Ask a follow-up", emoji: { name: "💬" }, custom_id: Ids.followUp(answerId) },
       ],
     },
   ];
@@ -184,15 +185,32 @@ export function escapeMarkdown(s: string): string {
   return s.replace(/[\\`*_~|>#[\]()]/g, "\\$&");
 }
 
+/** The earlier answer a follow-up question builds on: a link to its message, when it can be made. */
+export interface FollowUpLink {
+  url?: string;
+}
+
+/** Link to a message in a server channel. Ids are Discord snowflakes; anything else gives no link. */
+export function messageUrl(guildId?: string | null, channelId?: string | null, messageId?: string | null): string | undefined {
+  const ids = [guildId, channelId, messageId];
+  if (!ids.every((x): x is string => typeof x === "string" && /^\d{5,25}$/.test(x))) return undefined;
+  return `https://discord.com/channels/${ids.join("/")}`;
+}
+
 /**
  * Quotes the question and who asked it above the bot's reply, so others in the channel can review it and weigh in.
  * The asker is shown as a mention; replies are always sent with allowed_mentions empty, so nobody is pinged.
  */
-export function withQuestion(body: DiscordMessageBody, userId: string, question: string): DiscordMessageBody {
+export function withQuestion(body: DiscordMessageBody, userId: string, question: string, followUpTo?: FollowUpLink): DiscordMessageBody {
   // Escape markdown so an unclosed ``` or || in the question can't swallow the bot's text below it.
   const quoted = escapeMarkdown(question.trim()).split("\n").map((line) => `> ${line}`).join("\n");
+  const asked = !followUpTo
+    ? "asked"
+    : followUpTo.url
+      ? `asked a follow-up to [this answer](${followUpTo.url})`
+      : "asked a follow-up";
   // Truncate after quoting: a question of many short lines grows by two characters a line.
-  const header = truncate(`**<@${userId}> asked:**\n${quoted}`, QUOTE_LIMIT);
+  const header = truncate(`**<@${userId}> ${asked}:**\n${quoted}`, QUOTE_LIMIT);
   return { ...body, content: truncate(body.content ? `${header}\n\n${body.content}` : header, CONTENT_LIMIT) };
 }
 
@@ -212,7 +230,7 @@ export function renderAnswer(answerId: string, answer: Answer, ctx: Context): Di
   const lore = (ctx.lore ?? []).filter((l) => answer.loreKeys?.includes(l.key));
   // The question itself is quoted above the embed (withQuestion), so the title is just a label.
   const title = "Ruling";
-  const footer = `${readAs(ctx)}${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn.`;
+  const footer = `${readAs(ctx)}${CONFIDENCE_LABEL[answer.confidence]} · Wrong? Press Correct this and the bot will learn. More to ask? Press Ask a follow-up.`;
   const embedFields = [
     ...fields("References", cited.map(referenceLine)),
     ...fields("Community corrections used", notes.map(noteLine)),
