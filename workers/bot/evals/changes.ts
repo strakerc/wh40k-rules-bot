@@ -4,7 +4,7 @@
 // - against the live D1 changelog after each indexing run (workers/bot/scripts/eval-changes.ts, "Eval changelog" workflow).
 // Failures name cases, kinds and headings only, never rules text: the live eval's logs are public.
 
-import { changeSourcesFor, isChangeQuestion, UPDATE_WINDOW_DAYS, type ChangeContext, type ChangeRow, type ChangeStore } from "../src/changes";
+import { changeSourcesFor, isChangeQuestion, isFaq, UPDATE_WINDOW_DAYS, type ChangeContext, type ChangeRow, type ChangeStore } from "../src/changes";
 import type { Glossary } from "../src/glossary";
 
 /** A row the sources must include: by source, army (null = core/general) and heading. */
@@ -36,7 +36,6 @@ export interface ChangeEval {
 /** Page furniture that must never be a change: other articles' cards, link lists, share buttons. */
 const JUNK = /^(?:read more|share\b|revealed\b|christmas countdown|sunday preview|saturday pre-?orders|new edition of)/i;
 
-const isFaq = (r: ChangeRow) => /\bFAQs?\b/i.test(r.heading ?? "");
 
 export const CHANGE_EVALS: ChangeEval[] = [
   // Phrasing: which questions are about an update.
@@ -44,6 +43,8 @@ export const CHANGE_EVALS: ChangeEval[] = [
   { name: "dataslate as one word", question: "What's in the new dataslate?", change: true },
   { name: "balance update", question: "Summarise the balance update", change: true },
   { name: "what's new", question: "what's new in the December update?", change: true },
+  { name: "whats new, no apostrophe", question: "whats new for orks", change: true },
+  { name: "a rules question that says what is new", question: "What is new to me: how does overwatch work with big guns?", change: false },
   { name: "army changes", question: "What changed for Necrons?", change: true },
   { name: "nerfs", question: "Did Tyranids get nerfed?", change: true },
   { name: "points", question: "Did Guilliman go up in points?", change: true },

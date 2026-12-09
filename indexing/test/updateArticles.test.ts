@@ -63,6 +63,16 @@ describe("articleChanges", () => {
     const changes = articleChanges(sectionsOf(articleBody(withCards)));
     expect(changes.map((c) => [c.heading, c.text])).toEqual([[null, "The balance update is here, with changes for every army."]]);
   });
+
+  it("reads on past share buttons at the top of the article, and keeps sections that only start like a link list", () => {
+    const shareFirst = `<div class="article-content"><p>Share</p><p>The balance update is here, with changes for every army.</p>
+<h3>Related Stratagems</h3><p>Two stratagems change their cost in this update.</p><p>Share</p><h3>Card</h3><p>Other article</p></div>`;
+    const changes = articleChanges(sectionsOf(articleBody(shareFirst)));
+    expect(changes.map((c) => [c.heading, c.text])).toEqual([
+      [null, "The balance update is here, with changes for every army."],
+      ["Related Stratagems", "Two stratagems change their cost in this update."],
+    ]);
+  });
 });
 
 describe("checkUpdateArticles", () => {

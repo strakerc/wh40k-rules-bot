@@ -45,12 +45,15 @@ export interface ChangeStore {
 /** Changes released this many days before the newest one belong to the same update (previews come days early). */
 export const UPDATE_WINDOW_DAYS = 21;
 /** Most change text sent to Claude for one question. */
-export const MAX_CHANGE_CHARS = 30_000;
+export const MAX_CHANGE_CHARS = 32_000;
 /** Most change sources for one question. */
-export const MAX_CHANGE_SOURCES = 50;
+export const MAX_CHANGE_SOURCES = 60;
 /** Per source: core and general changes get more room than one army's in an overview. */
 const GENERAL_CHARS = 1_000;
-/** An update-log row is sent whole: it is GW's own list of errata (indexing/updateLog.ts MAX_ROW_CHARS). */
+/**
+ * An update-log row is sent whole (indexing/updateLog.ts MAX_ROW_CHARS) for one army's changes, rows the question
+ * names, and core errata. An overview clips each army's rows to fit every army in; the clip ends in "…".
+ */
 export const OFFICIAL_CHARS = 1_200;
 const ARMY_CHARS = 900;
 const OVERVIEW_ARMY_CHARS = 450;
@@ -58,7 +61,7 @@ const OVERVIEW_ARMY_CHARS = 450;
 const CHANGE_QUESTION = new RegExp(
   [
     "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|main|major|key|largest) (?:\\S+ ){0,3}changes",
-    "what(?:'s|’s| is)? new\\b", "what(?:'s|’s| has| have)? changed",
+    "what(?:s|'s|’s| is)? new (?:in|for|with|after|since)\\b", "what(?:s|'s|’s| has| have)? changed",
     "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:nerfed|buffed)\\b", "(?:nerfs|buffs) (?:to|for|in)\\b",
     "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",
     "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
@@ -98,7 +101,7 @@ export function questionFactions(question: string, glossary: Glossary): Set<stri
 
 const STOP = new Set([
   "what", "which", "where", "when", "does", "have", "with", "from", "that", "this", "there", "their", "they", "biggest",
-  "changes", "changed", "change", "dataslate", "dataslates", "data", "slate", "slates", "balance", "main", "major", "largest", "key", "new", "whats", "update", "updates", "points", "point", "about", "army", "armies",
+  "changes", "changed", "change", "dataslate", "dataslates", "data", "slate", "slates", "balance", "main", "major", "largest", "key", "new", "whats", "what's", "what’s", "update", "updates", "points", "point", "about", "army", "armies",
   "rules", "rule", "latest", "december", "anything", "were", "been", "into", "more", "less", "cost", "costs", "went",
   "nerfed", "buffed", "nerf", "buff", "nerfs", "buffs", "biggest", "major", "important", "list", "tell", "give",
 ]);
@@ -113,24 +116,36 @@ export function keywords(question: string): string[] {
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** How many of the question's words a change mentions, as whole words: "data" must not find "Datasheets". */
-function mentions(row: ChangeRow, words: string[]): number {
-  const hay = `${row.heading ?? ""} ${row.added} ${row.removed}`.toLowerCase();
-  return words.filter((w) => new RegExp(`(?<![a-z])${escapeRe(w)}(?![a-z])`).test(hay)).length;
+/** Scores rows by how many of the question's words they mention, as whole words: "data" must not find "Datasheets". */
+function mentionScorer(words: string[]): (row: ChangeRow) => number {
+  const res = words.map((w) => new RegExp(`(?<![a-z])${escapeRe(w)}(?![a-z])`, "i"));
+  const scores = new Map<number, number>();
+  return (row) => {
+    let n = scores.get(row.id);
+    if (n === undefined) {
+      const hay = `${row.heading ?? ""} ${row.added} ${row.removed}`;
+      n = res.filter((re) => re.test(hay)).length;
+      scores.set(row.id, n);
+    }
+    return n;
+  };
 }
 
 /** FAQs answer questions about rules; they change less than errata do, so an overview gives them the least room. */
-function isFaq(row: ChangeRow): boolean {
+export function isFaq(row: Pick<ChangeRow, "heading">): boolean {
   return /\bFAQs?\b|\bfrequently asked\b/i.test(row.heading ?? "");
 }
 
 /**
- * How much a change says about an update's biggest changes: the changes GW's own articles pick out first, then errata
- * from the official log, then our comparisons of the documents, then FAQs.
+ * How much a change says about an update's biggest changes. First the sections of GW's own articles, which pick out
+ * the headline changes (for the core rules, and for each army); then errata from the official log; then our
+ * comparisons of the documents and the articles' untitled intros; then FAQs. All of it is Games Workshop's; the
+ * official log still wins on wording (SOURCE_RANK, and the prompt).
  */
 function overviewRank(row: ChangeRow): number {
   if (isFaq(row)) return 3;
-  return row.source === "article" ? 0 : row.source === "official-log" ? 1 : 2;
+  if (row.source === "article") return row.heading ? 0 : 2;
+  return row.source === "official-log" ? 1 : 2;
 }
 
 function namesArmy(row: ChangeRow, armies: Set<string>): boolean {
@@ -176,7 +191,7 @@ const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, do
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
   // Newest first; on the same day, official before commentary.
   rows = newestFirst(rows).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
-  const score = (r: ChangeRow) => mentions(r, words);
+  const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
   let ordered: { row: ChangeRow; cap: number; whole?: boolean }[];
@@ -195,7 +210,8 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     const relevant = rows.filter((r) => score(r) > 0).sort(byScore);
     ordered = [
       ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
-      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS })),
+      // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
+      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true })),
       ...turns.map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];

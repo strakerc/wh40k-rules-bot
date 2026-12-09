@@ -74,7 +74,7 @@ export interface ArticleChange {
 /** The article's own text ends at its share buttons; after them come cards for other articles. */
 const SHARE_LINE = /^\s*Share\s*$/im;
 /** A list of links to other articles ("Read more on the balance update:"), not a change. */
-const READ_MORE = /^(?:read more|related|see also|more from)\b/i;
+const READ_MORE = /^(?:read more\b|related (?:articles|reading|news|posts)\b|see also\s*:?\s*$|more from\b)/i;
 
 /**
  * An article as changes: each section with the army it is about, by its heading, carried down to subheadings until a
@@ -85,13 +85,15 @@ export function articleChanges(sections: Section[]): ArticleChange[] {
   let army: string | null = null;
   const out: ArticleChange[] = [];
   for (const s of sections) {
-    const share = s.body.search(SHARE_LINE);
-    const body = (share >= 0 ? s.body.slice(0, share) : s.body).trim();
+    // Share buttons before any text (at the top of the article) are not its end.
+    const text = out.length ? s.body : s.body.replace(/^(?:\s*Share\s*\n)+/i, "");
+    const share = text.search(SHARE_LINE);
+    const body = (share >= 0 ? text.slice(0, share) : text).trim();
     const named = factionOfHeading(s.heading);
     if (named) army = named.key;
     else if (s.heading && GENERAL_HEADING.test(s.heading)) army = null;
     if (body && !(s.heading && READ_MORE.test(s.heading))) out.push({ faction: army, heading: s.heading, text: body });
-    if (share >= 0) break;
+    if (share >= 0 && out.length) break;
   }
   return out;
 }
