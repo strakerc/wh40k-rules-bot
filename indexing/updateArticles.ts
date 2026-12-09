@@ -62,7 +62,20 @@ export function articleBody(html: string): string {
   const from = html.lastIndexOf("<", start);
   const rest = html.slice(from);
   const end = rest.search(/<h2[^>]*>\s*More (?:from|warhammer)|class="site-footer/i);
-  return end > 0 ? rest.slice(0, end) : rest.slice(0, 400_000);
+  return untilShare(end > 0 ? rest.slice(0, end) : rest.slice(0, 400_000));
+}
+
+/**
+ * The article's own text ends at its share buttons; after them come cards for other articles. Share buttons before
+ * the text (at the top, beside the title) are not its end.
+ */
+function untilShare(html: string): string {
+  const share = />\s*Share\s*</gi;
+  for (let m = share.exec(html); m; m = share.exec(html)) {
+    const before = html.slice(0, m.index + 1).replace(/<[^>]*>/g, " ").replace(/\bShare\b/gi, " ").replace(/\s+/g, " ").trim();
+    if (before.length >= 200) return html.slice(0, m.index + 1);
+  }
+  return html;
 }
 
 export interface ArticleChange {
@@ -71,29 +84,23 @@ export interface ArticleChange {
   text: string;
 }
 
-/** The article's own text ends at its share buttons; after them come cards for other articles. */
-const SHARE_LINE = /^\s*Share\s*$/im;
 /** A list of links to other articles ("Read more on the balance update:"), not a change. */
 const READ_MORE = /^(?:read more\b|related (?:articles|reading|news|posts)\b|see also\s*:?\s*$|more from\b)/i;
 
 /**
  * An article as changes: each section with the army it is about, by its heading, carried down to subheadings until a
- * general heading ("Core Rules changes") ends that army's part. Stops at the share buttons, and leaves out lists of
- * links to other articles.
+ * general heading ("Core Rules changes") ends that army's part. Leaves out lists of links to other articles and stray
+ * share buttons (articleBody already stops at the ones that end the article).
  */
 export function articleChanges(sections: Section[]): ArticleChange[] {
   let army: string | null = null;
   const out: ArticleChange[] = [];
   for (const s of sections) {
-    // Share buttons before any text (at the top of the article) are not its end.
-    const text = out.length ? s.body : s.body.replace(/^(?:\s*Share\s*\n)+/i, "");
-    const share = text.search(SHARE_LINE);
-    const body = (share >= 0 ? text.slice(0, share) : text).trim();
+    const body = s.body.replace(/^\s*Share\s*$/gim, "").trim();
     const named = factionOfHeading(s.heading);
     if (named) army = named.key;
     else if (s.heading && GENERAL_HEADING.test(s.heading)) army = null;
     if (body && !(s.heading && READ_MORE.test(s.heading))) out.push({ faction: army, heading: s.heading, text: body });
-    if (share >= 0 && out.length) break;
   }
   return out;
 }

@@ -43,6 +43,7 @@ export const CHANGE_EVALS: ChangeEval[] = [
   { name: "dataslate as one word", question: "What's in the new dataslate?", change: true },
   { name: "balance update", question: "Summarise the balance update", change: true },
   { name: "what's new", question: "what's new in the December update?", change: true },
+  { name: "just what's new", question: "What's new?", change: true },
   { name: "whats new, no apostrophe", question: "whats new for orks", change: true },
   { name: "a rules question that says what is new", question: "What is new to me: how does overwatch work with big guns?", change: false },
   { name: "army changes", question: "What changed for Necrons?", change: true },

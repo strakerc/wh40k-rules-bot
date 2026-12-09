@@ -56,21 +56,24 @@ describe("articleChanges", () => {
   });
 
   it("stops at the share buttons and skips lists of links to other articles", () => {
-    const withCards = `<div class="article-content"><p>The balance update is here, with changes for every army.</p>
+    const withCards = `<div class="article-content"><p>The balance update is here, with changes for every army. The new rules section of the website now holds a full update log organised by month, the core rules with their FAQ, and shortcuts to every faction's updates.</p>
 <h3>Read more on the balance update:</h3><p>Core rules changes</p><p>Changes to Xenos armies</p><p>Share</p><p>Share</p>
 <h3>REVEALED – New agents sighted</h3><p>Model Reveal</p><p>Mon 7 Dec 26</p>
 <h3>Christmas Countdown 7</h3><p>Painting</p></div>`;
+    const sharedFirst = `<div class="article-content"><p>Share</p><h3>Read more on the balance update:</h3><p>Core rules changes</p><p>Changes to Imperial armies</p><p>Changes to Chaos armies</p><p>Changes to Xenos armies</p><p>For those of you downloading the update to the app, these updates will be live in the next day or so.</p><p>Share</p>
+<h3>REVEALED – New agents sighted</h3><p>Model Reveal, an article about something else entirely.</p></div>`;
+    expect(articleChanges(sectionsOf(articleBody(sharedFirst)))).toEqual([]);
     const changes = articleChanges(sectionsOf(articleBody(withCards)));
-    expect(changes.map((c) => [c.heading, c.text])).toEqual([[null, "The balance update is here, with changes for every army."]]);
+    expect(changes.map((c) => [c.heading, c.text])).toEqual([[null, "The balance update is here, with changes for every army. The new rules section of the website now holds a full update log organised by month, the core rules with their FAQ, and shortcuts to every faction's updates."]]);
   });
 
   it("reads on past share buttons at the top of the article, and keeps sections that only start like a link list", () => {
     const shareFirst = `<div class="article-content"><p>Share</p><p>The balance update is here, with changes for every army.</p>
-<h3>Related Stratagems</h3><p>Two stratagems change their cost in this update.</p><p>Share</p><h3>Card</h3><p>Other article</p></div>`;
+<h3>Related Stratagems</h3><p>Two stratagems change their cost in this update.</p><p>The balance update is here, with changes for every army. The new rules section of the website now holds a full update log organised by month, the core rules with their FAQ, and shortcuts to every faction's updates.</p><p>Share</p><h3>Card</h3><p>Other article</p></div>`;
     const changes = articleChanges(sectionsOf(articleBody(shareFirst)));
     expect(changes.map((c) => [c.heading, c.text])).toEqual([
       [null, "The balance update is here, with changes for every army."],
-      ["Related Stratagems", "Two stratagems change their cost in this update."],
+      ["Related Stratagems", "Two stratagems change their cost in this update.\nThe balance update is here, with changes for every army. The new rules section of the website now holds a full update log organised by month, the core rules with their FAQ, and shortcuts to every faction's updates."],
     ]);
   });
 });
