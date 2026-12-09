@@ -94,6 +94,8 @@ describe("changeSource", () => {
     const art = changeSource({ row: row({ source: "article", ref: "https://w.example/a/", url: "https://w.example/a/", title: "December update", faction: "death-guard", heading: "Death Guard", page: null, added: "Mortarion goes up." }), chars: 900 }, "S2");
     expect(art).toMatchObject({ kind: "update-article", url: "https://w.example/a/", page: 0 });
     expect(citationLabel(art)).toBe("Warhammer Community: December update, Death Guard");
+    const other = changeSource({ row: row({ faction: "space-marines", heading: "Chaos Space Marines allies", page: 2, added: "x." }), chars: 900 }, "S3");
+    expect(other.heading).toBe("Space Marines – Chaos Space Marines allies");
   });
 });
 

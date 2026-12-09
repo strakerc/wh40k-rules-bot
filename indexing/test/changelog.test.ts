@@ -43,6 +43,12 @@ describe("sentences", () => {
     expect(compareVersions(old, current, "necrons")).toEqual([]);
   });
 
+  it("still sees a change of a rules symbol", () => {
+    const old = [chunk(5, 0, "RULES", "Reanimation Protocols: D3+1 wounds.")];
+    const current = [chunk(5, 0, "RULES", "Reanimation Protocols: D3-1 wounds.", "v2")];
+    expect(compareVersions(old, current, "necrons")).toHaveLength(1);
+  });
+
   it("splits bullet points", () => {
     expect(sentences("You gain 1 Miracle dice:\n▪ At the start of each turn.\n▪ Each time a unit is destroyed.")).toEqual([
       "You gain 1 Miracle dice:", "At the start of each turn.", "Each time a unit is destroyed.",

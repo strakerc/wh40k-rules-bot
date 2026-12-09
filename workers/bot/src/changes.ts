@@ -50,6 +50,8 @@ export const MAX_CHANGE_CHARS = 24_000;
 export const MAX_CHANGE_SOURCES = 30;
 /** Per source: core and general changes get more room than one army's in an overview. */
 const GENERAL_CHARS = 1_500;
+/** An update-log row is sent whole: it is GW's own list of errata (indexing/updateLog.ts MAX_ROW_CHARS). */
+export const OFFICIAL_CHARS = 1_200;
 const ARMY_CHARS = 900;
 const OVERVIEW_ARMY_CHARS = 450;
 
@@ -153,7 +155,8 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
 const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, document: 1, article: 2 };
 
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
-  rows = newestFirst(rows).sort((a, b) => SOURCE_RANK[a.source] - SOURCE_RANK[b.source]);
+  // Newest first; on the same day, official before commentary.
+  rows = newestFirst(rows).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
   const score = (r: ChangeRow) => mentions(r, words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   let ordered: { row: ChangeRow; cap: number }[];
@@ -178,7 +181,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   for (const { row, cap } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
     seen.add(row.id);
-    const chars = Math.min(cap, MAX_CHANGE_CHARS - total);
+    const chars = Math.min(row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (chars < 150) break;
     out.push({ row, chars });
     total += chars;
@@ -197,7 +200,8 @@ export function changeSource(p: Picked, key: string): Source {
   const army = row.faction ? FACTION_BY_KEY.get(row.faction)?.name ?? null : null;
   // "Death Guard – DATASHEETS", but not "Death Guard – Death Guard" or "Necrons – Codex: Necrons – Errata" when the
   // heading already names the army.
-  const own = army && row.heading && row.heading.toLowerCase().includes(army.toLowerCase());
+  const escaped = army?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const own = army && row.heading && new RegExp(`^(?:(?:codex|index)(?: supplement)?:\\s*)?${escaped}\\b`, "i").test(row.heading.replace(/[‘’]/g, "'"));
   const heading = [own ? null : army, row.heading].filter(Boolean).join(" – ") || null;
   let text: string;
   if (row.source !== "document") {

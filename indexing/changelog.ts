@@ -85,7 +85,8 @@ export function normalize(s: string): string {
   return s
     // Text indexed before cleaning has a replacement character where the PDF had a full stop, and control characters
     // between words.
-    .replace(/\ufffd/g, ".")
+    .replace(/\ufffd(?=\s|$)/g, ".")
+    .replace(/\ufffd/g, " ")
     .replace(/[\u0000-\u0008\u000b-\u001f]/g, " ")
     .replace(/[­​]/g, "")
     .replace(/[‘’ʼ]/g, "'")
@@ -133,10 +134,10 @@ export function sectionsOf(chunks: ArchivedChunk[], docFaction: string | null): 
 }
 
 /**
- * What two sentences are compared by: letters and digits only. Text indexed before headings and punctuation were
- * cleaned has stray replacement characters where the new text has full stops; that isn't a rules change.
+ * What two sentences are compared by: without spaces and sentence punctuation, which text indexed before cleaning
+ * gets wrong (stray characters where the new text has full stops). Symbols that carry rules (+, -, ") still count.
  */
-export const compareKey = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+export const compareKey = (s: string) => s.toLowerCase().replace(/[\s.,;:!?]+/g, "");
 
 /** The sentences of `a` that `b` lacks, counting repeats, in `a`'s order. */
 function missingFrom(a: string[], b: string[]): string[] {

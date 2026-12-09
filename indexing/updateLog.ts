@@ -15,8 +15,11 @@ type Query = <Row>(sql: string, params?: unknown[]) => Promise<Row[]>;
 
 export const SITE = "https://40k-rules.warhammer-community.com";
 export const LOG_URL = `${SITE}/en/update-log`;
-/** Each row's text: entries are kept whole, so a long part is split between entries. */
-export const MAX_ROW_CHARS = 3_500;
+/**
+ * Each row's text: entries are kept whole, so a long part is split between entries. The bot sends an update-log row
+ * whole (changes.ts OFFICIAL_CHARS), so this must not be larger.
+ */
+export const MAX_ROW_CHARS = 1_200;
 
 export interface LogRow {
   faction: string | null;
@@ -168,14 +171,18 @@ export async function checkUpdateLog(
   }
   const ref = `${LOG_URL}#${parsed.version}`;
   const title = `Warhammer 40,000 rules update log ${parsed.version}`;
-  // Rows first: if a write fails part way, the version keeps its old hash and is rewritten next run.
-  await query("DELETE FROM rule_changes WHERE source = 'official-log' AND ref = ?1", [ref]);
+  // The new rows go in under a temporary ref and replace the old ones only once all are in, so a write that fails part
+  // way leaves the old rows (and the old hash, so the next run tries again), never half a log.
+  const pending = `${ref}#pending`;
+  await query("DELETE FROM rule_changes WHERE source = 'official-log' AND ref = ?1", [pending]);
   for (let i = 0; i < parsed.rows.length; i += ROWS_PER_INSERT) {
     const rows = parsed.rows.slice(i, i + ROWS_PER_INSERT);
-    const params = rows.flatMap((r) => [ref, parsed.version, title, LOG_URL, parsed.released, r.faction, r.heading, r.text, now]);
+    const params = rows.flatMap((r) => [pending, parsed.version, title, LOG_URL, parsed.released, r.faction, r.heading, r.text, now]);
     const values = rows.map((_, j) => `('official-log', ${Array.from({ length: 9 }, (_, k) => `?${j * 9 + k + 1}`).join(", ")})`).join(", ");
     await query(`INSERT INTO rule_changes (source, ref, version, title, url, released, faction, heading, added, created_at) VALUES ${values}`, params);
   }
+  await query("DELETE FROM rule_changes WHERE source = 'official-log' AND ref = ?1", [ref]);
+  await query("UPDATE rule_changes SET ref = ?1 WHERE source = 'official-log' AND ref = ?2", [ref, pending]);
   await query(
     `INSERT INTO update_log_versions (version, released, hash, fetched_at) VALUES (?1, ?2, ?3, ?4)
      ON CONFLICT (version) DO UPDATE SET released = excluded.released, hash = excluded.hash, fetched_at = excluded.fetched_at`,
