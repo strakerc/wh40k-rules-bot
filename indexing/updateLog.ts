@@ -171,8 +171,9 @@ export async function checkUpdateLog(
   }
   const ref = `${LOG_URL}#${parsed.version}`;
   const title = `Warhammer 40,000 rules update log ${parsed.version}`;
-  // The new rows go in under a temporary ref and replace the old ones only once all are in, so a write that fails part
-  // way leaves the old rows (and the old hash, so the next run tries again), never half a log.
+  // The new rows go in under a temporary ref that the bot never reads, and replace the old ones only once all are in, so
+  // a write that fails part way leaves the old rows (and the old hash, so the next run tries again). Between the DELETE
+  // and the UPDATE below the bot briefly sees no log rows at all, never half a log.
   const pending = `${ref}#pending`;
   await query("DELETE FROM rule_changes WHERE source = 'official-log' AND ref = ?1", [pending]);
   for (let i = 0; i < parsed.rows.length; i += ROWS_PER_INSERT) {

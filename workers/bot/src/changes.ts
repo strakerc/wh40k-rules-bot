@@ -271,7 +271,7 @@ export function d1ChangeStore(db: D1Database): ChangeStore {
       const { results } = await db
         .prepare(
           `SELECT id, source, ref, version, title, url, released, faction, heading, page, added, removed
-           FROM rule_changes WHERE released >= ?1 ${only}
+           FROM rule_changes WHERE released >= ?1 AND ref NOT LIKE '%#pending' ${only}
            ORDER BY released DESC, CASE source WHEN 'official-log' THEN 0 WHEN 'document' THEN 1 ELSE 2 END, ref, page, id
            LIMIT ${MAX_CHANGE_ROWS}`,
         )
