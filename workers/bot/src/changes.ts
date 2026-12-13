@@ -60,7 +60,7 @@ const OVERVIEW_ARMY_CHARS = 450;
 
 const CHANGE_QUESTION = new RegExp(
   [
-    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|major|key|largest) (?:\\S+ ){0,3}changes",
+    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|major|largest) (?:\\S+ ){0,3}changes(?! when| if)",
     "what(?:s|'s|’s| is)? new(?: (?:for|with|after|since)\\b|\\s*\\??\\s*$)", "what(?:s|'s|’s| has| have)? changed",
     "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:nerfed|buffed)\\b", "(?:nerfs|buffs) (?:to|for|in)\\b",
     "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",

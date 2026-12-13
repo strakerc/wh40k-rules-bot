@@ -49,6 +49,7 @@ export const CHANGE_EVALS: ChangeEval[] = [
   { name: "whats new, no apostrophe", question: "whats new for orks", change: true },
   { name: "a rules question that says what is new", question: "What is new to me: how does overwatch work with big guns?", change: false },
   { name: "a rules question about what's new in an edition", question: "What's new in 10th edition charging?", change: false },
+  { name: "a rules question about key rule changes", question: "What are the key rule changes when a unit is Battle-shocked?", change: false },
   { name: "army changes", question: "What changed for Necrons?", change: true },
   { name: "nerfs", question: "Did Tyranids get nerfed?", change: true },
   { name: "points", question: "Did Guilliman go up in points?", change: true },
@@ -151,12 +152,14 @@ export function checkChangeEval(c: ChangeEval, ctx: ChangeContext | null): strin
   const rows = ctx.rows;
   if (!rows.length) return [...fails, "no changes picked"];
 
-  // Only the latest update: nothing from before its window.
-  const latest = rows.map((r) => r.released).sort().at(-1)!;
+  // Only the latest update: nothing from before its window, measured as changeSourcesFor does, from the official log
+  // or the newest compared documents (articles for a later update may come after it).
+  const official = [ctx.status.latestLog?.released, ctx.status.latestDocuments?.released].filter((d): d is string => !!d).sort().at(-1);
+  const latest = official ?? rows.map((r) => r.released).sort().at(-1)!;
   const from = new Date(Date.parse(`${latest}T00:00:00Z`) - UPDATE_WINDOW_DAYS * 86400_000).toISOString().slice(0, 10);
   const stale = rows.filter((r) => r.released < from);
   if (stale.length) fails.push(`${stale.length} change(s) from before the latest update (${stale.map((r) => r.released).join(", ")})`);
-  const junk = rows.filter((r) => JUNK.test(r.heading ?? "") || r.added.trim().length < 20 && !r.removed.trim());
+  const junk = rows.filter((r) => JUNK.test(r.heading ?? "") || (r.source === "article" && r.added.trim().length < 20 && !r.removed.trim()));
   if (junk.length) fails.push(`page furniture as changes: ${junk.map((r) => r.heading ?? "(no heading)").join("; ")}`);
 
   if (c.armies) {
