@@ -37,6 +37,11 @@ function december() {
     log(a, `Codex: ${name} – Errata`, `${a === "necrons" ? "Add Strategic Commander to the detachment rule. " : ""}${name} errata. ${filler(900, "army")}`);
     log(a, `Codex: ${name} – FAQs`, `${name} question? ${filler(700, "faq")}`);
   }
+  // The Munitorum Field Manual's points changes: one row per army, more for a big one.
+  for (const a of ARMIES) {
+    const lines = a === "necrons" ? "- CHRONOMANCER: 60 pts (down 10) for 1 model" : a === "space-wolves" ? "- LOGAN GRIMNAR: 170 pts (up 20) for 1 model" : `- ${a.toUpperCase()} UNIT: 100 pts (up 5) for 5 models\n${filler(700, "- UNIT 90 pts (down 5)")}`;
+    ins.run("official-log", `https://x.example/en/${a}#v1.7`, "v1.7", "Munitorum Field Manual v1.7", "2026-12-09", a, "Points", null, `Points changes in Munitorum Field Manual v1.7 (from the previous version):\n${lines}`);
+  }
   // Pack comparisons, including Datasheets sections (the word "data" in a question must not pull these first).
   for (const a of ["necrons", "tyranids", "grey-knights", "thousand-sons", "agents-of-the-imperium"]) {
     ins.run("document", `pack-${a}`, "v2", `Faction Pack: ${NAMES[a] ?? a}`, "2026-12-09", a, "Datasheets", 20, `New datasheet ability. ${filler(600, "datasheet")}`);

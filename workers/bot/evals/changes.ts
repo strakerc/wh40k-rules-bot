@@ -14,6 +14,8 @@ export interface Expect {
   heading?: RegExp;
   /** A rule name the row should mention (a few words, never quoted rules text). */
   mentions?: RegExp;
+  /** Rows like this for at least this many armies, not just one. */
+  armies?: number;
 }
 
 export interface ChangeEval {
@@ -46,12 +48,41 @@ export const CHANGE_EVALS: ChangeEval[] = [
   { name: "just what's new", question: "What's new?", change: true },
   { name: "whats new, no apostrophe", question: "whats new for orks", change: true },
   { name: "a rules question that says what is new", question: "What is new to me: how does overwatch work with big guns?", change: false },
+  { name: "a rules question about what's new in an edition", question: "What's new in 10th edition charging?", change: false },
+  { name: "what's new for an army", question: "What's new in Space Wolves?", change: true },
+  { name: "the main changes", question: "What are the main changes?", change: true },
+  { name: "a rules question about key rule changes", question: "What are the key rule changes when a unit is Battle-shocked?", change: false },
   { name: "army changes", question: "What changed for Necrons?", change: true },
   { name: "nerfs", question: "Did Tyranids get nerfed?", change: true },
   { name: "points", question: "Did Guilliman go up in points?", change: true },
   { name: "a rules question", question: "Can Orks fire overwatch after a charge?", change: false },
   { name: "a rules question that names data", question: "Where is the data on a datasheet for Lone Operative?", change: false },
   { name: "another rules question", question: "How does Deep Strike work?", change: false },
+
+  // Points: the Munitorum Field Manual's marked changes (indexing/officialPoints.ts).
+  {
+    name: "points for one army, December 2026: Necrons' Chronomancer down 10",
+    question: "What were the points changes for Necrons?",
+    change: true,
+    logVersion: "v1.7",
+    armies: ["necrons"],
+    include: [{ source: "official-log", faction: "necrons", heading: /^Points$/, mentions: /CHRONOMANCER: 60 pts \(down 10\)/ }],
+  },
+  {
+    name: "points for a character in a chapter, December 2026: Logan Grimnar up 20",
+    question: "Did Logan Grimnar go up in points?",
+    change: true,
+    logVersion: "v1.7",
+    armies: ["space-wolves", "space-marines"],
+    include: [{ source: "official-log", faction: "space-wolves", heading: /^Points$/, mentions: /LOGAN GRIMNAR: 170 pts \(up 20\)/ }],
+  },
+  {
+    name: "an overview includes points changes for most armies",
+    question: "What are the biggest changes in the balance update?",
+    change: true,
+    logVersion: "v1.7",
+    include: [{ source: "official-log", heading: /^Points$/, armies: 15 }],
+  },
 
   // Overviews.
   {
@@ -123,12 +154,14 @@ export function checkChangeEval(c: ChangeEval, ctx: ChangeContext | null): strin
   const rows = ctx.rows;
   if (!rows.length) return [...fails, "no changes picked"];
 
-  // Only the latest update: nothing from before its window.
-  const latest = rows.map((r) => r.released).sort().at(-1)!;
+  // Only the latest update: nothing from before its window, measured as changeSourcesFor does, from the official log
+  // or the newest compared documents (articles for a later update may come after it).
+  const official = [ctx.status.latestLog?.released, ctx.status.latestDocuments?.released].filter((d): d is string => !!d).sort().at(-1);
+  const latest = official ?? rows.map((r) => r.released).sort().at(-1)!;
   const from = new Date(Date.parse(`${latest}T00:00:00Z`) - UPDATE_WINDOW_DAYS * 86400_000).toISOString().slice(0, 10);
   const stale = rows.filter((r) => r.released < from);
   if (stale.length) fails.push(`${stale.length} change(s) from before the latest update (${stale.map((r) => r.released).join(", ")})`);
-  const junk = rows.filter((r) => JUNK.test(r.heading ?? "") || r.added.trim().length < 20 && !r.removed.trim());
+  const junk = rows.filter((r) => JUNK.test(r.heading ?? "") || (r.source === "article" && r.added.trim().length < 20 && !r.removed.trim()));
   if (junk.length) fails.push(`page furniture as changes: ${junk.map((r) => r.heading ?? "(no heading)").join("; ")}`);
 
   if (c.armies) {
@@ -151,14 +184,18 @@ export function checkChangeEval(c: ChangeEval, ctx: ChangeContext | null): strin
     }
   }
   for (const e of c.include ?? []) {
-    const hit = rows.some(
+    const hits = rows.filter(
       (r) =>
         (e.source === undefined || r.source === e.source) &&
         (e.faction === undefined || r.faction === e.faction) &&
         (!e.heading || e.heading.test(r.heading ?? "")) &&
         (!e.mentions || e.mentions.test(`${r.added} ${r.removed}`)),
     );
-    if (!hit) fails.push(`missing ${JSON.stringify({ source: e.source, faction: e.faction, heading: e.heading?.source, mentions: e.mentions?.source })}`);
+    const want = JSON.stringify({ source: e.source, faction: e.faction, heading: e.heading?.source, mentions: e.mentions?.source });
+    if (!hits.length) fails.push(`missing ${want}`);
+    else if (e.armies && new Set(hits.map((r) => r.faction)).size < e.armies) {
+      fails.push(`${want} for ${new Set(hits.map((r) => r.faction)).size} armies, wanted at least ${e.armies}`);
+    }
   }
   return fails;
 }
