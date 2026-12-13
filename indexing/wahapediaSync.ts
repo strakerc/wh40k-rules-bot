@@ -11,7 +11,7 @@ import type { PdfHandle } from "../workers/ingest/src/extract";
 import type { IndexDoc } from "../workers/ingest/src/indexer";
 import type { Cloudflare } from "./cloudflare";
 import {
-  BASE, CATEGORY, EXPORT_FILES, ROOT, buildFactionDocs, exportUrl, fromMarkdown, missionPages, parseCsv, parseMissionPage,
+  BASE, CATEGORY, EXPORT_FILES, ROOT, buildFactionDocs, coreRulesPage, exportUrl, fromMarkdown, missionPages, parseCoreRulesPage, parseCsv, parseMissionPage,
   sha256, toMarkdown, versionFor, type Export, type ExportKey, type WahaDoc,
 } from "./wahapedia";
 
@@ -41,12 +41,23 @@ export interface ManifestDoc {
 export interface Manifest {
   exportUpdate: string | null;
   exportCheckedAt: string | null;
-  missions: { url: string; lastmod: string | null; checkedAt: string } | null;
+  missions: PageCheck | null;
+  /** The Core Rules page, read for the sections that are only in the app (see parseCoreRulesPage). */
+  coreRules: PageCheck | null;
   checkedAt: string | null;
   docs: Record<string, ManifestDoc>;
 }
 
-export const emptyManifest = (): Manifest => ({ exportUpdate: null, exportCheckedAt: null, missions: null, checkedAt: null, docs: {} });
+/** A page read as HTML: its address, its last-modified time in the site map, when we last looked and when we last read it. */
+export interface PageCheck {
+  url: string;
+  lastmod: string | null;
+  checkedAt: string;
+  /** Missing in manifests from before it was recorded: the page is then read on the next check. */
+  readAt?: string;
+}
+
+export const emptyManifest = (): Manifest => ({ exportUpdate: null, exportCheckedAt: null, missions: null, coreRules: null, checkedAt: null, docs: {} });
 
 /** One polite request: our user agent, a timeout, at least a second since the last one, and only ever wahapedia.ru. */
 export function politeFetcher(get: typeof fetch = fetch, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))) {
@@ -110,6 +121,7 @@ export interface SyncReport {
   skipped: boolean;
   factions: "unchanged" | "refreshed" | "failed";
   missions: "unchanged" | "refreshed" | "failed";
+  coreRules: "unchanged" | "refreshed" | "failed";
   added: string[];
   changed: string[];
   removed: string[];
@@ -117,9 +129,12 @@ export interface SyncReport {
 }
 
 const isMission = (id: string) => id.startsWith("wp::mission::");
+const isCoreRules = (id: string) => id.startsWith("wp::rules::");
+/** Faction documents: everything the export makes, so everything not read from a page. */
+const isFaction = (id: string) => !isMission(id) && !isCoreRules(id);
 
 /**
- * Replaces one group of documents (the faction export, or the mission page) in the manifest and
+ * Replaces one group of documents (the faction export, or one page) in the manifest and
  * the docs folder: writes new and changed Markdown, deletes what the group no longer has.
  */
 async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) => boolean, docs: WahaDoc[], today: string, report: SyncReport) {
@@ -166,17 +181,19 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
 
 /**
  * Brings the data repository up to date with Wahapedia: at most once a day, two small requests
- * say whether the export or the mission page changed, and only then are they read again
- * (twenty-odd files, one a second). A source that fails leaves its documents as they were.
+ * say whether the export or the pages (the mission deck, the Core Rules) changed, and only then
+ * are they read again (twenty-odd files, one a second). A source that fails leaves its documents
+ * as they were.
  */
 export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Promise<{ manifest: Manifest; report: SyncReport }> {
   const now = opts.now ?? (() => new Date());
   const log = opts.log ?? (() => {});
   const m = await loadManifest(dataDir);
-  const report: SyncReport = { skipped: false, factions: "unchanged", missions: "unchanged", added: [], changed: [], removed: [], warnings: [] };
+  const report: SyncReport = { skipped: false, factions: "unchanged", missions: "unchanged", coreRules: "unchanged", added: [], changed: [], removed: [], warnings: [] };
   const at = now();
   const age = (iso: string | null | undefined) => (iso ? at.getTime() - Date.parse(iso) : Infinity);
-  if (!opts.force && age(m.checkedAt) < CHECK_EVERY_MS) {
+  // A manifest from before the Core Rules were read gets them on the next run, not a day later.
+  if (!opts.force && age(m.checkedAt) < CHECK_EVERY_MS && m.coreRules) {
     report.skipped = true;
     return { manifest: m, report };
   }
@@ -190,11 +207,11 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       const exp = {} as Export;
       for (const [key, file] of Object.entries(EXPORT_FILES) as [ExportKey, string][]) exp[key] = parseCsv(await page(exportUrl(file)));
       const docs = buildFactionDocs(exp);
-      const before = Object.keys(m.docs).filter((id) => !isMission(id)).length;
+      const before = Object.keys(m.docs).filter(isFaction).length;
       if (docs.length < MIN_FACTION_DOCS || docs.length < before * MIN_KEPT_SHARE) {
         throw new Error(`the export gave only ${docs.length} documents (had ${before}); keeping the old ones`);
       }
-      await applyGroup(dataDir, m, (id) => !isMission(id), docs, today, report);
+      await applyGroup(dataDir, m, isFaction, docs, today, report);
       report.factions = "refreshed";
     }
     m.exportUpdate = update;
@@ -204,26 +221,48 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
     report.warnings.push(`Wahapedia faction export: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // The pages read as HTML. Each is read again when the site map says it changed, or once a week.
+  const pages = [
+    {
+      key: "missions" as const, label: "Wahapedia mission deck", inGroup: isMission, parse: parseMissionPage,
+      find: (map: string) => {
+        const [deck] = missionPages(map);
+        if (!deck) throw new Error("the site map lists no mission deck page");
+        return deck;
+      },
+    },
+    { key: "coreRules" as const, label: "Wahapedia Core Rules", inGroup: isCoreRules, parse: parseCoreRulesPage, find: coreRulesPage },
+  ];
+  let siteMap: string | null = null;
   try {
-    const [deck] = missionPages(await page(`${ROOT}/SiteMap.xml`));
-    if (!deck) throw new Error("the site map lists no mission deck page");
-    const prev = m.missions;
-    if (opts.force || !prev || prev.url !== deck.url || prev.lastmod !== deck.lastmod || age(prev.checkedAt) >= FULL_REFRESH_MS) {
-      const doc = parseMissionPage(deck.url, await page(`${deck.url}/`));
-      if (!doc) throw new Error(`${deck.url} has no mission deck on it`);
-      await applyGroup(dataDir, m, isMission, [doc], today, report);
-      report.missions = "refreshed";
-    }
-    m.missions = { url: deck.url, lastmod: deck.lastmod, checkedAt: at.toISOString() };
+    siteMap = await page(`${ROOT}/SiteMap.xml`);
   } catch (err) {
-    report.missions = "failed";
-    report.warnings.push(`Wahapedia mission deck: ${err instanceof Error ? err.message : String(err)}`);
+    for (const p of pages) report[p.key] = "failed";
+    report.warnings.push(`Wahapedia site map: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  for (const p of siteMap === null ? [] : pages) {
+    try {
+      const found = p.find(siteMap!);
+      const prev = m[p.key];
+      let readAt = prev?.readAt;
+      if (opts.force || !prev || prev.url !== found.url || prev.lastmod !== found.lastmod || age(readAt) >= FULL_REFRESH_MS) {
+        const doc = p.parse(found.url, await page(`${found.url}/`));
+        if (!doc) throw new Error(`${found.url} doesn't have the sections we read, or has far more than expected (has the page changed?)`);
+        await applyGroup(dataDir, m, p.inGroup, [doc], today, report);
+        report[p.key] = "refreshed";
+        readAt = at.toISOString();
+      }
+      m[p.key] = { url: found.url, lastmod: found.lastmod, checkedAt: at.toISOString(), ...(readAt ? { readAt } : {}) };
+    } catch (err) {
+      report[p.key] = "failed";
+      report.warnings.push(`${p.label}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   // A failed source is tried again on the next run rather than a day later.
-  if (report.factions !== "failed" && report.missions !== "failed") m.checkedAt = at.toISOString();
+  if (report.factions !== "failed" && report.missions !== "failed" && report.coreRules !== "failed") m.checkedAt = at.toISOString();
   await saveManifest(dataDir, m);
-  log(`Wahapedia: factions ${report.factions}, missions ${report.missions}; ${report.added.length} added, ${report.changed.length} changed, ${report.removed.length} removed`);
+  log(`Wahapedia: factions ${report.factions}, missions ${report.missions}, core rules ${report.coreRules}; ${report.added.length} added, ${report.changed.length} changed, ${report.removed.length} removed`);
   return { manifest: m, report };
 }
 

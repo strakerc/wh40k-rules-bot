@@ -71,7 +71,7 @@ const report = await runIndexing(restDeps(cf, docLoader(dataDir, manifest)), res
 const list = (label: string, items: string[]) => (items.length ? `- ${label} (${items.length}): ${items.slice(0, 30).join(", ")}${items.length > 30 ? ", …" : ""}\n` : "");
 const md =
   summary(report, cf.requests).replace("## Rules indexing", "## Wahapedia") +
-  (sync.skipped ? "- Wahapedia: checked within the last day\n" : `- Faction export: ${sync.factions}; mission deck: ${sync.missions}\n`) +
+  (sync.skipped ? "- Wahapedia: checked within the last day\n" : `- Faction export: ${sync.factions}; mission deck: ${sync.missions}; core rules: ${sync.coreRules}\n`) +
   list("New", sync.added) + list("Changed", sync.changed) + list("Removed", sync.removed) + rows +
   `- Documents on record: ${Object.keys(manifest.docs).length}\n` +
   (warnings.length ? `\n### Warnings\n${warnings.map((w) => `- ${w}`).join("\n")}\n` : "");

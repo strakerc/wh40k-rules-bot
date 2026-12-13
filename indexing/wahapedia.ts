@@ -91,7 +91,8 @@ export function parseCsv(text: string): Row[] {
 }
 
 const tagsOut = (s: string) =>
-  decode(s.replace(/<[^>]*>/g, "")).replace(/[ \t ]+/g, " ").replace(/ ([:,;.])/g, "$1").trim();
+  // Soft hyphens (&shy; or the character itself) only mark where a long word may break.
+  decode(s.replace(/<[^>]*>/g, "").replace(/&shy;/gi, "")).replace(/\u00ad/g, "").replace(/[ \t ]+/g, " ").replace(/ ([:,;.])/g, "$1").trim();
 
 /** Turns a field of the site's HTML into plain lines: list items become bullets, fluff is dropped. */
 export function htmlToLines(html: string): string[] {
@@ -383,6 +384,142 @@ export function parseMissionPage(url: string, html: string): WahaDoc | null {
   if (lines.filter((l) => l.size === SIZE.body).length < 20) return null;
   const slug = slugify(url.split("/").pop() ?? "missions");
   return { objectId: `wp::mission::${slug}`, title: `Wahapedia: ${name}`, url, path: `missions/${slug}.md`, lines, errataDate: null };
+}
+
+/** The Core Rules page on Wahapedia. */
+export const CORE_RULES_URL = `${ROOT}/the-rules/core-rules`;
+/**
+ * The Core Rules sections Games Workshop publishes only in the Warhammer 40,000 app, not in the
+ * Core Rules PDF (which stops at section 24 and the Rules Appendix), by their anchor on Wahapedia's
+ * page. Only these are read: the other sections come from the official PDF, which always wins.
+ */
+const APP_ONLY_SECTIONS = new Set(["Muster-Armies"]);
+/** Most body lines the app-only sections should come to (section 25 is about 40); far more means the page layout changed under us. */
+const MAX_CORE_BODY_LINES = 300;
+/** Where the page's content ends: the tooltip templates and the footer. */
+const CONTENT_END = /(?:<!--noindex-->\s*)?<[^<>]*\bclass="[^"]*\btooltip_templates\b|<footer\b/i;
+/** A section heading: an <h2> with an id (an attribute of its own, not data-id). */
+const SECTION_H2 = /<h2\b[^>]*\sid="([^"]*)"[^>]*>/gi;
+
+/** The Core Rules page's entry in the site map; the page itself (with no last-modified time) when it isn't listed. */
+export function coreRulesPage(sitemap: string): { url: string; lastmod: string | null } {
+  for (const m of sitemap.matchAll(/<url>\s*<loc>([^<]+)<\/loc>(?:\s*<lastmod>([^<]+)<\/lastmod>)?/g)) {
+    if (m[1]!.trim().replace(/\/$/, "") === CORE_RULES_URL) return { url: CORE_RULES_URL, lastmod: m[2]?.trim() ?? null };
+  }
+  return { url: CORE_RULES_URL, lastmod: null };
+}
+
+/** "Select Battle Size <span class="h_number">25.03</span>" → "25.03 Select Battle Size"; the number is null when there's none. */
+function numberedHeading(inner: string): { name: string; number: string | null } {
+  const num = /<(?:span|div)\b[^>]*\bclass="h_number(?:_red)?"[^>]*>([\s\S]*?)<\/(?:span|div)>/i.exec(inner);
+  const name = tagsOut(num ? inner.replace(num[0], "") : inner);
+  const number = num ? tagsOut(num[1]!) : "";
+  return { name, number: /^\d{1,2}(\.\d{1,2})*$/.test(number) ? number : null };
+}
+
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const NUMERIC = /^[\d.,+\-"'%]+$/;
+/** Markup that makes a cell more than a short value (a line break is fine): then the table is page layout, not data. */
+const BLOCK_IN_CELL = /<(p|div|ul|ol|li|h[1-6]|table)\b|\u0001/i;
+
+/**
+ * A data table as lines a reader can follow out of context: with a header row, each other row
+ * becomes "STRIKE FORCE: Points Total 2000, Enhancement Limit 4" (a bare column of numbers is no
+ * use to an answer); without one, each row is its cells joined up. A table used for page layout
+ * (its cells hold paragraphs, lists or headings) is unwrapped and its content left as it was.
+ * The result is still HTML, escaped, since the rest of the page is read after this.
+ */
+function tableLines(table: string): string {
+  const rows = [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((r) => [...r[1]!.matchAll(/<(t[dh])\b([^>]*)>([\s\S]*?)<\/\1>/gi)]);
+  if (rows.length < 2 || rows.some((r) => r.some((c) => BLOCK_IN_CELL.test(c[3]!)))) {
+    return table.replace(/<\/?(table|tbody|thead|tr|td|th)\b[^>]*>/gi, "\n");
+  }
+  const cells = rows.map((r) => r.map((c) => tagsOut(c[3]!.replace(/<br\s*\/?>/gi, " "))));
+  // Cells spanning rows, or columns of the header, would put values under the wrong column names: such a table gets
+  // none. A row with a cell spanning columns (a note across the table) is left as it is.
+  const spanned = (r: RegExpExecArray[], kind: "row" | "col") => r.some((c) => (kind === "row" ? /\browspan\b/i : /\bcolspan\b/i).test(c[2]!));
+  const spans = rows.some((r) => spanned(r, "row")) || spanned(rows[0]!, "col");
+  const [head, ...body] = cells;
+  // The first row names the columns when it's marked as a header, or when it has no numbers and the rows below
+  // do. It labels the rows with as many cells as it has; others (a note across the table) are left as they are.
+  const fits = (r: string[], i: number) => r.length === head!.length && !spanned(rows[i + 1]!, "col");
+  const headed = !spans && head!.length >= 2 && body.some(fits) &&
+    (rows[0]!.every((c) => c[1]!.toLowerCase() === "th") || (!head!.some((v) => NUMERIC.test(v)) && body.some((r, i) => fits(r, i) && r.some((v) => NUMERIC.test(v)))));
+  const out = headed
+    ? body.map((r, i) => (fits(r, i) ? `${r[0]}: ${r.slice(1).map((v, i) => `${head![i + 1]} ${v}`).join(", ")}` : r.filter(Boolean).join(" ")))
+    : cells.map((r) => r.filter(Boolean).join(" "));
+  return out.map((l) => `\n${escapeHtml(l)}\n`).join("");
+}
+
+/**
+ * Reads the app-only sections of the Core Rules page (Muster Armies: battle sizes, the enhancement
+ * limit, how to fill an army roster) into one document. Headings carry their section numbers, so
+ * answers can cite "25.03 Select Battle Size"; an unnumbered step belongs to the numbered section
+ * before it ("25.04 Fill Your Army Roster: Select Enhancements"). Null when they aren't on the page,
+ * or when far more than they should be is.
+ */
+export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
+  // Each app-only section runs from its own <h2> to the next section's <h2>, or to the end of the page's
+  // content (searched for after the section, since the page has tooltip templates near the top too).
+  // Ad and navigation blocks go first, so a heading inside one can't end the section early.
+  const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
+  let body = "";
+  for (const h of page.matchAll(SECTION_H2)) {
+    if (!APP_ONLY_SECTIONS.has(h[1]!)) continue;
+    let rest = page.slice(h.index);
+    const end = rest.search(CONTENT_END);
+    if (end >= 0) rest = rest.slice(0, end);
+    // A block is an opening marker, no other opening marker, then its closing one; a marker left over is dropped on its own.
+    rest = rest.replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");
+    const next = [...rest.matchAll(SECTION_H2)].find((m) => m.index > 0);
+    body += next ? rest.slice(0, next.index) : rest;
+  }
+  if (!body) return null;
+  body = body
+    .replace(/<p\b[^>]*\bShowFluff\b[^>]*>[\s\S]*?<\/p>/gi, "")
+    // The FAQ's "Show"/"Hide" toggle.
+    .replace(/<span\b[^>]*\bFaqErrataToggleText\b[^>]*>[\s\S]*?<\/span>/gi, "")
+    // Headings become markers first, so a heading inside a layout table survives it.
+    .replace(/<h([23])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level: string, inner: string) => {
+      const { name, number } = numberedHeading(inner);
+      return `\n\u0001${level === "2" || number ? "S" : "I"}${number ? `${number} ` : ""}${name}\n`;
+    });
+  // Innermost tables first (the battle size table sits inside a layout table). FAQ entries are tables too, read below.
+  for (let guard = 0; guard < 200; guard++) {
+    const next = body.replace(/<table\b[^>]*>((?:(?!<table\b)[\s\S])*?)<\/table>/i, (t: string) =>
+      // Only the table's own cells count: an FAQ table already found inside it doesn't make it one.
+      /\bfaq_[QA]\b/.test(t.replace(/<faqtable\b[\s\S]*?<\/faqtable>/gi, "")) ? t.replace(/<(\/?)table\b/gi, "<$1faqtable") : tableLines(t));
+    if (next === body) break;
+    body = next;
+  }
+  body = body.replace(/<(\/?)faqtable\b/gi, "<$1table");
+
+  // Unlike the mission cards, spans here are keywords inside running text ("<span>Enhancement</span>s"), so they add no spaces.
+  const marked = body
+    .replace(/<td\b[^>]*\bclass="faq_([QA])"[^>]*>[\s\S]*?<\/td>/gi, (_, qa: string) => `\n${qa}: `)
+    .replace(/<\/td>\s*<td\b[^>]*>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<\/?(p|li|ul|ol|div|section|article|header|dl|dt|dd|tr|table|tbody|h[1-6])\b[^>]*>/gi, "\n");
+
+  const d = new Doc();
+  let section: string | null = null;
+  for (const raw of marked.split("\n")) {
+    if (raw.startsWith("\u0001")) {
+      const t = raw.slice(2).trim();
+      if (!t) continue;
+      if (raw[1] === "S") d.section((section = t));
+      else d.section(section ? `${section}: ${t}` : t);
+      continue;
+    }
+    if (section === null) continue;
+    const t = tagsOut(raw).replace(/^([QA]):\s*$/, "$1:");
+    if (t) d.add(t);
+  }
+  const lines = joinFaq(d.lines);
+  const bodyLines = lines.filter((l) => l.size === SIZE.body).length;
+  if (bodyLines < 5 || bodyLines > MAX_CORE_BODY_LINES) return null;
+  return { objectId: "wp::rules::core-rules-app-only", title: "Wahapedia: Core Rules - Muster Armies (app-only sections)", url, path: "rules/core-rules-app-only.md", lines, errataDate: null };
 }
 
 function joinFaq(lines: Line[]): Line[] {

@@ -379,6 +379,9 @@ export const GROUPS: Group[] = [
       ["BGNT", "Big Guns Never Tire"], ["LO", "Lone Operative"], ["OW", "Fire Overwatch"], ["ER", "Engagement Range"], ["RI", "Rapid Ingress"],
       ["FtGG", "For the Greater Good"], ["RR", "re-roll"], ["Reroll", "re-roll"], ["DZ", "deployment zone"],
       ["NML", "No Man's Land"], ["Obj", "objective marker"], ["Objs", "objective markers"], ["MSU", "minimum-size units"],
+      // Battle sizes by their points totals (Core Rules 25.03), and a common slip for Enhancements.
+      ["2k", "2,000 points (the Strike Force battle size)"], ["1k", "1,000 points (the Incursion battle size)"],
+      ["enchantment", "Enhancement (a common mix-up)"],
       ["CR", "Core Rules"], ["MFM", "Munitorum Field Manual"], ["BDS", "Balance Dataslate"], ["Dataslate", "Balance Dataslate"], ["GW", "Games Workshop"], ["FW", "Forge World"], ["WTC", "World Team Championship (terrain layouts)"],
     ],
   },
