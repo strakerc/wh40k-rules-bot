@@ -3,9 +3,9 @@
 import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind } from "./authority";
 import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
-import { cleanHeading } from "../../shared/heading";
+import { cleanHeading, sectionNumber } from "../../shared/heading";
 import { withSectionRules } from "./sections";
-import type { ChunkRow, CorrectionRow, Store } from "./store";
+import { APP_ONLY_CORE_RULES_DOC, type ChunkRow, type CorrectionRow, type Store } from "./store";
 import { changeSourcesFor, type ChangeContext, type ChangeStore } from "./changes";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
@@ -225,6 +225,75 @@ async function namedCoreRules(
   }
 }
 
+/**
+ * Core Rules section 25 (Muster Armies, from the app) leans on its other sections: "You cannot exceed any of the values
+ * presented in the Select Battle Size table (25.03)". That table is what answers "how many enhancements can I take?",
+ * but such a question embeds close to the enhancement rules, not the table. So a section 25 chunk brings in the
+ * sections it refers to, and a subsection ("25.04 Fill Your Army Roster: Select Enhancements") its section's own text,
+ * at most this many in all. References in the PDF's rules aren't followed: nearly every rule there has some ("in
+ * coherency (03.03)"), and they would crowd out the rules the question found.
+ */
+export const MAX_LINKED_SECTIONS = 3;
+/** "(25.03)", "(see 19.01)". */
+const SECTION_REF = /\(\s*(?:see\s+)?(\d{2}\.\d{2})\s*\)/gi;
+
+/**
+ * The sections the section 25 chunks in `from` refer to, and the section each subsection is part of, as chunk ids: a
+ * section's own chunk (its heading is the number and title alone, first in reading order), from the same document
+ * when it has one, else from the PDF's Core Rules. In the order `from` names them; none already in `have`.
+ */
+export function linkedSectionIds(
+  from: Pick<ChunkRow, "doc_id" | "heading" | "text">[],
+  headings: { id: string; heading: string; doc_id: string }[],
+  have: ReadonlySet<string>,
+): string[] {
+  const own = new Map<string, { id: string; doc_id: string }[]>(); // section number → its own chunk in each document
+  for (const h of [...headings].sort((a, b) => compareChunkIds(a.id, b.id))) {
+    const clean = cleanHeading(h.heading) ?? "";
+    const n = sectionNumber(clean);
+    if (!n || /[:►]|,\s*continued\b/i.test(clean)) continue;
+    const list = own.get(n) ?? [];
+    if (!list.some((x) => x.doc_id === h.doc_id)) own.set(n, [...list, { id: h.id, doc_id: h.doc_id }]);
+  }
+  const out: string[] = [];
+  const add = (n: string, doc: string) => {
+    const list = own.get(n);
+    const id = (list?.find((x) => x.doc_id === doc) ?? list?.[0])?.id;
+    if (id && !have.has(id) && !out.includes(id)) out.push(id);
+  };
+  for (const c of from) {
+    if (c.doc_id !== APP_ONLY_CORE_RULES_DOC) continue;
+    const n = sectionNumber(cleanHeading(c.heading));
+    if (n) add(n, c.doc_id); // a section's own chunk is in `have` already
+    for (const m of c.text.matchAll(SECTION_REF)) add(m[1]!, c.doc_id);
+  }
+  return out;
+}
+
+/**
+ * The chunks linkedSectionIds names for `found`, then the ones those name in turn (a subsection's section, then the
+ * table that section points at), up to MAX_LINKED_SECTIONS. Extra context only: a failed lookup adds none.
+ */
+async function linkedSections(
+  found: ChunkRow[], headings: { id: string; heading: string; doc_id: string }[], seen: Set<string>, store: Store,
+): Promise<ChunkRow[]> {
+  const linked: ChunkRow[] = [];
+  let from = found;
+  try {
+    for (let hop = 0; hop < 2 && linked.length < MAX_LINKED_SECTIONS; hop++) {
+      const ids = linkedSectionIds(from, headings, seen).slice(0, MAX_LINKED_SECTIONS - linked.length);
+      if (!ids.length) break;
+      const order = new Map(ids.map((id, i) => [id, i]));
+      from = (await store.getChunks(ids)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+      for (const c of from) seen.add(c.id);
+      linked.push(...from);
+    }
+  } catch (err) {
+    console.error("linked section lookup failed", err);
+  }
+  return linked;
+}
+
 /** Notes used per answer. We fetch more hits than this so stale vectors can't crowd out good notes. */
 export const NOTES_TOP_K = 5;
 const NOTES_QUERY_K = 15;
@@ -270,7 +339,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
       })
     : Promise.resolve(null);
   const named = await namedCoreRules(text, headings, ruleHits.slice(0, RULES_TOP_K).map((h) => h.id), store);
-  const chunks = await rulesWithAmendments(ruleHits, store, named);
+  const chunks = await rulesWithAmendments(ruleHits, store, named, await headings.catch(() => []));
   // Changes first, so an overview reads them before the rules they changed; then every source is numbered S1, S2….
   const changelog = await changes;
   const sources: Source[] = [...(changelog?.sources ?? []), ...chunks.map((c, i) => toSource(c, i))].map((s, i) => ({ ...s, key: `S${i + 1}` }));
@@ -328,11 +397,15 @@ function toSource(c: ChunkRow, i: number): Source {
 const isAmendment = (c: ChunkRow) => AMENDMENT_KINDS.has(classifyChunk(c));
 
 /**
- * The closest RULES_TOP_K chunks (and the Core Rules sections the question names), then the rules updates and FAQs that may change them: amendments among the lower
+ * The closest RULES_TOP_K chunks (and the Core Rules sections the question names), the sections the found section 25
+ * rules refer to (`headings`, see linkedSectionIds), then the rules updates and FAQs that may change them: amendments among the lower
  * vector hits first, then ones that name a rule or section the found text is about. Without this, a question about a
  * stratagem finds the stratagem and misses the faction pack line that rewrote it.
  */
-export async function rulesWithAmendments(hits: { id: string; score: number }[], store: Store, named: ChunkRow[] = []): Promise<ChunkRow[]> {
+export async function rulesWithAmendments(
+  hits: { id: string; score: number }[], store: Store, named: ChunkRow[] = [],
+  headings: { id: string; heading: string; doc_id: string }[] = [],
+): Promise<ChunkRow[]> {
   const order = new Map(hits.map((h, i) => [h.id, i]));
   const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
   const closest = all.slice(0, RULES_TOP_K);
@@ -341,13 +414,15 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
   const sectionRules: ChunkRow[] = [];
   const base = await withSectionRules(await withShortNeighbours(top, store), store, new Set(top.map((c) => c.id)), sectionRules);
   const seen = new Set(base.map((c) => c.id));
+  // The sections the found section 25 rules point at, such as the battle size table.
+  const linked = await linkedSections(top, headings, seen, store);
   const extra = all.slice(RULES_TOP_K).filter((c) => !seen.has(c.id) && isAmendment(c)).slice(0, MAX_EXTRA_AMENDMENTS);
   extra.forEach((c) => seen.add(c.id));
 
   const room = MAX_EXTRA_AMENDMENTS - extra.length;
   // Amendments are searched for the rules the question found and the section rules added for its diagrams (the answer
   // rules from those), not for the short rules added beside them.
-  const official = [...top, ...sectionRules].filter((c) => classifyChunk(c) !== "unofficial-summary");
+  const official = [...top, ...sectionRules, ...linked].filter((c) => classifyChunk(c) !== "unofficial-summary");
   // ruleTerms keeps only the first few names, so the rules the question names get their own places after them.
   const namedTerms = named.flatMap((c) => (c.heading ? [ruleName(c.heading)] : [])).filter((n): n is string => !!n);
   const terms: string[] = [];
@@ -376,7 +451,7 @@ export async function rulesWithAmendments(hits: { id: string; score: number }[],
       .map((x) => x.c);
     extra.push(...found);
   }
-  return [...base, ...extra];
+  return [...base, ...linked, ...extra];
 }
 
 interface Neighbour {

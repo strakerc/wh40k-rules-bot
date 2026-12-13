@@ -104,8 +104,9 @@ export interface Store extends Partial<ChangeStore> {
    */
   amendmentCandidates(): Promise<ChunkRow[]>;
   /**
-   * The headings of the live Core Rules' chunks (id and heading), so a rule the question names can be looked up by
-   * name. Cached for a while; an id from a re-issued document simply isn't found by getChunks.
+   * The headings of the live Core Rules' chunks (id and heading), the app-only section 25 included, so a rule the
+   * question names can be looked up by name. Cached for a while; an id from a re-issued document simply isn't found by
+   * getChunks.
    */
   coreRuleHeadings(): Promise<{ id: string; heading: string; doc_id: string; doc_version: string }[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
@@ -125,6 +126,12 @@ export interface Store extends Partial<ChangeStore> {
   reviewCorrection(id: number, status: "verified" | "rejected", reviewerId: string, at: string): Promise<boolean>;
   vote(answerId: string, userId: string, vote: 1 | -1, at: string): Promise<void>;
 }
+
+/**
+ * Core Rules section 25 (Muster Armies: battle sizes, the enhancement limit, unit limits), which Games Workshop
+ * publishes only in the app. It is read from Wahapedia (indexing/wahapedia.ts) and counts as part of the Core Rules.
+ */
+export const APP_ONLY_CORE_RULES_DOC = "wp::rules::core-rules-app-only";
 
 const CHUNK_COLUMNS = `c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category,
   d.last_updated`;
@@ -296,17 +303,19 @@ export function d1Store(db: D1Database): Store {
       }
       const fresh = headingCache.get(db);
       if (fresh && fresh !== hit) return fresh.rows;
-      // A few hundred rows, by the documents' title: the Core Rules is one document.
+      // A few hundred rows, by the documents' title (the Core Rules is one document), and section 25's few.
       const rows = db
         .prepare(
           `SELECT c.id, c.heading, c.doc_id, c.doc_version FROM chunks c JOIN documents d ON d.object_id = c.doc_id
            WHERE d.removed_at IS NULL AND c.doc_version = d.file AND c.heading IS NOT NULL
-             AND d.category = 'core-rules-and-key-downloads' AND d.title LIKE 'Core Rules%'
-             AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
-             AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%'
+             AND ((d.category = 'core-rules-and-key-downloads' AND d.title LIKE 'Core Rules%'
+                   AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
+                   AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%')
+               OR d.object_id = ?1)
            ORDER BY c.id
            LIMIT 2000`,
         )
+        .bind(APP_ONLY_CORE_RULES_DOC)
         .all<HeadingRow>()
         .then((r) => r.results);
       const entry = { at: Date.now(), rows };

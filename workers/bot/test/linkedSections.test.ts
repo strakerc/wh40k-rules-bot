@@ -1,0 +1,84 @@
+// "How many enhancements can I take?" embeds close to section 25.04's enhancement rules, not the 25.03 battle size table
+// that holds the limit. A section 25 rule that points at another section brings that section in.
+import { describe, expect, it } from "vitest";
+import { linkedSectionIds, MAX_LINKED_SECTIONS, retrieve } from "../src/retrieve";
+import { APP_ONLY_CORE_RULES_DOC } from "../src/store";
+import { chunk, FakeSearch, MemoryStore } from "./fakes";
+
+const DOC = APP_ONLY_CORE_RULES_DOC;
+const app = (n: number, heading: string, text: string) =>
+  chunk(`${DOC}:v1:1:${n}`, {
+    doc_id: DOC, page: 1, heading, text, doc_version: "v1", current_file: "v1", category: "wahapedia",
+    title: "Wahapedia: Core Rules - Muster Armies (app-only sections)", url: "https://wahapedia.ru/wh40k11ed/the-rules/core-rules/",
+  });
+
+const battleSize = app(3, "25.03 Select Battle Size", "INCURSION: Points Total 1000, Enhancement Limit 2\nSTRIKE FORCE: Points Total 2000, Enhancement Limit 4");
+const fill = app(4, "25.04 Fill Your Army Roster", "You cannot exceed any of the values presented in the Select Battle Size table (25.03).");
+const faq = app(5, "25.04 Fill Your Army Roster: FAQ", "Q: Are Upgrades enhancements?\nA: Yes.");
+const attach = app(8, "25.04 Fill Your Army Roster: Attach Leaders and Support Units", "following the rules for Forming Attached Units (19.01).");
+const enhancements = app(9, "25.04 Fill Your Army Roster: Select Enhancements", "Give each enhancement to a different unit.");
+const forming = chunk("core:v:70:2", { heading: "19.01 Forming Attached Units", text: "Attached units are formed…" });
+const formingMore = chunk("core:v:70:3", { heading: "19.01 Forming Attached Units", text: "…carried on." });
+const coherency = chunk("core:v:12:4", { heading: "03.01 Ending a Move", text: "it is in coherency (03.03)." });
+const coherencyRule = chunk("core:v:12:6", { heading: "03.03 Coherency", text: "Within 2\"." });
+
+const all = [battleSize, fill, faq, attach, enhancements, forming, formingMore, coherency, coherencyRule];
+const headings = all.map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id }));
+
+describe("linkedSectionIds", () => {
+  it("follows a section 25 rule's reference to the section's own chunk", () => {
+    expect(linkedSectionIds([fill], headings, new Set([fill.id]))).toEqual([battleSize.id]);
+  });
+
+  it("adds a subsection's section, and finds a referenced section in the PDF's Core Rules", () => {
+    expect(linkedSectionIds([enhancements, attach], headings, new Set([enhancements.id, attach.id])))
+      .toEqual([fill.id, forming.id]);
+  });
+
+  it("skips what the sources have already and the PDF's own references", () => {
+    expect(linkedSectionIds([fill, faq], headings, new Set([fill.id, faq.id, battleSize.id]))).toEqual([]);
+    expect(linkedSectionIds([coherency], headings, new Set([coherency.id]))).toEqual([]);
+  });
+
+  it("names nothing for a reference to a section it doesn't know", () => {
+    const odd = app(10, "25.05 Something New", "See the table (26.01).");
+    expect(linkedSectionIds([odd], headings, new Set([odd.id]))).toEqual([]);
+  });
+});
+
+describe("retrieve with section 25", () => {
+  function setup(hits: string[]) {
+    const store = new MemoryStore();
+    const search = new FakeSearch();
+    for (const c of all) store.chunks.set(c.id, c);
+    search.ruleHits = hits.map((id, i) => ({ id, score: 0.9 - i * 0.01 }));
+    return { store, search };
+  }
+
+  it("brings in the battle size table when the enhancement rules are found (the question that failed)", async () => {
+    const { store, search } = setup([enhancements.id, faq.id, fill.id]);
+    const ids = (await retrieve("How many enhancements can I take in a list?", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).toContain(battleSize.id);
+  });
+
+  it("goes through the subsection's section to reach the table when only the subsection is found", async () => {
+    const { store, search } = setup([enhancements.id]);
+    const ids = (await retrieve("How many enhancements can I take in a list?", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).toEqual([enhancements.id, fill.id, battleSize.id]);
+  });
+
+  it(`adds at most ${MAX_LINKED_SECTIONS} sections`, async () => {
+    const extra = Array.from({ length: 5 }, (_, i) => app(20 + i, `25.0${i + 5} Extra ${i}`, `x (25.1${i}).`));
+    const targets = Array.from({ length: 5 }, (_, i) => app(30 + i, `25.1${i} Target ${i}`, "t"));
+    const { store, search } = setup(extra.map((c) => c.id));
+    for (const c of [...extra, ...targets]) store.chunks.set(c.id, c);
+    const ids = (await retrieve("anything", search, store)).sources.map((s) => s.chunkId);
+    expect(ids.filter((id) => targets.some((t) => t.id === id))).toHaveLength(MAX_LINKED_SECTIONS);
+  });
+
+  it("still answers when the heading lookup fails", async () => {
+    const { store, search } = setup([fill.id]);
+    store.coreRuleHeadings = async () => { throw new Error("D1 down"); };
+    expect((await retrieve("How many enhancements?", search, store)).sources.map((s) => s.chunkId)).toEqual([fill.id]);
+  });
+});

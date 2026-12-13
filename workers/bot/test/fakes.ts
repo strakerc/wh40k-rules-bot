@@ -3,7 +3,7 @@ import type { DiscordMessageBody, Interaction } from "../src/discord";
 import type { ReplyVerdict } from "../src/classify";
 import { answerJob, correctionJob, isCorrectionJob, type AnswerJob, type Deps } from "../src/handlers";
 import type { Context, Search } from "../src/retrieve";
-import type { AnswerRow, ChunkRow, CorrectionRow, Store } from "../src/store";
+import { APP_ONLY_CORE_RULES_DOC, type AnswerRow, type ChunkRow, type CorrectionRow, type Store } from "../src/store";
 import { d1MemberStore } from "../src/members";
 import { d1GlossaryStore } from "../src/glossaryStore";
 import { sqliteD1 } from "./d1-sqlite";
@@ -37,9 +37,10 @@ export class MemoryStore implements Store {
   }
   async coreRuleHeadings() {
     return [...this.chunks.values()]
-      // As the SQL: the Core Rules itself, not its updates, FAQs or commentary.
-      .filter((c) => /^core rules/i.test(c.title) && !/update|faq|commentary|errata|dataslate/i.test(c.title)
-        && c.category === "core-rules-and-key-downloads" && c.heading)
+      // As the SQL: the Core Rules itself (and its app-only section 25), not its updates, FAQs or commentary.
+      .filter((c) => c.heading && (c.doc_id === APP_ONLY_CORE_RULES_DOC
+        || (/^core rules/i.test(c.title) && !/update|faq|commentary|errata|dataslate/i.test(c.title)
+          && c.category === "core-rules-and-key-downloads")))
       .map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id, doc_version: c.doc_version }));
   }
   async currentFiles(docIds: string[]) {
