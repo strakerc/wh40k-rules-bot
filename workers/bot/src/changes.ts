@@ -268,8 +268,9 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     seen.add(row.id);
     const room = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (room < 150) break;
-    // A short change takes only the room it needs, leaving the rest for other armies.
-    const chars = Math.min(room, row.added.length + row.removed.length + (row.source === "document" ? 40 : 0));
+    // A short change takes only the room it needs, leaving the rest for other armies. (A comparison keeps its room:
+    // changeSource splits it between the added and removed text by share, not by length.)
+    const chars = row.source === "document" ? room : Math.min(room, row.added.length);
     out.push({ row, chars });
     total += chars;
     if (general) generalTotal += chars;
