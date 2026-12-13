@@ -1,5 +1,5 @@
 // The "what changed?" evals (workers/bot/evals/changes.ts) on a made-up update shaped like GW's December 2026 one:
-// the same sources, sizes and quirks (20 long core FAQs, per-army errata, pack comparisons, preview articles, older
+// the same sources, sizes and quirks (20 long core FAQs, chapters, two errata per army, a dozen army previews, pack comparisons, preview articles, older
 // updates' rows), with invented text. No Games Workshop text goes in this public repo.
 import { describe, expect, it } from "vitest";
 import { CHANGE_EVALS, checkChangeEval, runChangeEvals } from "../evals/changes";
@@ -12,7 +12,7 @@ const ARMIES = [
   "space-marines", "space-wolves", "grey-knights", "adepta-sororitas", "adeptus-mechanicus", "astra-militarum", "imperial-knights",
   "agents-of-the-imperium", "chaos-space-marines", "death-guard", "thousand-sons", "world-eaters", "emperors-children",
   "chaos-daemons", "chaos-knights", "aeldari", "drukhari", "necrons", "orks", "tau-empire", "tyranids", "genestealer-cults",
-  "leagues-of-votann",
+  "leagues-of-votann", "adeptus-custodes", "blood-angels", "dark-angels", "black-templars", "deathwatch",
 ];
 const NAMES: Record<string, string> = { necrons: "Necrons", tyranids: "Tyranids", "agents-of-the-imperium": "Imperial Agents" };
 const filler = (n: number, word: string) => Array.from({ length: Math.ceil(n / (word.length + 1)) }, () => word).join(" ").slice(0, n);
@@ -35,6 +35,7 @@ function december() {
   for (const a of ARMIES) {
     const name = NAMES[a] ?? a;
     log(a, `Codex: ${name} – Errata`, `${a === "necrons" ? "Add Strategic Commander to the detachment rule. " : ""}${name} errata. ${filler(900, "army")}`);
+    log(a, `Codex: ${name} – Errata`, `More ${name} errata. ${filler(900, "army")}`);
     log(a, `Codex: ${name} – FAQs`, `${name} question? ${filler(700, "faq")}`);
   }
   // The Munitorum Field Manual's points changes: one row per army, more for a big one.
@@ -49,10 +50,10 @@ function december() {
   }
   // Preview articles: GW's balance update intro, the core rules article, and the army articles.
   article("The Warhammer 40,000 Balance Update", "2026-12-09", null, null, `The balance update is here. ${filler(700, "intro")}`);
-  for (const h of ["Command Points for Everyone", "Stay stealthy", "Never skip tread day"]) {
+  for (const h of ["Command Points for Everyone", "Stay stealthy", "Never skip tread day", "Hold the line", "Charge!", "Objectives matter", "Big guns never tire"]) {
     article("December Core Rules updates", "2026-12-07", null, h, `${h}: what changes. ${filler(700, "core")}`);
   }
-  for (const a of ["necrons", "tyranids", "orks", "space-marines"]) {
+  for (const a of ["necrons", "tyranids", "orks", "space-marines", "aeldari", "drukhari", "death-guard", "world-eaters", "adeptus-custodes", "chaos-knights", "tau-empire", "genestealer-cults"]) {
     article("December update – armies", "2026-12-08", a, NAMES[a] ?? a, `Points and rules for ${a}. ${filler(1000, "preview")}`);
   }
   // Older updates: September's pack comparisons and an October article. Neither belongs in a December answer.
