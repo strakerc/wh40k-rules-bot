@@ -415,8 +415,8 @@ function numberedHeading(inner: string): { name: string; number: string | null }
 
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const NUMERIC = /^[\d.,+\-"'%]+$/;
-/** Markup that makes a cell more than one short value: then the table is page layout, not data. */
-const BLOCK_IN_CELL = /<(br|p|div|ul|ol|li|h[1-6]|table)\b|\u0001/i;
+/** Markup that makes a cell more than a short value (a line break is fine): then the table is page layout, not data. */
+const BLOCK_IN_CELL = /<(p|div|ul|ol|li|h[1-6]|table)\b|\u0001/i;
 
 /**
  * A data table as lines a reader can follow out of context: with a header row, each other row
@@ -430,13 +430,15 @@ function tableLines(table: string): string {
   if (rows.length < 2 || rows.some((r) => r.some((c) => BLOCK_IN_CELL.test(c[2]!)))) {
     return table.replace(/<\/?(table|tbody|thead|tr|td|th)\b[^>]*>/gi, "\n");
   }
-  const cells = rows.map((r) => r.map((c) => tagsOut(c[2]!)));
+  const cells = rows.map((r) => r.map((c) => tagsOut(c[2]!.replace(/<br\s*\/?>/gi, " "))));
   const [head, ...body] = cells;
-  // The first row names the columns when it's marked as a header, or when it has no numbers and the rows below do.
-  const headed = head!.length >= 2 && body.every((r) => r.length === head!.length) &&
-    (rows[0]!.every((c) => c[1]!.toLowerCase() === "th") || (!head!.some((v) => NUMERIC.test(v)) && body.some((r) => r.some((v) => NUMERIC.test(v)))));
+  // The first row names the columns when it's marked as a header, or when it has no numbers and the rows below
+  // do. It labels the rows with as many cells as it has; others (a note across the table) are left as they are.
+  const fits = (r: string[]) => r.length === head!.length;
+  const headed = head!.length >= 2 && body.some(fits) &&
+    (rows[0]!.every((c) => c[1]!.toLowerCase() === "th") || (!head!.some((v) => NUMERIC.test(v)) && body.some((r) => fits(r) && r.some((v) => NUMERIC.test(v)))));
   const out = headed
-    ? body.map((r) => `${r[0]}: ${r.slice(1).map((v, i) => `${head![i + 1]} ${v}`).join(", ")}`)
+    ? body.map((r) => (fits(r) ? `${r[0]}: ${r.slice(1).map((v, i) => `${head![i + 1]} ${v}`).join(", ")}` : r.filter(Boolean).join(" ")))
     : cells.map((r) => r.filter(Boolean).join(" "));
   return out.map((l) => `\n${escapeHtml(l)}\n`).join("");
 }
@@ -449,21 +451,23 @@ function tableLines(table: string): string {
  * or when far more than they should be is.
  */
 export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
-  // Each app-only section runs from its own <h2> to the next <h2>, or to the end of the page's content
-  // (the tooltip templates and footer after it; the page has tooltip templates near the top too).
-  const h2s = [...html.matchAll(/<h2\b([^>]*)>/gi)].map((m) => ({ at: m.index, id: /\bid="([^"]*)"/.exec(m[1]!)?.[1] ?? "" }));
+  // Each app-only section runs from its own <h2> to the next section's <h2> (one with an id, as all of
+  // Wahapedia's sections have), or to the end of the page's content: the tooltip templates and footer
+  // after it, searched for after the section since the page has tooltip templates near the top too.
+  const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
+  const h2s = [...page.matchAll(/<h2\b[^>]*\bid="([^"]*)"[^>]*>/gi)].map((m) => ({ at: m.index, id: m[1]! }));
   let body = "";
   h2s.forEach((h, i) => {
     if (!APP_ONLY_SECTIONS.has(h.id)) return;
-    const rest = html.slice(h.at, h2s[i + 1]?.at ?? html.length);
-    const end = rest.search(/class="tooltip_templates"|<footer\b/);
+    const rest = page.slice(h.at, h2s[i + 1]?.at ?? page.length);
+    const end = rest.search(/(?:<!--noindex-->\s*)?<[^<>]*\bclass="tooltip_templates"|<footer\b/);
     body += end >= 0 ? rest.slice(0, end) : rest;
   });
   if (!body) return null;
   body = body
-    // Ad and navigation blocks; one left open at the end of the content runs to the end.
-    .replace(/<!--noindex-->[\s\S]*?(?:<!--\/noindex-->|$)/gi, "")
-    .replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "")
+    // Ad and navigation blocks. A marker left unclosed is dropped on its own, keeping what follows it.
+    .replace(/<!--noindex-->[\s\S]*?<!--\/noindex-->/gi, "")
+    .replace(/<!--\/?noindex-->/gi, "")
     .replace(/<p\b[^>]*\bShowFluff\b[^>]*>[\s\S]*?<\/p>/gi, "")
     // The FAQ's "Show"/"Hide" toggle.
     .replace(/<span\b[^>]*\bFaqErrataToggleText\b[^>]*>[\s\S]*?<\/span>/gi, "")
@@ -475,7 +479,8 @@ export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
   // Innermost tables first (the battle size table sits inside a layout table). FAQ entries are tables too, read below.
   for (let guard = 0; guard < 200; guard++) {
     const next = body.replace(/<table\b[^>]*>((?:(?!<table\b)[\s\S])*?)<\/table>/i, (t: string) =>
-      /\bfaq_[QA]\b/.test(t) ? t.replace(/<(\/?)table\b/gi, "<$1faqtable") : tableLines(t));
+      // Only the table's own cells count: an FAQ table already found inside it doesn't make it one.
+      /\bfaq_[QA]\b/.test(t.replace(/<faqtable\b[\s\S]*?<\/faqtable>/gi, "")) ? t.replace(/<(\/?)table\b/gi, "<$1faqtable") : tableLines(t));
     if (next === body) break;
     body = next;
   }
@@ -502,8 +507,7 @@ export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
     if (section === null) continue;
     // Closing tags leave a space before "?" and ")" ("an Upgrade ?", "(25.03 )").
     const t = tagsOut(raw).replace(/ ([?!)])/g, "$1").replace(/^([QA]):\s*$/, "$1:");
-    // A lone number is a step marker, not text.
-    if (t && !/^\d{1,2}$/.test(t)) d.add(t);
+    if (t) d.add(t);
   }
   const lines = joinFaq(d.lines);
   const bodyLines = lines.filter((l) => l.size === SIZE.body).length;

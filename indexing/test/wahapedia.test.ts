@@ -183,7 +183,7 @@ const coreHtml = `<html><body><div class="tooltip_templates">top tips</div><h1>C
     <tr><td>SIZE</td><td>Points</td><td>Shiny&shy;Thing Cap</td></tr>
     <tr><td><b>SMALL</b></td><td>500</td><td>1</td></tr><tr><td><b>BIG</b></td><td>900</td><td>5</td></tr>
   </tbody></table></td></tr></tbody></table></div><br>* A footnote.<p class="ShowFluff">Lore here.</p>
-  <!--noindex--><div class="ad"><h3>Advert</h3>Buy now</div><!--/noindex--><div>1</div>
+  <!--noindex--><div class="ad"><h2>Sponsored</h2><h3>Advert</h3>Buy now</div><!--/noindex--><!--noindex--><span>open marker</span>
   <h3 id="Fill-Roster">Fill Roster <span class="h_number">25.04</span></h3>Fill it.<ul><li>Not past the cap (<a href="#Pick-Size">25.03</a>).</li></ul>
   <div class="faqErrataSpoiler"><div class="faqErrataHead"><h3>FAQ</h3><div><span class="FaqErrataToggleText">Show</span></div></div><div class="faqErrataSpoilerBody">
     <div class="faq"><table><tr class="faq_Q_line"><td class="faq_Q">Q:</td><td><i>Can I have <b><span class="tt">two</span></b>?</i></td></tr><tr><td class="faq_A">A:</td><td><div>No.</div></td></tr></tbody></table></div></div></div>
@@ -199,8 +199,8 @@ describe("parseCoreRulesPage", () => {
   it("reads only the app-only sections, with section numbers in the headings", () => {
     expect(doc).toMatchObject({ objectId: "wp::rules::core-rules-app-only", path: "rules/core-rules-app-only.md", url: CORE_RULES_URL });
     expect(md).toContain("### 25 Muster Armies\nBuild an army.\n### 25.03 Pick Size\nPick a size.");
-    expect(md).toContain("### 25.04 Fill Roster\nFill it.\n• Not past the cap (25.03).");
-    for (const gone of ["Official PDF text", "Contents", "Show", "nope", "hidden", "Lore", "Advert", "Buy now", "Appendix", "top tips", "\n1\n"]) expect(md).not.toContain(gone);
+    expect(md).toContain("* A footnote.\nopen marker\n### 25.04 Fill Roster\nFill it.\n• Not past the cap (25.03).");
+    for (const gone of ["Official PDF text", "Contents", "Show", "nope", "hidden", "Lore", "Advert", "Buy now", "Appendix", "top tips", "Sponsored", "noindex"]) expect(md).not.toContain(gone);
   });
 
   it("writes each table row with its column names, so a number is never read out of context", () => {
@@ -211,6 +211,10 @@ describe("parseCoreRulesPage", () => {
     const page = (table: string) => toMarkdown(parseCoreRulesPage(CORE_RULES_URL, `<h2 id="Muster-Armies">Muster Armies <div class="h_number_red">25</div></h2>${table}<p>a</p><p>b</p><p>c</p><p>d</p>`)!);
     expect(page("<table><tr><td>Small</td><td>500</td></tr><tr><td>Big</td><td>900</td></tr></table>")).toContain("Small 500\nBig 900");
     expect(page("<table><tr><td>Size</td><td>Points</td></tr><tr><td>&lt;Small&gt; &amp; co</td><td>500</td></tr></table>")).toContain("<Small> & co: Points 500");
+    expect(page("<table><tr><td>Size</td><td>Shiny<br>Cap</td></tr><tr><td colspan=2>A note</td></tr><tr><td>Small</td><td>2</td></tr></table>"))
+      .toContain("A note\nSmall: Shiny Cap 2");
+    const faq = '<div class="faq"><table><tr><td class="faq_Q">Q:</td><td>Why?</td></tr><tr><td class="faq_A">A:</td><td>Because.</td></tr></table></div>';
+    expect(page(`<table><tr><td>Rule one.</td><td>Rule two.</td></tr><tr><td>${faq}</td><td></td></tr></table>`)).toContain("Rule one.\nRule two.\nQ: Why?\nA: Because.");
     const layout = page('<table><tr><td><h3>Step <span class="h_number">25.09</span></h3>Do it.<ul><li>One</li></ul></td><td>Other<br>column</td></tr><tr><td>x</td><td>y</td></tr></table>');
     expect(layout).toContain("### 25.09 Step\nDo it.\n• One\nOther\ncolumn");
   });
