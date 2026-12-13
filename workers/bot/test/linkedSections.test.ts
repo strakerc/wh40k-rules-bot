@@ -30,6 +30,8 @@ describe("sectionRefs", () => {
     expect(sectionRefs("the Select Battle Size table (25.03).")).toEqual(["25.03"]);
     expect(sectionRefs("(see 25.03 and 25.04), as 19.01 says; see 24.02")).toEqual(["25.03", "25.04", "24.02"]);
     expect(sectionRefs("2,000 points, 25.03 alone")).toEqual([]);
+    expect(sectionRefs("(see 25.02–25.04)")).toEqual(["25.02", "25.03", "25.04"]);
+    expect(sectionRefs("(19.01-20.02)")).toEqual(["19.01", "20.02"]); // across chapters: just the two ends
   });
 });
 

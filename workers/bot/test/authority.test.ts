@@ -247,7 +247,7 @@ describe("d1Store amendment lookups (real SQLite)", () => {
     expect(ctx.sources.map((s) => s.chunkId)).toEqual([baseStratagem.id]);
   });
 
-  it("doesn't keep a Core Rules heading scan that is missing the PDF or section 25", async () => {
+  it("doesn't keep a Core Rules heading scan that is missing the PDF", async () => {
     const { d1, raw } = sqliteD1();
     const doc = (id: string, title: string, category: string) =>
       raw.prepare(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at)

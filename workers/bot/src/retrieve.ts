@@ -234,11 +234,22 @@ async function namedCoreRules(
  * coherency (03.03)"), and they would crowd out the rules the question found.
  */
 export const MAX_LINKED_SECTIONS = 3;
-/** Section numbers a text refers to: any inside brackets ("(25.03)", "(see 25.03 and 25.04)"), or after "see". */
+/**
+ * Section numbers a text refers to: any inside brackets ("(25.03)", "(see 25.03 and 25.04)"), or after "see", with a
+ * range in one chapter ("25.02–25.04") read as every section in it. A section named in running text without either
+ * ("the table in 25.03") isn't taken for a reference.
+ */
 export function sectionRefs(text: string): string[] {
   const out: string[] = [];
-  for (const [, inside] of text.matchAll(/\(([^()]*)\)/g)) out.push(...(inside!.match(/\b\d{2}\.\d{2}\b/g) ?? []));
-  for (const [, n] of text.matchAll(/\bsee\s+(\d{2}\.\d{2})\b/gi)) out.push(n!);
+  const read = (s: string) => {
+    for (const [, from, to] of s.matchAll(/\b(\d{2}\.\d{2})(?:\s*[-–—]\s*(\d{2}\.\d{2}))?\b/g)) {
+      const [chapter, a] = from!.split("."), [chapter2, b] = (to ?? from!).split(".");
+      if (chapter !== chapter2 || Number(b) < Number(a) || Number(b) - Number(a) > 10) { out.push(from!, ...(to ? [to] : [])); continue; }
+      for (let i = Number(a); i <= Number(b); i++) out.push(`${chapter}.${String(i).padStart(2, "0")}`);
+    }
+  };
+  for (const [, inside] of text.matchAll(/\(([^()]*)\)/g)) read(inside!);
+  for (const [, n] of text.matchAll(/\bsee\s+(\d{2}\.\d{2}(?:\s*[-–—]\s*\d{2}\.\d{2})?)/gi)) read(n!);
   return [...new Set(out)];
 }
 
@@ -248,7 +259,10 @@ type HeadingRef = { id: string; heading: string; doc_id: string };
  * Each section's own chunks by number, in each document: the first one headed with the number and title alone, and the
  * one right after it when that carries on under the same heading (a table split over two chunks).
  */
+const ownSectionsCache = new WeakMap<HeadingRef[], Map<string, { doc_id: string; ids: string[] }[]>>();
 function ownSections(headings: HeadingRef[]): Map<string, { doc_id: string; ids: string[] }[]> {
+  const hit = ownSectionsCache.get(headings);
+  if (hit) return hit;
   const own = new Map<string, { doc_id: string; ids: string[]; heading: string }[]>();
   const ids = new Set(headings.map((h) => h.id));
   for (const h of [...headings].sort((a, b) => compareChunkIds(a.id, b.id))) {
@@ -260,6 +274,7 @@ function ownSections(headings: HeadingRef[]): Map<string, { doc_id: string; ids:
     if (!mine) own.set(n, [...list, { doc_id: h.doc_id, ids: [h.id], heading: clean }]);
     else if (mine.ids.length === 1 && mine.heading === clean && followsOn(mine.ids[0]!, h.id, ids)) mine.ids.push(h.id);
   }
+  ownSectionsCache.set(headings, own); // the same list for every lookup of one question
   return own;
 }
 
@@ -294,6 +309,7 @@ export function linkedSectionIds(
  */
 async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: Set<string>, store: Store): Promise<ChunkRow[]> {
   const linked: ChunkRow[] = [];
+  const depthOf = new Map<string, number>(); // how many links from a found chunk each linked one is
   let sameDocOnly = true;
   const follow = async (c: ChunkRow, depth: number): Promise<void> => {
     const ids = linkedSectionIds(c, headings, seen, sameDocOnly).slice(0, MAX_LINKED_SECTIONS - linked.length);
@@ -304,16 +320,19 @@ async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: S
       if (linked.length >= MAX_LINKED_SECTIONS || seen.has(row.id)) continue;
       seen.add(row.id);
       linked.push(row);
+      depthOf.set(row.id, depth);
       if (depth < 2) await follow(row, depth + 1);
     }
   };
   try {
     for (const pass of [true, false]) {
       sameDocOnly = pass;
-      // The second pass also looks at what the first added, so a section 25 rule it reached can point into the PDF.
-      for (const c of pass ? found : [...found, ...linked]) {
+      // The second pass also looks at what the first added one link away, so a section 25 rule it reached can point
+      // into the PDF: never more than two links from a found chunk.
+      const from = pass ? found : [...found, ...linked.filter((c) => depthOf.get(c.id) === 1)];
+      for (const c of from) {
         if (linked.length >= MAX_LINKED_SECTIONS) break;
-        await follow(c, 1);
+        await follow(c, depthOf.has(c.id) ? 2 : 1);
       }
     }
   } catch (err) {

@@ -320,10 +320,10 @@ export function d1Store(db: D1Database): Store {
         .then((r) => r.results);
       const entry = { at: Date.now(), rows };
       headingCache.set(db, entry);
-      // A scan missing either part (the Core Rules or section 25 mid re-index, say) isn't kept: the next question scans
-      // again. stillLive can't tell, since it only checks the documents the rows came from.
-      const whole = (r: HeadingRow[]) => r.some((x) => x.doc_id === APP_ONLY_CORE_RULES_DOC) && r.some((x) => x.doc_id !== APP_ONLY_CORE_RULES_DOC);
-      rows.then((r) => { if (!whole(r) && headingCache.get(db) === entry) headingCache.delete(db); },
+      // A scan without the PDF Core Rules (mid re-index, say) isn't kept: the next question scans again. Section 25's rows
+      // alone don't count, and stillLive can't tell, since it only checks the documents the rows came from.
+      const hasPdf = (r: HeadingRow[]) => r.some((x) => x.doc_id !== APP_ONLY_CORE_RULES_DOC);
+      rows.then((r) => { if (!hasPdf(r) && headingCache.get(db) === entry) headingCache.delete(db); },
         () => { if (headingCache.get(db) === entry) headingCache.delete(db); });
       return rows;
     },
