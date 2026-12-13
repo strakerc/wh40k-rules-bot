@@ -60,8 +60,8 @@ const OVERVIEW_ARMY_CHARS = 450;
 
 const CHANGE_QUESTION = new RegExp(
   [
-    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|main|major|key|largest) (?:\\S+ ){0,3}changes",
-    "what(?:s|'s|’s| is)? new(?: (?:in|for|with|after|since|from)\\b|\\s*\\??\\s*$)", "what(?:s|'s|’s| has| have)? changed",
+    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|main|major|key|largest) (?:\\S+ ){0,3}changes(?! when| if)",
+    "what(?:s|'s|’s| is)? new(?: (?:for|with|after|since)\\b| in (?!\\d|the rules\\b|\\S+ edition\\b)|\\s*\\??\\s*$)", "what(?:s|'s|’s| has| have)? changed",
     "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:nerfed|buffed)\\b", "(?:nerfs|buffs) (?:to|for|in)\\b",
     "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",
     "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
@@ -118,7 +118,11 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Scores rows by how many of the question's words they mention, as whole words: "data" must not find "Datasheets". */
 function mentionScorer(words: string[]): (row: ChangeRow) => number {
-  const res = words.map((w) => new RegExp(`(?<![a-z])${escapeRe(w)}(?![a-z])`, "i"));
+  // Whole words, give or take a plural: "stratagem" finds "Stratagems", "operatives" finds "Operative".
+  const res = words.map((w) => {
+    const forms = new Set([w, ...[w.replace(/ies$/, "y"), w.replace(/y$/, "ies"), w.replace(/es$/, ""), w.replace(/s$/, "")].filter((f) => f.length > 3)]);
+    return new RegExp(`(?<![a-z])(?:${[...forms].map(escapeRe).join("|")})(?:s|es)?(?![a-z])`, "i");
+  });
   const scores = new Map<number, number>();
   return (row) => {
     let n = scores.get(row.id);
@@ -129,6 +133,27 @@ function mentionScorer(words: string[]): (row: ChangeRow) => number {
     }
     return n;
   };
+}
+
+/** Most armies a question's own words may point to before it counts as a general question ("Stealth"). */
+const MAX_INFERRED_ARMIES = 2;
+
+/**
+ * The armies whose changes mention every one of the question's words (a unit or character name), and their main
+ * armies, when there are only one or two; otherwise none.
+ */
+export function armiesNamedBy(rows: ChangeRow[], words: string[]): Set<string> {
+  if (!words.length) return new Set();
+  const score = mentionScorer(words);
+  // A core change that mentions them too ("Overwatch") makes it a general question.
+  if (rows.some((r) => !r.faction && score(r) === words.length)) return new Set();
+  const found = new Set(rows.filter((r) => r.faction && score(r) === words.length).map((r) => r.faction!));
+  if (!found.size || found.size > MAX_INFERRED_ARMIES) return new Set();
+  for (const k of [...found]) {
+    const parent = FACTION_BY_KEY.get(k)?.parent;
+    if (parent) found.add(parent);
+  }
+  return found;
 }
 
 /** FAQs answer questions about rules; they change less than errata do, so an overview gives them the least room. */
@@ -194,7 +219,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
-  let ordered: { row: ChangeRow; cap: number; whole?: boolean }[];
+  let ordered: { row: ChangeRow; cap: number; whole?: boolean; general?: boolean }[];
   if (armies.size) {
     ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS, whole: true }));
   } else {
@@ -211,7 +236,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     ordered = [
       ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
       // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
-      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true })),
+      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true, general: true })),
       ...turns.map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
@@ -219,13 +244,17 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const out: Picked[] = [];
   const seen = new Set<number>();
   let total = 0;
-  for (const { row, cap, whole } of ordered) {
+  let generalTotal = 0;
+  for (const { row, cap, whole, general } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
+    // Core and general changes take at most half an overview, so every army still gets its turn.
+    if (general && generalTotal >= MAX_CHANGE_CHARS / 2) continue;
     seen.add(row.id);
     const chars = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (chars < 150) break;
     out.push({ row, chars });
     total += chars;
+    if (general) generalTotal += chars;
   }
   return out;
 }
@@ -295,9 +324,12 @@ export async function changeSourcesFor(question: string, store: ChangeStore, glo
   const official = [status.latestLog?.released, status.latestDocuments?.released].filter((d): d is string => !!d).sort().at(-1);
   const anchor = official ?? status.latestArticles.find((a) => a.published)?.published ?? (status.latestArticles.length ? today : null);
   if (!anchor) return { sources: [], rows: [], status: { ...status, today } };
-  const armies = questionFactions(question, glossary);
+  let armies = questionFactions(question, glossary);
+  const words = keywords(question);
   const rows = await store.ruleChanges(daysBefore(anchor, UPDATE_WINDOW_DAYS), [...armies]);
-  const picked = pickChanges(rows, armies, keywords(question));
+  // "Did Logan Grimnar go up?" names no army the glossary knows, but the changes do: read it as about that army.
+  if (!armies.size) armies = armiesNamedBy(rows, words);
+  const picked = pickChanges(rows, armies, words);
   return { sources: picked.map((p, i) => changeSource(p, `C${i + 1}`)), rows: picked.map((p) => p.row), status: { ...status, today } };
 }
 

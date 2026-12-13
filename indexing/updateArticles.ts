@@ -65,23 +65,32 @@ export function articleBody(html: string): string {
   return untilShare(end > 0 ? rest.slice(0, end) : rest.slice(0, 400_000));
 }
 
-/** The date line on another article's card: "Mon 7 Dec 26". */
-const CARD_DATE = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{2}\b/;
+/** The date line on another article's card, ending an element: ">Mon 7 Dec 26<" or ">Painting · Mon 7 Dec 26<". */
+const CARD_DATE = /[>·|–-]\s*(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{2}\s*</;
 
 const plain = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\bShare\b/gi, " ").replace(/\s+/g, " ").trim();
 
 /**
- * The article's own text ends at its share buttons; after them come cards for other articles. Cut at the first ones
- * where what follows looks like those cards (their date lines) or is shorter than the article, so share buttons beside
- * the title, with the whole article after them, never cut it.
+ * The article's own text ends at its share buttons; after them come cards for other articles. Buttons side by side
+ * count as one group. Cut at the first group after which there is nothing but cards (each with its date line as an
+ * element of its own) or next to no text, so share buttons beside the title, with the article after them, never cut
+ * it, even when the article mentions a date.
  */
 function untilShare(html: string): string {
-  const shares = [...html.matchAll(/>\s*Share\s*</gi)].map((m) => m.index! + 1);
-  for (const [i, at] of shares.entries()) {
-    // What follows these buttons, up to the next ones: the article's text, or the first card of another article.
-    const before = plain(html.slice(0, at));
-    const next = plain(html.slice(at, shares[i + 1] ?? html.length));
-    if (before && (CARD_DATE.test(next) || next.length < before.length)) return html.slice(0, at);
+  const groups: number[] = [];
+  let lastEnd = -1;
+  for (const m of html.matchAll(/>\s*Share\s*</gi)) {
+    const at = m.index! + 1;
+    // Only tags and spaces since the previous button: the same group.
+    if (lastEnd < 0 || plain(html.slice(lastEnd, at))) groups.push(at);
+    lastEnd = at + m[0].length - 2;
+  }
+  const cardsOnly = groups.map((at, i) => {
+    const seg = html.slice(at, groups[i + 1] ?? html.length);
+    return CARD_DATE.test(seg) || plain(seg).length < 40;
+  });
+  for (const [i, at] of groups.entries()) {
+    if (plain(html.slice(0, at)) && cardsOnly.slice(i).every(Boolean)) return html.slice(0, at);
   }
   return html;
 }
@@ -106,9 +115,10 @@ export function articleChanges(sections: Section[]): ArticleChange[] {
   for (const s of sections) {
     const body = s.body.replace(/^\s*Share\s*$/gim, "").trim();
     const named = factionOfHeading(s.heading);
+    const readMore = !!s.heading && READ_MORE.test(s.heading);
     if (named) army = named.key;
-    else if (s.heading && GENERAL_HEADING.test(s.heading)) army = null;
-    if (body && !(s.heading && READ_MORE.test(s.heading))) out.push({ faction: army, heading: s.heading, text: body });
+    else if (readMore || (s.heading && GENERAL_HEADING.test(s.heading))) army = null;
+    if (body && !readMore) out.push({ faction: army, heading: s.heading, text: body });
   }
   return out;
 }
