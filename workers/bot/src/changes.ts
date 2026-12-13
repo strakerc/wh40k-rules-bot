@@ -120,7 +120,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function mentionScorer(words: string[]): (row: ChangeRow) => number {
   // Whole words, give or take a plural: "stratagem" finds "Stratagems", "operatives" finds "Operative".
   const res = words.map((w) => {
-    const forms = new Set([w, w.replace(/ies$/, "y"), w.replace(/y$/, "ies"), w.replace(/es$/, ""), w.replace(/s$/, "")].filter((f) => f.length > 3));
+    const forms = new Set([w, ...[w.replace(/ies$/, "y"), w.replace(/y$/, "ies"), w.replace(/es$/, ""), w.replace(/s$/, "")].filter((f) => f.length > 3)]);
     return new RegExp(`(?<![a-z])(?:${[...forms].map(escapeRe).join("|")})(?:s|es)?(?![a-z])`, "i");
   });
   const scores = new Map<number, number>();

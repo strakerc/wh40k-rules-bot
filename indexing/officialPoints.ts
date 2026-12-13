@@ -159,6 +159,8 @@ export function factionPages(sitemap: string): { slug: string; faction: string }
   return [...new Set(slugs)]
     .map((slug) => ({ slug, faction: slugFaction(slug) }))
     .filter((p): p is { slug: string; faction: string } => !!p.faction)
+    // Main armies before their chapters, so a chapter's page can leave out the main army's changes it repeats.
+    .sort((a, b) => Number(!!FACTIONS.find((x) => x.key === a.faction)?.parent) - Number(!!FACTIONS.find((x) => x.key === b.faction)?.parent))
     .slice(0, MAX_PAGES);
 }
 
@@ -208,8 +210,7 @@ export async function checkOfficialPoints(
   const rules = robots.status === 200 ? robots.body : "";
   const sitemap = await get(SITEMAP_URL);
   if (sitemap.status !== 200) throw new Error(`sitemap returned HTTP ${sitemap.status}`);
-  // Main armies before their chapters, so a chapter's page can leave out the main army's changes it repeats.
-  const slugs = factionPages(sitemap.body).sort((a, b) => Number(!!FACTIONS.find((x) => x.key === a.faction)?.parent) - Number(!!FACTIONS.find((x) => x.key === b.faction)?.parent));
+  const slugs = factionPages(sitemap.body);
   const report: PointsReport = { pages: 0, changed: [], failed: [] };
   const seen = new Map<string, Set<string>>();
   for (const { slug, faction } of slugs) {
