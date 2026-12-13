@@ -395,7 +395,11 @@ export const CORE_RULES_URL = `${ROOT}/the-rules/core-rules`;
  */
 const APP_ONLY_SECTIONS = new Set(["Muster-Armies"]);
 /** Most body lines the app-only sections should come to (section 25 is about 40); far more means the page layout changed under us. */
-const MAX_CORE_BODY_LINES = 1500;
+const MAX_CORE_BODY_LINES = 300;
+/** Where the page's content ends: the tooltip templates and the footer. */
+const CONTENT_END = /(?:<!--noindex-->\s*)?<[^<>]*\bclass="[^"]*\btooltip_templates\b|<footer\b/i;
+/** A section heading: an <h2> with an id (an attribute of its own, not data-id). */
+const SECTION_H2 = /<h2\b[^>]*\sid="([^"]*)"[^>]*>/gi;
 
 /** The Core Rules page's entry in the site map; the page itself (with no last-modified time) when it isn't listed. */
 export function coreRulesPage(sitemap: string): { url: string; lastmod: string | null } {
@@ -426,19 +430,23 @@ const BLOCK_IN_CELL = /<(p|div|ul|ol|li|h[1-6]|table)\b|\u0001/i;
  * The result is still HTML, escaped, since the rest of the page is read after this.
  */
 function tableLines(table: string): string {
-  const rows = [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((r) => [...r[1]!.matchAll(/<(t[dh])\b[^>]*>([\s\S]*?)<\/\1>/gi)]);
-  if (rows.length < 2 || rows.some((r) => r.some((c) => BLOCK_IN_CELL.test(c[2]!)))) {
+  const rows = [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((r) => [...r[1]!.matchAll(/<(t[dh])\b([^>]*)>([\s\S]*?)<\/\1>/gi)]);
+  if (rows.length < 2 || rows.some((r) => r.some((c) => BLOCK_IN_CELL.test(c[3]!)))) {
     return table.replace(/<\/?(table|tbody|thead|tr|td|th)\b[^>]*>/gi, "\n");
   }
-  const cells = rows.map((r) => r.map((c) => tagsOut(c[2]!.replace(/<br\s*\/?>/gi, " "))));
+  const cells = rows.map((r) => r.map((c) => tagsOut(c[3]!.replace(/<br\s*\/?>/gi, " "))));
+  // Cells spanning rows, or columns of the header, would put values under the wrong column names: such a table gets
+  // none. A row with a cell spanning columns (a note across the table) is left as it is.
+  const spanned = (r: RegExpExecArray[], kind: "row" | "col") => r.some((c) => (kind === "row" ? /\browspan\b/i : /\bcolspan\b/i).test(c[2]!));
+  const spans = rows.some((r) => spanned(r, "row")) || spanned(rows[0]!, "col");
   const [head, ...body] = cells;
   // The first row names the columns when it's marked as a header, or when it has no numbers and the rows below
   // do. It labels the rows with as many cells as it has; others (a note across the table) are left as they are.
-  const fits = (r: string[]) => r.length === head!.length;
-  const headed = head!.length >= 2 && body.some(fits) &&
-    (rows[0]!.every((c) => c[1]!.toLowerCase() === "th") || (!head!.some((v) => NUMERIC.test(v)) && body.some((r) => fits(r) && r.some((v) => NUMERIC.test(v)))));
+  const fits = (r: string[], i: number) => r.length === head!.length && !spanned(rows[i + 1]!, "col");
+  const headed = !spans && head!.length >= 2 && body.some(fits) &&
+    (rows[0]!.every((c) => c[1]!.toLowerCase() === "th") || (!head!.some((v) => NUMERIC.test(v)) && body.some((r, i) => fits(r, i) && r.some((v) => NUMERIC.test(v)))));
   const out = headed
-    ? body.map((r) => (fits(r) ? `${r[0]}: ${r.slice(1).map((v, i) => `${head![i + 1]} ${v}`).join(", ")}` : r.filter(Boolean).join(" ")))
+    ? body.map((r, i) => (fits(r, i) ? `${r[0]}: ${r.slice(1).map((v, i) => `${head![i + 1]} ${v}`).join(", ")}` : r.filter(Boolean).join(" ")))
     : cells.map((r) => r.filter(Boolean).join(" "));
   return out.map((l) => `\n${escapeHtml(l)}\n`).join("");
 }
@@ -451,23 +459,23 @@ function tableLines(table: string): string {
  * or when far more than they should be is.
  */
 export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
-  // Each app-only section runs from its own <h2> to the next section's <h2> (one with an id, as all of
-  // Wahapedia's sections have), or to the end of the page's content: the tooltip templates and footer
-  // after it, searched for after the section since the page has tooltip templates near the top too.
+  // Each app-only section runs from its own <h2> to the next section's <h2>, or to the end of the page's
+  // content (searched for after the section, since the page has tooltip templates near the top too).
+  // Ad and navigation blocks go first, so a heading inside one can't end the section early.
   const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
-  const h2s = [...page.matchAll(/<h2\b[^>]*\bid="([^"]*)"[^>]*>/gi)].map((m) => ({ at: m.index, id: m[1]! }));
   let body = "";
-  h2s.forEach((h, i) => {
-    if (!APP_ONLY_SECTIONS.has(h.id)) return;
-    const rest = page.slice(h.at, h2s[i + 1]?.at ?? page.length);
-    const end = rest.search(/(?:<!--noindex-->\s*)?<[^<>]*\bclass="tooltip_templates"|<footer\b/);
-    body += end >= 0 ? rest.slice(0, end) : rest;
-  });
+  for (const h of page.matchAll(SECTION_H2)) {
+    if (!APP_ONLY_SECTIONS.has(h[1]!)) continue;
+    let rest = page.slice(h.index);
+    const end = rest.search(CONTENT_END);
+    if (end >= 0) rest = rest.slice(0, end);
+    // A block is an opening marker, no other opening marker, then its closing one; a marker left over is dropped on its own.
+    rest = rest.replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");
+    const next = [...rest.matchAll(SECTION_H2)].find((m) => m.index > 0);
+    body += next ? rest.slice(0, next.index) : rest;
+  }
   if (!body) return null;
   body = body
-    // Ad and navigation blocks. A marker left unclosed is dropped on its own, keeping what follows it.
-    .replace(/<!--noindex-->[\s\S]*?<!--\/noindex-->/gi, "")
-    .replace(/<!--\/?noindex-->/gi, "")
     .replace(/<p\b[^>]*\bShowFluff\b[^>]*>[\s\S]*?<\/p>/gi, "")
     // The FAQ's "Show"/"Hide" toggle.
     .replace(/<span\b[^>]*\bFaqErrataToggleText\b[^>]*>[\s\S]*?<\/span>/gi, "")
@@ -486,8 +494,8 @@ export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
   }
   body = body.replace(/<(\/?)faqtable\b/gi, "<$1table");
 
+  // Unlike the mission cards, spans here are keywords inside running text ("<span>Enhancement</span>s"), so they add no spaces.
   const marked = body
-    .replace(/<\/span>/gi, "</span> ")
     .replace(/<td\b[^>]*\bclass="faq_([QA])"[^>]*>[\s\S]*?<\/td>/gi, (_, qa: string) => `\n${qa}: `)
     .replace(/<\/td>\s*<td\b[^>]*>/gi, " ")
     .replace(/<br\s*\/?>/gi, "\n")
@@ -505,8 +513,7 @@ export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
       continue;
     }
     if (section === null) continue;
-    // Closing tags leave a space before "?" and ")" ("an Upgrade ?", "(25.03 )").
-    const t = tagsOut(raw).replace(/ ([?!)])/g, "$1").replace(/^([QA]):\s*$/, "$1:");
+    const t = tagsOut(raw).replace(/^([QA]):\s*$/, "$1:");
     if (t) d.add(t);
   }
   const lines = joinFaq(d.lines);

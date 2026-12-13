@@ -233,11 +233,16 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
     },
     { key: "coreRules" as const, label: "Wahapedia Core Rules", inGroup: isCoreRules, parse: parseCoreRulesPage, find: coreRulesPage },
   ];
-  let siteMap: Promise<string> | null = null;
-  for (const p of pages) {
+  let siteMap: string | null = null;
+  try {
+    siteMap = await page(`${ROOT}/SiteMap.xml`);
+  } catch (err) {
+    for (const p of pages) report[p.key] = "failed";
+    report.warnings.push(`Wahapedia site map: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  for (const p of siteMap === null ? [] : pages) {
     try {
-      siteMap ??= page(`${ROOT}/SiteMap.xml`);
-      const found = p.find(await siteMap);
+      const found = p.find(siteMap!);
       const prev = m[p.key];
       let readAt = prev?.readAt;
       if (opts.force || !prev || prev.url !== found.url || prev.lastmod !== found.lastmod || age(readAt) >= FULL_REFRESH_MS) {

@@ -183,9 +183,9 @@ const coreHtml = `<html><body><div class="tooltip_templates">top tips</div><h1>C
     <tr><td>SIZE</td><td>Points</td><td>Shiny&shy;Thing Cap</td></tr>
     <tr><td><b>SMALL</b></td><td>500</td><td>1</td></tr><tr><td><b>BIG</b></td><td>900</td><td>5</td></tr>
   </tbody></table></td></tr></tbody></table></div><br>* A footnote.<p class="ShowFluff">Lore here.</p>
-  <!--noindex--><div class="ad"><h2>Sponsored</h2><h3>Advert</h3>Buy now</div><!--/noindex--><!--noindex--><span>open marker</span>
+  <!--noindex--><span>open marker</span> <!--noindex--><div class="ad"><h2 id="sponsor">Sponsored</h2><h3>Advert</h3>Buy now</div><!--/noindex-->
   <h3 id="Fill-Roster">Fill Roster <span class="h_number">25.04</span></h3>Fill it.<ul><li>Not past the cap (<a href="#Pick-Size">25.03</a>).</li></ul>
-  <div class="faqErrataSpoiler"><div class="faqErrataHead"><h3>FAQ</h3><div><span class="FaqErrataToggleText">Show</span></div></div><div class="faqErrataSpoilerBody">
+  <div class="faqErrataSpoiler">Each <span class="tt">Shiny Thing</span>s cap counts.<div class="faqErrataHead"><h3>FAQ</h3><div><span class="FaqErrataToggleText">Show</span></div></div><div class="faqErrataSpoilerBody">
     <div class="faq"><table><tr class="faq_Q_line"><td class="faq_Q">Q:</td><td><i>Can I have <b><span class="tt">two</span></b>?</i></td></tr><tr><td class="faq_A">A:</td><td><div>No.</div></td></tr></tbody></table></div></div></div>
   <h3 id="Pick-Shiny">Pick Shiny Things</h3>One per unit.</div>
   <h2 id="Rules-Appendix" class="outline_header">Rules Appendix</h2><div>Appendix text from the PDF.</div>
@@ -213,10 +213,15 @@ describe("parseCoreRulesPage", () => {
     expect(page("<table><tr><td>Size</td><td>Points</td></tr><tr><td>&lt;Small&gt; &amp; co</td><td>500</td></tr></table>")).toContain("<Small> & co: Points 500");
     expect(page("<table><tr><td>Size</td><td>Shiny<br>Cap</td></tr><tr><td colspan=2>A note</td></tr><tr><td>Small</td><td>2</td></tr></table>"))
       .toContain("A note\nSmall: Shiny Cap 2");
+    expect(page("<table><tr><td>Size</td><td colspan=2>Caps</td></tr><tr><td>Small</td><td>2</td><td>3</td></tr></table>")).toContain("Size Caps\nSmall 2 3");
     const faq = '<div class="faq"><table><tr><td class="faq_Q">Q:</td><td>Why?</td></tr><tr><td class="faq_A">A:</td><td>Because.</td></tr></table></div>';
     expect(page(`<table><tr><td>Rule one.</td><td>Rule two.</td></tr><tr><td>${faq}</td><td></td></tr></table>`)).toContain("Rule one.\nRule two.\nQ: Why?\nA: Because.");
     const layout = page('<table><tr><td><h3>Step <span class="h_number">25.09</span></h3>Do it.<ul><li>One</li></ul></td><td>Other<br>column</td></tr><tr><td>x</td><td>y</td></tr></table>');
     expect(layout).toContain("### 25.09 Step\nDo it.\n• One\nOther\ncolumn");
+  });
+
+  it("doesn't split keywords from their endings", () => {
+    expect(md).toContain("Each Shiny Things cap counts.");
   });
 
   it("files the FAQ and unnumbered steps under the numbered section before them", () => {
