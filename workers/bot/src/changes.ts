@@ -60,8 +60,8 @@ const OVERVIEW_ARMY_CHARS = 450;
 
 const CHANGE_QUESTION = new RegExp(
   [
-    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|main|major|key|largest) (?:\\S+ ){0,3}changes",
-    "what(?:s|'s|’s| is)? new(?: (?:in|for|with|after|since|from)\\b|\\s*\\??\\s*$)", "what(?:s|'s|’s| has| have)? changed",
+    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|major|key|largest) (?:\\S+ ){0,3}changes",
+    "what(?:s|'s|’s| is)? new(?: (?:for|with|after|since)\\b|\\s*\\??\\s*$)", "what(?:s|'s|’s| has| have)? changed",
     "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:nerfed|buffed)\\b", "(?:nerfs|buffs) (?:to|for|in)\\b",
     "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",
     "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
@@ -118,7 +118,11 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Scores rows by how many of the question's words they mention, as whole words: "data" must not find "Datasheets". */
 function mentionScorer(words: string[]): (row: ChangeRow) => number {
-  const res = words.map((w) => new RegExp(`(?<![a-z])${escapeRe(w)}(?![a-z])`, "i"));
+  // Whole words, give or take a plural: "stratagem" finds "Stratagems", "operatives" finds "Operative".
+  const res = words.map((w) => {
+    const stem = w.length > 4 ? w.replace(/(?:es|s)$/, "") : w;
+    return new RegExp(`(?<![a-z])${escapeRe(stem)}(?:s|es)?(?![a-z])`, "i");
+  });
   const scores = new Map<number, number>();
   return (row) => {
     let n = scores.get(row.id);
@@ -213,7 +217,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
-  let ordered: { row: ChangeRow; cap: number; whole?: boolean }[];
+  let ordered: { row: ChangeRow; cap: number; whole?: boolean; general?: boolean }[];
   if (armies.size) {
     ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS, whole: true }));
   } else {
@@ -230,7 +234,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     ordered = [
       ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
       // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
-      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true })),
+      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true, general: true })),
       ...turns.map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
@@ -238,13 +242,17 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const out: Picked[] = [];
   const seen = new Set<number>();
   let total = 0;
-  for (const { row, cap, whole } of ordered) {
+  let generalTotal = 0;
+  for (const { row, cap, whole, general } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
+    // Core and general changes take at most half an overview, so every army still gets its turn.
+    if (general && generalTotal >= MAX_CHANGE_CHARS / 2) continue;
     seen.add(row.id);
     const chars = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (chars < 150) break;
     out.push({ row, chars });
     total += chars;
+    if (general) generalTotal += chars;
   }
   return out;
 }

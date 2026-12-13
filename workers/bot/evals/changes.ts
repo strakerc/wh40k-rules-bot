@@ -48,6 +48,7 @@ export const CHANGE_EVALS: ChangeEval[] = [
   { name: "just what's new", question: "What's new?", change: true },
   { name: "whats new, no apostrophe", question: "whats new for orks", change: true },
   { name: "a rules question that says what is new", question: "What is new to me: how does overwatch work with big guns?", change: false },
+  { name: "a rules question about what's new in an edition", question: "What's new in 10th edition charging?", change: false },
   { name: "army changes", question: "What changed for Necrons?", change: true },
   { name: "nerfs", question: "Did Tyranids get nerfed?", change: true },
   { name: "points", question: "Did Guilliman go up in points?", change: true },

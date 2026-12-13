@@ -72,6 +72,20 @@ describe("pickChanges", () => {
     ]);
   });
 
+  it("leaves every army room in an overview, however many core changes there are", () => {
+    const core = Array.from({ length: 40 }, (_, i) => row({ id: 1000 + i, source: "official-log", faction: null, heading: "Core Rules – Errata", added: "x".repeat(1_200) }));
+    const army = ["orks", "necrons", "tyranids"].map((faction, i) => row({ id: 2000 + i, faction, added: "An army change." }));
+    const picked = pickChanges([...core, ...army], new Set(), []);
+    expect(picked.filter((p) => p.row.faction).length).toBe(3);
+    expect(picked.filter((p) => !p.row.faction).reduce((n, p) => n + p.chars, 0)).toBeLessThanOrEqual(MAX_CHANGE_CHARS / 2 + 1_200);
+  });
+
+  it("matches the question's words whole, give or take a plural", () => {
+    const rows = [row({ id: 1, faction: "orks", heading: "Core Stratagems – Errata", added: "a" }), row({ id: 2, faction: "necrons", heading: "Datasheets", added: "b" })];
+    expect(pickChanges(rows, new Set(), ["stratagem"])[0]!.row.id).toBe(1);
+    expect(pickChanges(rows, new Set(), ["data"]).map((p) => p.row.id)).toEqual([1, 2]);
+  });
+
   it("stays inside its text budget", () => {
     const many = Array.from({ length: 200 }, (_, i) => row({ faction: "orks", added: "x".repeat(2000) + i }));
     const picked = pickChanges(many, new Set(["orks"]), []);

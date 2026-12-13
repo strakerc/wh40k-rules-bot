@@ -61,11 +61,15 @@ describe("articleChanges", () => {
 <h3>REVEALED – New agents sighted</h3><p>Model Reveal</p><p>Mon 7 Dec 26</p>
 <h3>Christmas Countdown 7</h3><p>Painting</p></div>`;
     const sharedFirst = `<div class="article-content"><p>Share</p><h3>Read more on the balance update:</h3><p>Core rules changes</p><p>Changes to Imperial armies</p><p>Changes to Chaos armies</p><p>Changes to Xenos armies</p><p>For those of you downloading the update to the app, these updates will be live in the next day or so.</p><p>Share</p>
-<h3>REVEALED – New agents sighted</h3><p>Model Reveal, an article about something else entirely.</p></div>`;
+<h3>REVEALED – New agents sighted</h3><p>Model Reveal, an article about something else entirely.</p><p>Mon 7 Dec 26</p></div>`;
     expect(articleChanges(sectionsOf(articleBody(sharedFirst)))).toEqual([]);
     const lede = "A long lede beside the title that runs on for quite a while before the share buttons appear. ".repeat(3);
     const titleShare = `<div class="article-content"><p>${lede}</p><p>Share</p><h3>Necrons</h3><p>${lede}</p><h3>Orks</h3><p>${lede}</p><h3>Tyranids</h3><p>${lede}</p><p>Share</p><h3>Other article</h3><p>Model Reveal</p><p>Mon 7 Dec 26</p></div>`;
     expect(articleChanges(sectionsOf(articleBody(titleShare))).map((c) => c.heading)).toEqual([null, "Necrons", "Orks", "Tyranids"]);
+    // A pair of buttons beside a long lede, a short article, and a date in the article's own text: still not cut there.
+    const short = "Two short changes for this army in the update, nothing more.";
+    const pairs = `<div class="article-content"><p>${lede}${lede}</p><p>Share</p><p>Share</p><h3>Necrons</h3><p>${short}</p><h3>Orks</h3><p>${short} Live from Mon 14 Dec 26 onwards, as the update lands.</p><p>Share</p><p>Share</p><h3>Card</h3><p>Model Reveal</p><p>Mon 7 Dec 26</p></div>`;
+    expect(articleChanges(sectionsOf(articleBody(pairs))).map((c) => c.heading)).toEqual([null, "Necrons", "Orks"]);
     const changes = articleChanges(sectionsOf(articleBody(withCards)));
     expect(changes.map((c) => [c.heading, c.text])).toEqual([[null, "The balance update is here, with changes for every army. The new rules section of the website now holds a full update log organised by month, the core rules with their FAQ, and shortcuts to every faction's updates."]]);
   });
