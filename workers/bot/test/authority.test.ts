@@ -3,7 +3,7 @@ import { buildUserMessage, SYSTEM_PROMPT } from "../src/answer";
 import { classifyChunk, ruleTerms, termMatches } from "../src/authority";
 import { MAX_EXTRA_AMENDMENTS, RULES_TOP_K, retrieve } from "../src/retrieve";
 import { citationLabel } from "../src/render";
-import { d1Store, type ChunkRow } from "../src/store";
+import { APP_ONLY_CORE_RULES_DOC, d1Store, type ChunkRow } from "../src/store";
 import { sqliteD1 } from "./d1-sqlite";
 import { chunk, FakeSearch, MemoryStore } from "./fakes";
 
@@ -245,6 +245,27 @@ describe("d1Store amendment lookups (real SQLite)", () => {
     search.ruleHits = [{ id: baseStratagem.id, score: 0.9 }];
     const ctx = await retrieve("q", search, store);
     expect(ctx.sources.map((s) => s.chunkId)).toEqual([baseStratagem.id]);
+  });
+
+  it("doesn't keep a Core Rules heading scan that is missing the PDF or section 25", async () => {
+    const { d1, raw } = sqliteD1();
+    const doc = (id: string, title: string, category: string) =>
+      raw.prepare(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at)
+                   VALUES (?, ?, ?, ?, 'v', 'x', '', '', 'now')`).run(id, title, id, category);
+    const add = (id: string, doc: string, heading: string) =>
+      raw.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, ?, 1, ?, 't', 'v')").run(id, doc, heading);
+    doc(APP_ONLY_CORE_RULES_DOC, "Wahapedia: Core Rules - Muster Armies (app-only sections)", "wahapedia");
+    doc("core", "Core Rules", "core-rules-and-key-downloads");
+    doc("upd", "Core Rules Updates", "core-rules-and-key-downloads");
+    add(`${APP_ONLY_CORE_RULES_DOC}:v:1:3`, APP_ONLY_CORE_RULES_DOC, "25.03 Select Battle Size");
+    add("upd:v:1:0", "upd", "Rules updates");
+    const store = d1Store(d1);
+    expect((await store.coreRuleHeadings()).map((h) => h.heading)).toEqual(["25.03 Select Battle Size"]);
+    add("core:v:1:0", "core", "15.08 Fire Overwatch 1CP"); // the PDF's chunks arrive after its re-index started
+    const both = (await store.coreRuleHeadings()).map((h) => h.heading).sort();
+    expect(both).toEqual(["15.08 Fire Overwatch 1CP", "25.03 Select Battle Size"]);
+    add("core:v:1:1", "core", "15.09 Snap Shooting");
+    expect(await store.coreRuleHeadings()).toHaveLength(2); // a whole scan is kept
   });
 
   it("scans the table once per cache period, not once per question", async () => {

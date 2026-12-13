@@ -1,7 +1,7 @@
 // "How many enhancements can I take?" embeds close to section 25.04's enhancement rules, not the 25.03 battle size table
 // that holds the limit. A section 25 rule that points at another section brings that section in.
 import { describe, expect, it } from "vitest";
-import { linkedSectionIds, MAX_LINKED_SECTIONS, retrieve } from "../src/retrieve";
+import { linkedSectionIds, MAX_LINKED_SECTIONS, retrieve, sectionRefs } from "../src/retrieve";
 import { APP_ONLY_CORE_RULES_DOC } from "../src/store";
 import { chunk, FakeSearch, MemoryStore } from "./fakes";
 
@@ -25,24 +25,36 @@ const coherencyRule = chunk("core:v:12:6", { heading: "03.03 Coherency", text: "
 const all = [battleSize, fill, faq, attach, enhancements, forming, formingMore, coherency, coherencyRule];
 const headings = all.map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id }));
 
+describe("sectionRefs", () => {
+  it("reads section numbers in brackets, several to a bracket, and after see", () => {
+    expect(sectionRefs("the Select Battle Size table (25.03).")).toEqual(["25.03"]);
+    expect(sectionRefs("(see 25.03 and 25.04), as 19.01 says; see 24.02")).toEqual(["25.03", "25.04", "24.02"]);
+    expect(sectionRefs("2,000 points, 25.03 alone")).toEqual([]);
+  });
+});
+
 describe("linkedSectionIds", () => {
   it("follows a section 25 rule's reference to the section's own chunk", () => {
-    expect(linkedSectionIds([fill], headings, new Set([fill.id]))).toEqual([battleSize.id]);
+    expect(linkedSectionIds(fill, headings, new Set([fill.id]))).toEqual([battleSize.id]);
   });
 
-  it("adds a subsection's section, and finds a referenced section in the PDF's Core Rules", () => {
-    expect(linkedSectionIds([enhancements, attach], headings, new Set([enhancements.id, attach.id])))
-      .toEqual([fill.id, forming.id]);
+  it("adds a subsection's section", () => {
+    expect(linkedSectionIds(enhancements, headings, new Set([enhancements.id]))).toEqual([fill.id]);
+  });
+
+  it("finds a referenced section in the PDF's Core Rules, with the chunk that carries it on, unless kept to section 25", () => {
+    expect(linkedSectionIds(attach, headings, new Set([attach.id, fill.id]))).toEqual([forming.id, formingMore.id]);
+    expect(linkedSectionIds(attach, headings, new Set([attach.id, fill.id]), true)).toEqual([]);
   });
 
   it("skips what the sources have already and the PDF's own references", () => {
-    expect(linkedSectionIds([fill, faq], headings, new Set([fill.id, faq.id, battleSize.id]))).toEqual([]);
-    expect(linkedSectionIds([coherency], headings, new Set([coherency.id]))).toEqual([]);
+    expect(linkedSectionIds(fill, headings, new Set([fill.id, battleSize.id]))).toEqual([]);
+    expect(linkedSectionIds(coherency, headings, new Set([coherency.id]))).toEqual([]);
   });
 
   it("names nothing for a reference to a section it doesn't know", () => {
     const odd = app(10, "25.05 Something New", "See the table (26.01).");
-    expect(linkedSectionIds([odd], headings, new Set([odd.id]))).toEqual([]);
+    expect(linkedSectionIds(odd, headings, new Set([odd.id]))).toEqual([]);
   });
 });
 
@@ -65,6 +77,15 @@ describe("retrieve with section 25", () => {
     const { store, search } = setup([enhancements.id]);
     const ids = (await retrieve("How many enhancements can I take in a list?", search, store)).sources.map((s) => s.chunkId);
     expect(ids).toEqual([enhancements.id, fill.id, battleSize.id]);
+  });
+
+  it("puts links within section 25 first, so references into the PDF can't crowd out the table", async () => {
+    const { store, search } = setup([enhancements.id, attach.id, faq.id]);
+    const ids = (await retrieve("How many enhancements can I take?", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).toContain(battleSize.id);
+    expect(ids).toContain(fill.id);
+    expect(ids).toContain(forming.id); // the one place left
+    expect(ids).not.toContain(formingMore.id);
   });
 
   it(`adds at most ${MAX_LINKED_SECTIONS} sections`, async () => {
