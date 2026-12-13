@@ -14,6 +14,8 @@ export interface Expect {
   heading?: RegExp;
   /** A rule name the row should mention (a few words, never quoted rules text). */
   mentions?: RegExp;
+  /** Rows like this for at least this many armies, not just one. */
+  armies?: number;
 }
 
 export interface ChangeEval {
@@ -52,6 +54,31 @@ export const CHANGE_EVALS: ChangeEval[] = [
   { name: "a rules question", question: "Can Orks fire overwatch after a charge?", change: false },
   { name: "a rules question that names data", question: "Where is the data on a datasheet for Lone Operative?", change: false },
   { name: "another rules question", question: "How does Deep Strike work?", change: false },
+
+  // Points: the Munitorum Field Manual's marked changes (indexing/officialPoints.ts).
+  {
+    name: "points for one army, December 2026: Necrons' Chronomancer down 10",
+    question: "What were the points changes for Necrons?",
+    change: true,
+    logVersion: "v1.7",
+    armies: ["necrons"],
+    include: [{ source: "official-log", faction: "necrons", heading: /^Points$/, mentions: /CHRONOMANCER: 60 pts \(down 10\)/ }],
+  },
+  {
+    name: "points for a character in a chapter, December 2026: Logan Grimnar up 20",
+    question: "Did Logan Grimnar go up in points?",
+    change: true,
+    logVersion: "v1.7",
+    armies: ["space-wolves", "space-marines"],
+    include: [{ source: "official-log", faction: "space-wolves", heading: /^Points$/, mentions: /LOGAN GRIMNAR: 170 pts \(up 20\)/ }],
+  },
+  {
+    name: "an overview includes points changes for most armies",
+    question: "What are the biggest changes in the balance update?",
+    change: true,
+    logVersion: "v1.7",
+    include: [{ source: "official-log", heading: /^Points$/, armies: 15 }],
+  },
 
   // Overviews.
   {
@@ -151,14 +178,18 @@ export function checkChangeEval(c: ChangeEval, ctx: ChangeContext | null): strin
     }
   }
   for (const e of c.include ?? []) {
-    const hit = rows.some(
+    const hits = rows.filter(
       (r) =>
         (e.source === undefined || r.source === e.source) &&
         (e.faction === undefined || r.faction === e.faction) &&
         (!e.heading || e.heading.test(r.heading ?? "")) &&
         (!e.mentions || e.mentions.test(`${r.added} ${r.removed}`)),
     );
-    if (!hit) fails.push(`missing ${JSON.stringify({ source: e.source, faction: e.faction, heading: e.heading?.source, mentions: e.mentions?.source })}`);
+    const want = JSON.stringify({ source: e.source, faction: e.faction, heading: e.heading?.source, mentions: e.mentions?.source });
+    if (!hits.length) fails.push(`missing ${want}`);
+    else if (e.armies && new Set(hits.map((r) => r.faction)).size < e.armies) {
+      fails.push(`${want} for ${new Set(hits.map((r) => r.faction)).size} armies, wanted at least ${e.armies}`);
+    }
   }
   return fails;
 }

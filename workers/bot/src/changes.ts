@@ -131,6 +131,25 @@ function mentionScorer(words: string[]): (row: ChangeRow) => number {
   };
 }
 
+/** Most armies a question's own words may point to before it counts as a general question ("Stealth"). */
+const MAX_INFERRED_ARMIES = 2;
+
+/**
+ * The armies whose changes mention every one of the question's words (a unit or character name), and their main
+ * armies, when there are only one or two; otherwise none.
+ */
+export function armiesNamedBy(rows: ChangeRow[], words: string[]): Set<string> {
+  if (!words.length) return new Set();
+  const score = mentionScorer(words);
+  const found = new Set(rows.filter((r) => r.faction && score(r) === words.length).map((r) => r.faction!));
+  if (!found.size || found.size > MAX_INFERRED_ARMIES) return new Set();
+  for (const k of [...found]) {
+    const parent = FACTION_BY_KEY.get(k)?.parent;
+    if (parent) found.add(parent);
+  }
+  return found;
+}
+
 /** FAQs answer questions about rules; they change less than errata do, so an overview gives them the least room. */
 export function isFaq(row: Pick<ChangeRow, "heading">): boolean {
   return /\bFAQs?\b|\bfrequently asked\b/i.test(row.heading ?? "");
@@ -295,9 +314,12 @@ export async function changeSourcesFor(question: string, store: ChangeStore, glo
   const official = [status.latestLog?.released, status.latestDocuments?.released].filter((d): d is string => !!d).sort().at(-1);
   const anchor = official ?? status.latestArticles.find((a) => a.published)?.published ?? (status.latestArticles.length ? today : null);
   if (!anchor) return { sources: [], rows: [], status: { ...status, today } };
-  const armies = questionFactions(question, glossary);
+  let armies = questionFactions(question, glossary);
+  const words = keywords(question);
   const rows = await store.ruleChanges(daysBefore(anchor, UPDATE_WINDOW_DAYS), [...armies]);
-  const picked = pickChanges(rows, armies, keywords(question));
+  // "Did Logan Grimnar go up?" names no army the glossary knows, but the changes do: read it as about that army.
+  if (!armies.size) armies = armiesNamedBy(rows, words);
+  const picked = pickChanges(rows, armies, words);
   return { sources: picked.map((p, i) => changeSource(p, `C${i + 1}`)), rows: picked.map((p) => p.row), status: { ...status, today } };
 }
 

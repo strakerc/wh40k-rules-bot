@@ -9,6 +9,7 @@ import { checkCommunity, communitySummary, restCommunityStore } from "./communit
 import { changelogSummary, updateChangelog } from "./changelog";
 import { articlesSummary, checkUpdateArticles } from "./updateArticles";
 import { checkUpdateLog, logSummary } from "./updateLog";
+import { checkOfficialPoints, pointsSummary } from "./officialPoints";
 import { dailyCapFrom, restLedger } from "./embeddingBudget";
 import { runIndexing, summary } from "./run";
 import { CATEGORY as WP_CATEGORY } from "./wahapedia";
@@ -95,6 +96,13 @@ try {
   changelog += logSummary(await checkUpdateLog(query, { log: (line) => console.log(oneLine(line)) }));
 } catch (err) {
   warn(`Official update log check failed: ${err instanceof Error ? err.message : String(err)}`);
+}
+try {
+  const r = await checkOfficialPoints(query, { log: (line) => console.log(oneLine(line)) });
+  changelog += pointsSummary(r);
+  for (const f of r.failed) warn(`Official points page failed: ${f}`);
+} catch (err) {
+  warn(`Official points check failed: ${err instanceof Error ? err.message : String(err)}`);
 }
 try {
   const r = await checkUpdateArticles(query, { log: (line) => console.log(oneLine(line)) });
