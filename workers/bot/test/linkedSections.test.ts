@@ -1,7 +1,7 @@
 // "How many enhancements can I take?" embeds close to section 25.04's enhancement rules, not the 25.03 battle size table
 // that holds the limit. A section 25 rule that points at another section brings that section in.
 import { describe, expect, it } from "vitest";
-import { linkedSectionIds, MAX_LINKED_SECTIONS, retrieve, sectionRefs } from "../src/retrieve";
+import { linkedSectionIds, MAX_LINKED_CHUNKS, retrieve, sectionRefs } from "../src/retrieve";
 import { APP_ONLY_CORE_RULES_DOC } from "../src/store";
 import { chunk, FakeSearch, MemoryStore } from "./fakes";
 
@@ -32,20 +32,21 @@ describe("sectionRefs", () => {
     expect(sectionRefs("2,000 points, 25.03 alone")).toEqual([]);
     expect(sectionRefs("(see 25.02–25.04)")).toEqual(["25.02", "25.03", "25.04"]);
     expect(sectionRefs("(19.01-20.02)")).toEqual(["19.01", "20.02"]); // across chapters: just the two ends
+    expect(sectionRefs("Updated (15.06.2025), costs (12.505); see 25.03.")).toEqual(["25.03"]);
   });
 });
 
 describe("linkedSectionIds", () => {
   it("follows a section 25 rule's reference to the section's own chunk", () => {
-    expect(linkedSectionIds(fill, headings, new Set([fill.id]))).toEqual([battleSize.id]);
+    expect(linkedSectionIds(fill, headings, new Set([fill.id]))).toEqual([[battleSize.id]]);
   });
 
   it("adds a subsection's section", () => {
-    expect(linkedSectionIds(enhancements, headings, new Set([enhancements.id]))).toEqual([fill.id]);
+    expect(linkedSectionIds(enhancements, headings, new Set([enhancements.id]))).toEqual([[fill.id]]);
   });
 
   it("finds a referenced section in the PDF's Core Rules, with the chunk that carries it on, unless kept to section 25", () => {
-    expect(linkedSectionIds(attach, headings, new Set([attach.id, fill.id]))).toEqual([forming.id, formingMore.id]);
+    expect(linkedSectionIds(attach, headings, new Set([attach.id, fill.id]))).toEqual([[forming.id, formingMore.id]]);
     expect(linkedSectionIds(attach, headings, new Set([attach.id, fill.id]), true)).toEqual([]);
   });
 
@@ -84,19 +85,25 @@ describe("retrieve with section 25", () => {
   it("puts links within section 25 first, so references into the PDF can't crowd out the table", async () => {
     const { store, search } = setup([enhancements.id, attach.id, faq.id]);
     const ids = (await retrieve("How many enhancements can I take?", search, store)).sources.map((s) => s.chunkId);
-    expect(ids).toContain(battleSize.id);
-    expect(ids).toContain(fill.id);
-    expect(ids).toContain(forming.id); // the one place left
-    expect(ids).not.toContain(formingMore.id);
+    expect(ids).toEqual(expect.arrayContaining([fill.id, battleSize.id, forming.id, formingMore.id]));
   });
 
-  it(`adds at most ${MAX_LINKED_SECTIONS} sections`, async () => {
-    const extra = Array.from({ length: 5 }, (_, i) => app(20 + i, `25.0${i + 5} Extra ${i}`, `x (25.1${i}).`));
-    const targets = Array.from({ length: 5 }, (_, i) => app(30 + i, `25.1${i} Target ${i}`, "t"));
+  it("adds whole sections only, and none past the limit", async () => {
+    const { store, search } = setup([attach.id, enhancements.id]);
+    const more = chunk("core:v:70:4", { heading: "19.01 Forming Attached Units", text: "…and more." });
+    store.chunks.set(more.id, more);
+    const ids = (await retrieve("Can my leader join?", search, store)).sources.map((s) => s.chunkId);
+    // 25.04 and its 25.03 table first; then the three-chunk 19.01 doesn't fit in what's left, so none of it comes.
+    expect(ids).toEqual([attach.id, enhancements.id, fill.id, battleSize.id]);
+  });
+
+  it(`adds at most ${MAX_LINKED_CHUNKS} chunks`, async () => {
+    const extra = Array.from({ length: 6 }, (_, i) => app(20 + i, `25.0${i + 5} Extra ${i}`, `x (25.1${i}).`));
+    const targets = Array.from({ length: 6 }, (_, i) => app(30 + i, `25.1${i} Target ${i}`, "t"));
     const { store, search } = setup(extra.map((c) => c.id));
     for (const c of [...extra, ...targets]) store.chunks.set(c.id, c);
     const ids = (await retrieve("anything", search, store)).sources.map((s) => s.chunkId);
-    expect(ids.filter((id) => targets.some((t) => t.id === id))).toHaveLength(MAX_LINKED_SECTIONS);
+    expect(ids.filter((id) => targets.some((t) => t.id === id))).toHaveLength(MAX_LINKED_CHUNKS);
   });
 
   it("still answers when the heading lookup fails", async () => {
