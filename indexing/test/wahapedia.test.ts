@@ -1,10 +1,11 @@
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { bodySize, chunkPages } from "../../workers/ingest/src/chunk";
 import {
-  EXPORT_FILES, buildFactionDocs, errataIso, fromMarkdown, htmlToLines, missionPages, parseCsv, parseMissionPage, slugify, toMarkdown,
+  CORE_RULES_URL, EXPORT_FILES, buildFactionDocs, coreRulesPage, errataIso, fromMarkdown, htmlToLines, missionPages, parseCoreRulesPage, parseCsv,
+  parseMissionPage, slugify, toMarkdown,
   versionFor, type Export,
 } from "../wahapedia";
 import { docLoader, docPath, reconcile, syncWahapedia, type Manifest, type WahaStore } from "../wahapediaSync";
@@ -173,6 +174,58 @@ describe("parseMissionPage", () => {
   });
 });
 
+// Made-up text in the layout of Wahapedia's Core Rules page: an official section (skipped), then the app-only ones.
+const coreHtml = `<html><body><h1>Core Rules</h1><div>Contents 24 Core Abilities 25 Muster Armies</div>
+  <h2 id="Core-Abilities" class="outline_header">Core Abilities <div class="h_number_red">24</div></h2><div>Official PDF text.</div>
+  <a name="Muster-Armies"></a><h2 id="Muster-Armies" class="outline_header">Muster Armies <div class="h_number_red">25</div></h2><p class="legend">Build an army.</p>
+  <div class="Columns2"><h3 id="Pick-Size">Pick Size <span class="h_number">25.03</span></h3>Pick a size.<br><br>
+  <div><table><tbody><tr><td><table class="customTable"><tbody>
+    <tr><td>SIZE</td><td>Points</td><td>Shiny&shy;Thing Cap</td></tr>
+    <tr><td><b>SMALL</b></td><td>500</td><td>1</td></tr><tr><td><b>BIG</b></td><td>900</td><td>5</td></tr>
+  </tbody></table></td></tr></tbody></table></div><br>* A footnote.
+  <h3 id="Fill-Roster">Fill Roster <span class="h_number">25.04</span></h3>Fill it.<ul><li>Not past the cap (<a href="#Pick-Size">25.03</a>).</li></ul>
+  <div class="faqErrataSpoiler"><div class="faqErrataHead"><h3>FAQ</h3><div><span class="FaqErrataToggleText">Show</span></div></div><div class="faqErrataSpoilerBody">
+    <div class="faq"><table><tr class="faq_Q_line"><td class="faq_Q">Q:</td><td><i>Can I have <b><span class="tt">two</span></b>?</i></td></tr><tr><td class="faq_A">A:</td><td><div>No.</div></td></tr></tbody></table></div></div></div>
+  <h3 id="Pick-Shiny">Pick Shiny Things</h3>One per unit.</div>
+  <script>var x = "<h3>nope</h3>";</script>
+  <!--noindex--><div class="tooltip_templates"><h3>hidden</h3>hidden text</div></body></html>`;
+
+describe("parseCoreRulesPage", () => {
+  const doc = parseCoreRulesPage(CORE_RULES_URL, coreHtml)!;
+  const md = toMarkdown(doc);
+
+  it("reads only the app-only sections, with section numbers in the headings", () => {
+    expect(doc).toMatchObject({ objectId: "wp::rules::core-rules-app-only", path: "rules/core-rules-app-only.md", url: CORE_RULES_URL });
+    expect(md).toContain("### 25 Muster Armies\nBuild an army.\n### 25.03 Pick Size\nPick a size.");
+    expect(md).toContain("### 25.04 Fill Roster\nFill it.\n• Not past the cap (25.03).");
+    for (const gone of ["Official PDF text", "Contents", "Show", "nope", "hidden"]) expect(md).not.toContain(gone);
+  });
+
+  it("writes each table row with its column names, so a number is never read out of context", () => {
+    expect(md).toContain("SMALL: Points 500, ShinyThing Cap 1\nBIG: Points 900, ShinyThing Cap 5\n* A footnote.");
+  });
+
+  it("files the FAQ and unnumbered steps under the numbered section before them", () => {
+    expect(md).toContain("### 25.04 Fill Roster: FAQ\nQ: Can I have two?\nA: No.");
+    expect(md).toContain("### 25.04 Fill Roster: Pick Shiny Things\nOne per unit.");
+  });
+
+  it("chunks one section at a time, with the numbered heading as the citation section", () => {
+    const page = { page: 1, lines: doc.lines };
+    const { chunks } = chunkPages(doc.objectId, "v1", [page], bodySize([page]), null);
+    expect(chunks.map((c) => c.heading)).toEqual(["25 Muster Armies", "25.03 Pick Size", "25.04 Fill Roster", "25.04 Fill Roster: FAQ", "25.04 Fill Roster: Pick Shiny Things"]);
+  });
+
+  it("gives nothing when the page no longer has the sections", () => {
+    expect(parseCoreRulesPage(CORE_RULES_URL, coreHtml.replace(/Muster-Armies/g, "Renamed"))).toBeNull();
+  });
+
+  it("finds the page in the site map, or falls back to its address", () => {
+    expect(coreRulesPage(`<urlset><url><loc>${R}/the-rules/core-rules</loc><lastmod>c</lastmod></url></urlset>`)).toEqual({ url: CORE_RULES_URL, lastmod: "c" });
+    expect(coreRulesPage("<urlset></urlset>")).toEqual({ url: CORE_RULES_URL, lastmod: null });
+  });
+});
+
 // Enough faction documents to pass the "export looks complete" check.
 const bigExport = () => {
   const rows = Array.from({ length: 220 }, (_, i) => [`U${i}`, `Unit ${i}`, "XX", "1", "", "", "", "", "false", "false", "", "", "", "", `${R}/factions/test-marines/Unit-${i}`]);
@@ -185,8 +238,9 @@ function fakeSite(f: Record<string, string>, update = "2026-11-23 01:43:36") {
   const requests: string[] = [];
   const site: Record<string, string> = {
     [`${R}/Last_update.csv`]: csv("last_update", [[update]]),
-    [`${R}/SiteMap.xml`]: `<urlset><url><loc>${R}/the-rules/mission-deck-2026-27</loc><lastmod>2026-11-13</lastmod></url></urlset>`,
+    [`${R}/SiteMap.xml`]: `<urlset><url><loc>${R}/the-rules/mission-deck-2026-27</loc><lastmod>2026-11-13</lastmod></url><url><loc>${R}/the-rules/core-rules</loc><lastmod>2026-11-14</lastmod></url></urlset>`,
     [`${R}/the-rules/mission-deck-2026-27/`]: missionHtml,
+    [`${R}/the-rules/core-rules/`]: coreHtml,
     ...Object.fromEntries(Object.entries(f).map(([k, v]) => [`${R}/${k}.csv`, v])),
   };
   const get = (async (url: string, init?: RequestInit) => {
@@ -206,13 +260,14 @@ describe("syncWahapedia", () => {
     const site = fakeSite(bigExport());
     const t0 = new Date("2026-11-28T03:00:00Z");
     const first = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => t0 });
-    expect(first.report).toMatchObject({ factions: "refreshed", missions: "refreshed", warnings: [] });
+    expect(first.report).toMatchObject({ factions: "refreshed", missions: "refreshed", coreRules: "refreshed", warnings: [] });
+    expect(first.manifest.docs["wp::rules::core-rules-app-only"]).toMatchObject({ path: "rules/core-rules-app-only.md", url: CORE_RULES_URL });
     expect(first.report.added.length).toBe(Object.keys(first.manifest.docs).length);
     const entry = first.manifest.docs["wp::unit::U5"]!;
     expect(entry).toMatchObject({ path: "test-marines/units/unit-5-u5.md", firstSeen: "2026-11-28", errataDate: "2026-10-14" });
     const md = await readFile(docPath(dir, entry.path), "utf8");
     expect(versionFor(md)).toBe(entry.file);
-    const fileCount = Object.keys(EXPORT_FILES).length + 3; // the export, Last_update, the site map and the mission page
+    const fileCount = Object.keys(EXPORT_FILES).length + 4; // the export, Last_update, the site map, the mission page and the Core Rules
     expect(site.requests.length).toBe(fileCount);
 
     // Within the day: no requests at all.
@@ -222,8 +277,22 @@ describe("syncWahapedia", () => {
 
     // Next day, same export date and site map: two requests, nothing changed.
     const next = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-29T09:00:00Z") });
-    expect(next.report).toMatchObject({ factions: "unchanged", missions: "unchanged", added: [], changed: [], removed: [] });
+    expect(next.report).toMatchObject({ factions: "unchanged", missions: "unchanged", coreRules: "unchanged", added: [], changed: [], removed: [] });
     expect(site.requests.length).toBe(fileCount + 2);
+  });
+
+  it("reads the Core Rules straight away for a manifest from before they were read, keeping the other documents", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const site = fakeSite(bigExport());
+    const first = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    const docs = Object.fromEntries(Object.entries(first.manifest.docs).filter(([id]) => !id.startsWith("wp::rules::")));
+    const old = { ...first.manifest, docs } as Partial<Manifest>;
+    delete old.coreRules;
+    await writeFile(join(dir, "manifest.json"), JSON.stringify(old));
+
+    const res = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T09:00:00Z") });
+    expect(res.report).toMatchObject({ skipped: false, factions: "unchanged", missions: "unchanged", coreRules: "refreshed", added: ["Wahapedia: Core Rules - Muster Armies (app-only sections)"], removed: [] });
+    expect(Object.keys(res.manifest.docs).length).toBe(Object.keys(first.manifest.docs).length);
   });
 
   it("records changes and removals, and keeps the old documents when the export looks broken", async () => {
@@ -301,7 +370,7 @@ function memoryStore(rows: Awaited<ReturnType<WahaStore["rows"]>> = []) {
 }
 
 const manifest = (ids: string[]): Manifest => ({
-  exportUpdate: null, exportCheckedAt: null, missions: null, checkedAt: null,
+  exportUpdate: null, exportCheckedAt: null, missions: null, coreRules: null, checkedAt: null,
   docs: Object.fromEntries(ids.map((id) => [id, { title: id, url: "u", path: `${id.replace(/:/g, "-")}.md`, file: `f-${id}`, sha256: "s", firstSeen: "2026-11-28", errataDate: null }])),
 });
 const row = (id: string, file = `f-${id}`, removed: string | null = null) => ({ object_id: id, file, title: id, url: "u", last_updated: "2026-11-28", removed_at: removed });

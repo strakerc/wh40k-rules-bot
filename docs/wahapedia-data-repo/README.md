@@ -1,6 +1,6 @@
 # wh40k-rules-data (private)
 
-Faction rules, detachments, stratagems, enhancements, datasheets and the mission deck for Warhammer 40,000 11th edition, from [Wahapedia](https://wahapedia.ru/wh40k11ed/) (powered by Wahapedia's data export). This text reproduces Games Workshop's rules, so **keep this repository private**.
+Faction rules, detachments, stratagems, enhancements, datasheets, the mission deck and the app-only Core Rules sections (Muster Armies) for Warhammer 40,000 11th edition, from [Wahapedia](https://wahapedia.ru/wh40k11ed/) (powered by Wahapedia's data export). This text reproduces Games Workshop's rules, so **keep this repository private**.
 
 The [wh40k-rules-bot](https://github.com/strakerc/wh40k-rules-bot) Discord bot searches it alongside the official Games Workshop downloads. Official documents always win where they disagree.
 

@@ -71,6 +71,12 @@ describe("reading shorthand", () => {
       .toContain("Transhuman (an ability where, if the attack's Strength is greater than the target's Toughness, subtract 1 from the Wound roll");
   });
 
+  it("reads army sizes and the Enhancement mix-up a member used", () => {
+    const text = Glossary.builtin.expand("how many enchantments can I take in a 2k army").text;
+    expect(text).toContain("enchantments (Enhancement (a common mix-up))");
+    expect(text).toContain("2k (2,000 points (the Strike Force battle size))");
+  });
+
   it("treats a plural as the same term, but not an acronym's own S", async () => {
     const { termForms } = await import("../src/glossary");
     expect(termForms("PBs")).toContain("pb");
