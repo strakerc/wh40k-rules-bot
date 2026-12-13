@@ -290,8 +290,8 @@ function ownSections(headings: HeadingRef[]): Map<string, OwnSection[]> {
 
 /**
  * The sections one section 25 chunk refers to, and the section it is part of when it is a subsection, each as its
- * chunk ids: from the same document when it has the section, else from the PDF's Core Rules (unless sameDocOnly). A
- * section some of whose chunks are in `have` already is left out.
+ * chunk ids not in `have` yet (the rest of a section the search found part of, too): from the same document when it
+ * has the section, else from the PDF's Core Rules (unless sameDocOnly).
  */
 export function linkedSectionIds(
   c: Pick<ChunkRow, "doc_id" | "heading" | "text">, headings: HeadingRef[], have: ReadonlySet<string>, sameDocOnly = false,
@@ -302,10 +302,11 @@ export function linkedSectionIds(
   const add = (n: string) => {
     const list = own.get(n);
     const section = list?.find((x) => x.doc_id === c.doc_id) ?? (sameDocOnly ? undefined : list?.[0]);
-    if (section && !section.ids.some((id) => have.has(id)) && !out.some((ids) => ids[0] === section.ids[0])) out.push(section.ids);
+    const ids = section?.ids.filter((id) => !have.has(id) && !out.some((o) => o.includes(id))) ?? [];
+    if (ids.length) out.push(ids);
   };
   const n = sectionNumber(cleanHeading(c.heading));
-  if (n) add(n); // for a section's own chunk, that is itself: already in `have`
+  if (n) add(n); // for a section's own chunk, the chunks that carry it on
   for (const ref of sectionRefs(c.text)) add(ref);
   return out;
 }
@@ -341,9 +342,10 @@ async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: S
   try {
     for (const pass of [true, false]) {
       sameDocOnly = pass;
-      // The second pass also looks at what the first added one link away, so a section 25 rule it reached can point
-      // into the PDF.
-      const from = pass ? found : [...found, ...linked.filter((c) => depthOf.get(c.id) === 1)];
+      // The second pass also looks at what the first added one link from a found chunk (whichever way it was reached
+      // first), so a section 25 rule it reached can point into the PDF.
+      const direct = new Set(found.flatMap((c) => linkedSectionIds(c, headings, new Set(), true).flat()));
+      const from = pass ? found : [...found, ...linked.filter((c) => direct.has(c.id))];
       for (const c of from) {
         if (linked.length >= MAX_LINKED_CHUNKS) break;
         await follow(c, depthOf.has(c.id) ? 2 : 1);

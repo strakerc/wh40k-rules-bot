@@ -55,6 +55,13 @@ describe("linkedSectionIds", () => {
     expect(linkedSectionIds(coherency, headings, new Set([coherency.id]))).toEqual([]);
   });
 
+  it("adds the rest of a section the search found part of", () => {
+    expect(linkedSectionIds(fill, headings, new Set([fill.id, attach.id, formingMore.id]))).toEqual([[battleSize.id]]);
+    const two = app(1, "25.03 Select Battle Size", "head"), rest = app(2, "25.03 Select Battle Size", "rows");
+    const hs = [two, rest].map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id }));
+    expect(linkedSectionIds(rest, hs, new Set([rest.id]))).toEqual([[two.id]]);
+  });
+
   it("names nothing for a reference to a section it doesn't know", () => {
     const odd = app(10, "25.05 Something New", "See the table (26.01).");
     expect(linkedSectionIds(odd, headings, new Set([odd.id]))).toEqual([]);

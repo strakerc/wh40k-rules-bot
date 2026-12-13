@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildUserMessage, SYSTEM_PROMPT } from "../src/answer";
 import { classifyChunk, ruleTerms, termMatches } from "../src/authority";
 import { MAX_EXTRA_AMENDMENTS, RULES_TOP_K, retrieve } from "../src/retrieve";
@@ -266,6 +266,27 @@ describe("d1Store amendment lookups (real SQLite)", () => {
     expect(both).toEqual(["15.08 Fire Overwatch 1CP", "25.03 Select Battle Size"]);
     add("core:v:1:1", "core", "15.09 Snap Shooting");
     expect(await store.coreRuleHeadings()).toHaveLength(2); // a whole scan is kept
+  });
+
+  it("keeps a Core Rules heading scan without section 25 for a minute only", async () => {
+    vi.useFakeTimers();
+    try {
+      const { d1, raw } = sqliteD1();
+      raw.exec(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at)
+                VALUES ('core', 'Core Rules', 'core', 'core-rules-and-key-downloads', 'v', 'x', '', '', 'now'),
+                       ('${APP_ONLY_CORE_RULES_DOC}', 'Wahapedia: Core Rules - Muster Armies (app-only sections)', 'a', 'wahapedia', 'v', 'x', '', '', 'now')`);
+      const add = (id: string, doc: string, heading: string) =>
+        raw.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, ?, 1, ?, 't', 'v')").run(id, doc, heading);
+      add("core:v:1:0", "core", "15.08 Fire Overwatch 1CP");
+      const store = d1Store(d1);
+      expect(await store.coreRuleHeadings()).toHaveLength(1);
+      add(`${APP_ONLY_CORE_RULES_DOC}:v:1:3`, APP_ONLY_CORE_RULES_DOC, "25.03 Select Battle Size"); // its chunks arrive
+      expect(await store.coreRuleHeadings()).toHaveLength(1);
+      vi.advanceTimersByTime(61_000);
+      expect((await store.coreRuleHeadings()).map((h) => h.heading)).toEqual(["25.03 Select Battle Size", "15.08 Fire Overwatch 1CP"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("scans the table once per cache period, not once per question", async () => {

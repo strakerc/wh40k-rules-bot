@@ -194,7 +194,13 @@ const MAX_AMENDMENT_CANDIDATES = 3000;
 export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
 const amendmentCache = new WeakMap<D1Database, { at: number; rows: Promise<ChunkRow[]> }>();
 type HeadingRow = { id: string; heading: string; doc_id: string; doc_version: string };
-const headingCache = new WeakMap<D1Database, { at: number; rows: Promise<HeadingRow[]> }>();
+const headingCache = new WeakMap<D1Database, { at: number; ttl: number; rows: Promise<HeadingRow[]> }>();
+/**
+ * How long a heading scan without section 25 is kept. Section 25 may be mid re-index (its new version set before its
+ * chunks arrive), which stillLive can't see, as no row is from it; or not indexed at all, when scanning for every
+ * question would be wasted.
+ */
+const PARTIAL_HEADINGS_MS = 60 * 1000;
 
 async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
   const { results } = await db
@@ -295,7 +301,7 @@ export function d1Store(db: D1Database): Store {
 
     async coreRuleHeadings() {
       const hit = headingCache.get(db);
-      if (hit && Date.now() - hit.at < AMENDMENT_CACHE_MS) {
+      if (hit && Date.now() - hit.at < hit.ttl) {
         const rows = await hit.rows;
         // The Core Rules re-issued since the scan: its chunk ids changed, so scan again.
         if (await stillLive(db, rows)) return rows;
@@ -312,18 +318,21 @@ export function d1Store(db: D1Database): Store {
                    AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
                    AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%')
                OR d.object_id = ?1)
-           ORDER BY c.id
+           ORDER BY d.object_id = ?1 DESC, c.id
            LIMIT 2000`,
         )
         .bind(APP_ONLY_CORE_RULES_DOC)
         .all<HeadingRow>()
         .then((r) => r.results);
-      const entry = { at: Date.now(), rows };
+      const entry = { at: Date.now(), ttl: AMENDMENT_CACHE_MS, rows };
       headingCache.set(db, entry);
       // A scan without the PDF Core Rules (mid re-index, say) isn't kept: the next question scans again. Section 25's rows
-      // alone don't count, and stillLive can't tell, since it only checks the documents the rows came from.
-      const hasPdf = (r: HeadingRow[]) => r.some((x) => x.doc_id !== APP_ONLY_CORE_RULES_DOC);
-      rows.then((r) => { if (!hasPdf(r) && headingCache.get(db) === entry) headingCache.delete(db); },
+      // alone don't count, and stillLive can't tell, since it only checks the documents the rows came from. One without
+      // section 25 is kept only briefly.
+      rows.then((r) => {
+        if (!r.some((x) => x.doc_id !== APP_ONLY_CORE_RULES_DOC)) { if (headingCache.get(db) === entry) headingCache.delete(db); }
+        else if (!r.some((x) => x.doc_id === APP_ONLY_CORE_RULES_DOC)) entry.ttl = PARTIAL_HEADINGS_MS;
+      },
         () => { if (headingCache.get(db) === entry) headingCache.delete(db); });
       return rows;
     },
