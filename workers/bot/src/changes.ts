@@ -47,7 +47,7 @@ export const UPDATE_WINDOW_DAYS = 21;
 /** Most change text sent to Claude for one question. */
 export const MAX_CHANGE_CHARS = 32_000;
 /** Most change sources for one question. */
-export const MAX_CHANGE_SOURCES = 60;
+export const MAX_CHANGE_SOURCES = 80;
 /** Per source: core and general changes get more room than one army's in an overview. */
 const GENERAL_CHARS = 1_000;
 /**
@@ -57,6 +57,8 @@ const GENERAL_CHARS = 1_000;
 export const OFFICIAL_CHARS = 1_200;
 const ARMY_CHARS = 900;
 const OVERVIEW_ARMY_CHARS = 450;
+/** An army's points changes in an overview: the header and its two or three biggest moves. */
+const OVERVIEW_POINTS_CHARS = 300;
 
 const CHANGE_QUESTION = new RegExp(
   [
@@ -161,6 +163,11 @@ export function isFaq(row: Pick<ChangeRow, "heading">): boolean {
   return /\bFAQs?\b|\bfrequently asked\b/i.test(row.heading ?? "");
 }
 
+/** An army's points changes from the Munitorum Field Manual (indexing/officialPoints.ts, heading "Points"). */
+export function isPoints(row: Pick<ChangeRow, "heading" | "source">): boolean {
+  return row.source === "official-log" && row.heading === "Points";
+}
+
 /**
  * How much a change says about an update's biggest changes. First the sections of GW's own articles, which pick out
  * the headline changes (for the core rules, and for each army); then errata from the official log; then our
@@ -229,15 +236,24 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     const general = rows.filter((r) => !r.faction).sort(byRank);
     const byArmy = new Map<string, ChangeRow[]>();
     for (const r of rows) if (r.faction) byArmy.set(r.faction, [...(byArmy.get(r.faction) ?? []), r]);
-    for (const l of byArmy.values()) l.sort(byRank);
-    const turns: ChangeRow[] = [];
-    for (let i = 0; [...byArmy.values()].some((l) => l.length > i); i++) for (const l of byArmy.values()) if (l[i]) turns.push(l[i]!);
+    // Each army's first turn is its most telling rule change and the start of its points changes (biggest moves
+    // first), so an overview can say which way every army's points went; the rest follow in later turns.
+    const lists: ChangeRow[][] = [];
+    const turns: { row: ChangeRow; cap: number }[] = [];
+    for (const l of byArmy.values()) {
+      const rest = l.filter((r) => !isPoints(r)).sort(byRank);
+      const points = l.filter(isPoints);
+      if (rest[0]) turns.push({ row: rest[0], cap: OVERVIEW_ARMY_CHARS });
+      if (points[0]) turns.push({ row: points[0], cap: OVERVIEW_POINTS_CHARS });
+      lists.push([...rest.slice(1), ...points.slice(1)]);
+    }
+    for (let i = 0; lists.some((l) => l.length > i); i++) for (const l of lists) if (l[i]) turns.push({ row: l[i]!, cap: OVERVIEW_ARMY_CHARS });
     const relevant = rows.filter((r) => score(r) > 0).sort(byScore);
     ordered = [
       ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
       // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
       ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true, general: true })),
-      ...turns.map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
+      ...turns,
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
   }
@@ -250,8 +266,11 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     // Core and general changes take at most half an overview, so every army still gets its turn.
     if (general && generalTotal >= MAX_CHANGE_CHARS / 2) continue;
     seen.add(row.id);
-    const chars = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
-    if (chars < 150) break;
+    const room = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
+    if (room < 150) break;
+    // A short change takes only the room it needs, leaving the rest for other armies. (A comparison keeps its room:
+    // changeSource splits it between the added and removed text by share, not by length.)
+    const chars = row.source === "document" ? room : Math.min(room, row.added.length);
     out.push({ row, chars });
     total += chars;
     if (general) generalTotal += chars;

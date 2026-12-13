@@ -80,6 +80,23 @@ describe("pickChanges", () => {
     expect(picked.filter((p) => !p.row.faction).reduce((n, p) => n + p.chars, 0)).toBeLessThanOrEqual(MAX_CHANGE_CHARS / 2 + 1_200);
   });
 
+  it("gives every army's points a place in an overview's first round, after its top rule change", () => {
+    const armies = ["orks", "necrons", "tyranids"];
+    const rows = armies.flatMap((faction, i) => [
+      row({ id: 3000 + i, source: "official-log", faction, heading: "Codex – Errata", added: "e".repeat(900) }),
+      row({ id: 3100 + i, source: "official-log", faction, heading: "Codex – Errata", added: "f".repeat(900) }),
+      row({ id: 3200 + i, source: "official-log", faction, heading: "Points", added: "p".repeat(900) }),
+    ]);
+    const picked = pickChanges(rows, new Set(), []);
+    expect(picked.slice(0, 6).map((p) => p.row.heading)).toEqual(["Codex – Errata", "Points", "Codex – Errata", "Points", "Codex – Errata", "Points"]);
+    expect(picked[1]!.chars).toBeLessThan(picked[0]!.chars);
+  });
+
+  it("counts a short change at its own length, not its whole allowance", () => {
+    const picked = pickChanges([row({ id: 1, source: "official-log", faction: "orks", added: "Short." })], new Set(), []);
+    expect(picked[0]!.chars).toBe("Short.".length);
+  });
+
   it("matches the question's words whole, give or take a plural", () => {
     const rows = [row({ id: 1, faction: "orks", heading: "Core Stratagems – Errata", added: "a" }), row({ id: 2, faction: "necrons", heading: "Datasheets", added: "b" })];
     expect(pickChanges(rows, new Set(), ["stratagem"])[0]!.row.id).toBe(1);

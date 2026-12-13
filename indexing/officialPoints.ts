@@ -115,7 +115,9 @@ export function changeLines(changes: PointsChange[]): string[] {
     const key = `${c.detachment ?? ""}\u0000${c.item}`;
     byItem.set(key, [...(byItem.get(key) ?? []), c]);
   }
-  return [...byItem.values()].map((cs) => {
+  // Biggest moves first, so a clipped row (an overview) still names them.
+  const biggest = (cs: PointsChange[]) => Math.max(...cs.map((c) => Math.abs(c.delta)));
+  return [...byItem.values()].sort((a, b) => biggest(b) - biggest(a)).map((cs) => {
     const first = cs[0]!;
     const costs = cs.map((c) => {
       const where = [c.bracket ? `your ${c.bracket}` : null, c.models].filter(Boolean).join(", ");
@@ -126,7 +128,7 @@ export function changeLines(changes: PointsChange[]): string[] {
   });
 }
 
-/** Lines packed into rows of at most MAX_ROW_CHARS, each opening with what they are. */
+/** Lines (biggest moves first) packed into rows of at most MAX_ROW_CHARS, each opening with what they are. */
 export function pointsRows(version: string, lines: string[]): string[] {
   const head = `Points changes in Munitorum Field Manual ${version} (from the previous version):`;
   const rows: string[] = [];

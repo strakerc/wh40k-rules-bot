@@ -23,12 +23,12 @@ ${unit("TEST KNIGHTS", "▲▼", `${div("YOUR 1ST TO 2ND UNITS COST")}${div("3 m
 ${extra}<footer>Terms of Website Use</footer></body></html>`;
 
 describe("parsePointsPage", () => {
-  it("reads the version and every cost marked as changed, by unit, bracket, models and enhancement", () => {
+  it("reads the version and every cost marked as changed, by unit, bracket, models and enhancement, biggest moves first", () => {
     const p = parsePointsPage(page())!;
     expect(p.version).toBe("v1.7");
     expect(changeLines(p.changes)).toEqual([
-      "- Enhancement Grim Trinket (TEST DYNASTY): 20 pts (up 5)",
       "- TEST OVERLORD: 60 pts (down 10) for your 1st unit, 1 model; 70 pts (down 10) for your 2nd+ unit, 1 model",
+      "- Enhancement Grim Trinket (TEST DYNASTY): 20 pts (up 5)",
       "- TEST KNIGHTS: 115 pts (up 5) for your 1st to 2nd units, 3 models; 120 pts (down 5) for your 3rd+ unit, 3 models",
       "- TEST KNIGHTS, wargear per Test Shield: 10 pts (up 5)",
     ]);
@@ -36,7 +36,7 @@ describe("parsePointsPage", () => {
 
   it("gives a unit's cost to the unit even without a model count", () => {
     const p = parsePointsPage(page(unit("TEST TANK", "▼", `${div("YOUR UNIT COSTS")}${span("▼ (-15) 150 pts")}`)))!;
-    expect(changeLines(p.changes).at(-1)).toBe("- TEST TANK: 150 pts (down 15)");
+    expect(changeLines(p.changes)[0]).toBe("- TEST TANK: 150 pts (down 15)");
   });
 
   it("has no version on a page that isn't a points page", () => {

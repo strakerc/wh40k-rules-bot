@@ -81,7 +81,7 @@ export const CHANGE_EVALS: ChangeEval[] = [
     question: "What are the biggest changes in the balance update?",
     change: true,
     logVersion: "v1.7",
-    include: [{ source: "official-log", heading: /^Points$/, armies: 15 }],
+    include: [{ source: "official-log", heading: /^Points$/, armies: 20 }],
   },
 
   // Overviews.
@@ -89,7 +89,7 @@ export const CHANGE_EVALS: ChangeEval[] = [
     name: "overview: biggest changes cover the core rules first, then every army, FAQs last",
     question: "what are the biggest data slate changes?",
     change: true,
-    minArmies: 20,
+    minArmies: 25,
     ordered: true,
     include: [{ faction: null, source: "official-log", heading: /^Core Rules – Errata/ }, { faction: null, source: "article" }],
   },
@@ -98,7 +98,7 @@ export const CHANGE_EVALS: ChangeEval[] = [
     question: "What are the biggest changes in the December balance update?",
     change: true,
     logVersion: "v1.7",
-    minArmies: 20,
+    minArmies: 25,
     ordered: true,
     include: [
       { faction: null, source: "article", heading: /stealth/i },
