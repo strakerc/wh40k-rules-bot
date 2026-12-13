@@ -4,7 +4,7 @@
 // own list of points changes, so they go into rule_changes (source 'official-log', one or more rows per faction) for
 // "what changed?" questions, cited as the Munitorum Field Manual.
 //
-// Pages are read at most once every 20 hours, or after 3 when the update log has moved to a new version, one request
+// Pages are read at most once every 20 hours, or once after 3 when the update log moves to a new version, one request
 // a second, robots.txt honoured. Never embedded, never in this repo or its logs.
 
 import { createHash } from "node:crypto";
@@ -94,10 +94,11 @@ export function parsePointsPage(html: string): PointsPage | null {
     const prev = lines[i - 1] ?? "";
     const delta = Number(m[2]);
     const points = Number(m[3]);
-    if (MODELS.test(prev) && unit) {
-      changes.push({ item: unit, detachment: null, bracket, models: prev, delta, points });
-    } else if (wargear && unit) {
+    if (wargear && unit) {
       changes.push({ item: `${unit}, wargear ${prev}`, detachment: null, bracket: null, models: null, delta, points });
+    } else if (unit) {
+      // Units come after the detachments' enhancements: once one has begun, every cost is a unit's.
+      changes.push({ item: unit, detachment: null, bracket, models: MODELS.test(prev) ? prev : null, delta, points });
     } else {
       changes.push({ item: prev, detachment, bracket: null, models: null, delta, points });
     }
@@ -142,19 +143,23 @@ export function pointsRows(version: string, lines: string[]): string[] {
   return rows;
 }
 
-/** The faction pages the sitemap lists: "/necrons" → "necrons". */
-export function factionSlugs(sitemap: string): string[] {
+/** The army pages the sitemap lists, with their armies: "/necrons" or "/en/necrons" → "necrons". */
+export function factionPages(sitemap: string): { slug: string; faction: string }[] {
   const slugs = [...sitemap.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)]
     .map((m) => {
       try {
         const u = new URL(m[1]!);
-        return u.origin === SITE && /^\/[a-z0-9-]+\/?$/.test(u.pathname) ? u.pathname.replace(/\//g, "") : null;
+        const path = /^\/(?:en\/)?([a-z0-9-]+)\/?$/.exec(u.pathname);
+        return u.origin === SITE && path && path[1] !== "en" ? path[1]! : null;
       } catch {
         return null;
       }
     })
     .filter((s): s is string => !!s);
-  return [...new Set(slugs)].slice(0, MAX_PAGES);
+  return [...new Set(slugs)]
+    .map((slug) => ({ slug, faction: slugFaction(slug) }))
+    .filter((p): p is { slug: string; faction: string } => !!p.faction)
+    .slice(0, MAX_PAGES);
 }
 
 /** The army a page is for, by its slug: "imperial-agents" → "agents-of-the-imperium". */
@@ -182,11 +187,13 @@ export async function checkOfficialPoints(
   const [logVersion] = await query<{ version: string; released: string }>(
     "SELECT version, released FROM update_log_versions ORDER BY released DESC, fetched_at DESC LIMIT 1",
   );
-  const [last] = await query<{ version: string; fetched_at: string }>("SELECT version, fetched_at FROM points_pages ORDER BY fetched_at DESC LIMIT 1");
+  const [last] = await query<{ log_version: string | null; fetched_at: string }>(
+    "SELECT log_version, fetched_at FROM points_pages ORDER BY fetched_at DESC LIMIT 1",
+  );
   const age = last ? nowDate.getTime() - Date.parse(last.fetched_at) : Infinity;
-  // A new update log version usually means new points too: read again early, but at most every few hours, since the
-  // points pages may keep their own version when an update changes no points.
-  const newVersion = !!logVersion && !!last && logVersion.version !== last.version;
+  // A new update log version usually means new points too: read again after a few hours instead of 20, once per log
+  // version (the points pages may keep their own version when an update changes no points).
+  const newVersion = !!logVersion && !!last && logVersion.version !== last.log_version;
   if (age < (newVersion ? EARLY_HOURS : REFRESH_HOURS) * 3600_000) {
     return { pages: 0, changed: [], failed: [], skipped: `read in the last ${newVersion ? EARLY_HOURS : REFRESH_HOURS} hours` };
   }
@@ -202,10 +209,7 @@ export async function checkOfficialPoints(
   const sitemap = await get(SITEMAP_URL);
   if (sitemap.status !== 200) throw new Error(`sitemap returned HTTP ${sitemap.status}`);
   // Main armies before their chapters, so a chapter's page can leave out the main army's changes it repeats.
-  const slugs = factionSlugs(sitemap.body)
-    .map((slug) => ({ slug, faction: slugFaction(slug) }))
-    .filter((p): p is { slug: string; faction: string } => !!p.faction)
-    .sort((a, b) => Number(!!FACTIONS.find((x) => x.key === a.faction)?.parent) - Number(!!FACTIONS.find((x) => x.key === b.faction)?.parent));
+  const slugs = factionPages(sitemap.body).sort((a, b) => Number(!!FACTIONS.find((x) => x.key === a.faction)?.parent) - Number(!!FACTIONS.find((x) => x.key === b.faction)?.parent));
   const report: PointsReport = { pages: 0, changed: [], failed: [] };
   const seen = new Map<string, Set<string>>();
   for (const { slug, faction } of slugs) {
@@ -226,6 +230,8 @@ export async function checkOfficialPoints(
       const lines = changeLines(parsed.changes);
       const parent = FACTIONS.find((x) => x.key === faction)?.parent;
       const repeated = parent ? seen.get(parent) : undefined;
+      // Without its main army's page from this run, a chapter's own changes can't be told apart: keep its old rows.
+      if (parent && !repeated) throw new Error(`its main army's page (${parent}) was not read`);
       const own = repeated ? lines.filter((l) => !repeated.has(l)) : lines;
       seen.set(faction, new Set(lines));
       const rows = pointsRows(parsed.version, own);
@@ -235,7 +241,8 @@ export async function checkOfficialPoints(
         const ref = `${SITE}${path}#${parsed.version}`;
         const pending = `${ref}#pending`;
         const title = `Munitorum Field Manual ${parsed.version}`;
-        const released = logVersion?.version === parsed.version ? logVersion.released : now.slice(0, 10);
+        const [ofVersion] = await query<{ released: string }>("SELECT released FROM update_log_versions WHERE version = ?1", [parsed.version]);
+        const released = ofVersion?.released ?? now.slice(0, 10);
         // As in updateLog.ts: the new rows go in under a ref the bot never reads, then replace the old ones.
         await query("DELETE FROM rule_changes WHERE source = 'official-log' AND ref = ?1", [pending]);
         for (let i = 0; i < rows.length; i += ROWS_PER_INSERT) {
@@ -250,9 +257,9 @@ export async function checkOfficialPoints(
         opts.log?.(`Points ${parsed.version} ${slug}: ${own.length} changed unit(s) or enhancement(s)`);
       }
       await query(
-        `INSERT INTO points_pages (slug, version, hash, fetched_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (slug) DO UPDATE SET version = excluded.version, hash = excluded.hash, fetched_at = excluded.fetched_at`,
-        [slug, parsed.version, hash, now],
+        `INSERT INTO points_pages (slug, version, hash, log_version, fetched_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (slug) DO UPDATE SET version = excluded.version, hash = excluded.hash, log_version = excluded.log_version, fetched_at = excluded.fetched_at`,
+        [slug, parsed.version, hash, logVersion?.version ?? null, now],
       );
     } catch (err) {
       report.failed.push(`${slug}: ${err instanceof Error ? err.message : String(err)}`);

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { changeLines, checkOfficialPoints, factionSlugs, parsePointsPage, pointsRows, slugFaction, POINTS_HEADING, SITEMAP_URL } from "../officialPoints";
+import { changeLines, checkOfficialPoints, factionPages, parsePointsPage, pointsRows, slugFaction, POINTS_HEADING, SITEMAP_URL } from "../officialPoints";
 import { SITE } from "../updateLog";
 import { sqliteCf } from "./sqlite";
 
@@ -34,6 +34,11 @@ describe("parsePointsPage", () => {
     ]);
   });
 
+  it("gives a unit's cost to the unit even without a model count", () => {
+    const p = parsePointsPage(page(unit("TEST TANK", "▼", `${div("YOUR UNIT COSTS")}${span("▼ (-15) 150 pts")}`)))!;
+    expect(changeLines(p.changes).at(-1)).toBe("- TEST TANK: 150 pts (down 15)");
+  });
+
   it("has no version on a page that isn't a points page", () => {
     expect(parsePointsPage("<html><body><p>Not found</p></body></html>")).toBeNull();
   });
@@ -54,7 +59,9 @@ describe("faction pages", () => {
   it("come from the sitemap, on the site only", () => {
     const sm = `<urlset><url><loc>${SITE}/</loc></url><url><loc>${SITE}/necrons</loc></url><url><loc>${SITE}/imperial-agents</loc></url>
 <url><loc>https://evil.example/orks</loc></url><url><loc>${SITE}/en/necrons/updates</loc></url></urlset>`;
-    expect(factionSlugs(sm)).toEqual(["necrons", "imperial-agents"]);
+    expect(factionPages(sm)).toEqual([{ slug: "necrons", faction: "necrons" }, { slug: "imperial-agents", faction: "agents-of-the-imperium" }]);
+    const localized = `<urlset><url><loc>${SITE}/en</loc></url><url><loc>${SITE}/en/core-rules</loc></url><url><loc>${SITE}/en/orks</loc></url></urlset>`;
+    expect(factionPages(localized)).toEqual([{ slug: "orks", faction: "orks" }]);
   });
 
   it("map to armies", () => {
@@ -129,6 +136,17 @@ describe("checkOfficialPoints", () => {
     const next = fakeFetch({ necrons: page() });
     await checkOfficialPoints(cf.query, { fetch: next.f, sleep, now: new Date("2026-12-10T11:30:00Z") });
     expect(next.calls.length).toBeGreaterThan(0);
+    // Once per log version: the pages kept v1.7, and the next early read waits the full 20 hours.
+    const after = fakeFetch({ necrons: page() });
+    expect((await checkOfficialPoints(cf.query, { fetch: after.f, sleep, now: new Date("2026-12-10T15:00:00Z") })).skipped).toMatch(/20 hours/);
+  });
+
+  it("keeps a chapter's rows when its main army's page fails", async () => {
+    const cf = db();
+    const { f } = fakeFetch({ necrons: page(), "space-wolves": page(wolves) });
+    const r = await checkOfficialPoints(cf.query, { fetch: f, sleep, now: NOW });
+    expect(r.failed.sort()).toEqual(["space-marines: HTTP 404", "space-wolves: its main army's page (space-marines) was not read"]);
+    expect(cf.db.prepare("SELECT COUNT(*) AS n FROM rule_changes WHERE faction = 'space-wolves'").get()).toEqual({ n: 0 });
   });
 
   it("reports a page that fails without its text", async () => {

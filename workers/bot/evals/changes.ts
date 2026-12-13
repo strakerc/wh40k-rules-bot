@@ -49,6 +49,8 @@ export const CHANGE_EVALS: ChangeEval[] = [
   { name: "whats new, no apostrophe", question: "whats new for orks", change: true },
   { name: "a rules question that says what is new", question: "What is new to me: how does overwatch work with big guns?", change: false },
   { name: "a rules question about what's new in an edition", question: "What's new in 10th edition charging?", change: false },
+  { name: "what's new for an army", question: "What's new in Space Wolves?", change: true },
+  { name: "the main changes", question: "What are the main changes?", change: true },
   { name: "a rules question about key rule changes", question: "What are the key rule changes when a unit is Battle-shocked?", change: false },
   { name: "army changes", question: "What changed for Necrons?", change: true },
   { name: "nerfs", question: "Did Tyranids get nerfed?", change: true },

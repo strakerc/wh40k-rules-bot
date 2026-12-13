@@ -65,8 +65,8 @@ export function articleBody(html: string): string {
   return untilShare(end > 0 ? rest.slice(0, end) : rest.slice(0, 400_000));
 }
 
-/** The date line on another article's card, a whole element of its own: ">Mon 7 Dec 26<". */
-const CARD_DATE = />\s*(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{2}\s*</;
+/** The date line on another article's card, ending an element: ">Mon 7 Dec 26<" or ">Painting · Mon 7 Dec 26<". */
+const CARD_DATE = /[>·|–-]\s*(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{2}\s*</;
 
 const plain = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\bShare\b/gi, " ").replace(/\s+/g, " ").trim();
 

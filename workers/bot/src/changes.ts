@@ -60,8 +60,8 @@ const OVERVIEW_ARMY_CHARS = 450;
 
 const CHANGE_QUESTION = new RegExp(
   [
-    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|major|largest) (?:\\S+ ){0,3}changes(?! when| if)",
-    "what(?:s|'s|’s| is)? new(?: (?:for|with|after|since)\\b|\\s*\\??\\s*$)", "what(?:s|'s|’s| has| have)? changed",
+    "data[ -]?slates?", "balance (?:update|pass|changes?)", "(?:biggest|big|main|major|key|largest) (?:\\S+ ){0,3}changes(?! when| if)",
+    "what(?:s|'s|’s| is)? new(?: (?:for|with|after|since)\\b| in (?!\\d|the rules\\b|\\S+ edition\\b)|\\s*\\??\\s*$)", "what(?:s|'s|’s| has| have)? changed",
     "changes? (?:to|for|in) ", "changed (?:for|in|with)", "(?:nerfed|buffed)\\b", "(?:nerfs|buffs) (?:to|for|in)\\b",
     "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",
     "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
@@ -120,8 +120,8 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function mentionScorer(words: string[]): (row: ChangeRow) => number {
   // Whole words, give or take a plural: "stratagem" finds "Stratagems", "operatives" finds "Operative".
   const res = words.map((w) => {
-    const stem = w.length > 4 ? w.replace(/(?:es|s)$/, "") : w;
-    return new RegExp(`(?<![a-z])${escapeRe(stem)}(?:s|es)?(?![a-z])`, "i");
+    const forms = new Set([w, w.replace(/ies$/, "y"), w.replace(/y$/, "ies"), w.replace(/es$/, ""), w.replace(/s$/, "")].filter((f) => f.length > 3));
+    return new RegExp(`(?<![a-z])(?:${[...forms].map(escapeRe).join("|")})(?:s|es)?(?![a-z])`, "i");
   });
   const scores = new Map<number, number>();
   return (row) => {
@@ -145,6 +145,8 @@ const MAX_INFERRED_ARMIES = 2;
 export function armiesNamedBy(rows: ChangeRow[], words: string[]): Set<string> {
   if (!words.length) return new Set();
   const score = mentionScorer(words);
+  // A core change that mentions them too ("Overwatch") makes it a general question.
+  if (rows.some((r) => !r.faction && score(r) === words.length)) return new Set();
   const found = new Set(rows.filter((r) => r.faction && score(r) === words.length).map((r) => r.faction!));
   if (!found.size || found.size > MAX_INFERRED_ARMIES) return new Set();
   for (const k of [...found]) {
