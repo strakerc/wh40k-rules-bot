@@ -48,11 +48,13 @@ export interface Manifest {
   docs: Record<string, ManifestDoc>;
 }
 
-/** A page read as HTML: its address, its last-modified time in the site map, and when we last looked. */
+/** A page read as HTML: its address, its last-modified time in the site map, when we last looked and when we last read it. */
 export interface PageCheck {
   url: string;
   lastmod: string | null;
   checkedAt: string;
+  /** Missing in manifests from before it was recorded: the page is then read on the next check. */
+  readAt?: string;
 }
 
 export const emptyManifest = (): Manifest => ({ exportUpdate: null, exportCheckedAt: null, missions: null, coreRules: null, checkedAt: null, docs: {} });
@@ -237,13 +239,15 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       siteMap ??= page(`${ROOT}/SiteMap.xml`);
       const found = p.find(await siteMap);
       const prev = m[p.key];
-      if (opts.force || !prev || prev.url !== found.url || prev.lastmod !== found.lastmod || age(prev.checkedAt) >= FULL_REFRESH_MS) {
+      let readAt = prev?.readAt;
+      if (opts.force || !prev || prev.url !== found.url || prev.lastmod !== found.lastmod || age(readAt) >= FULL_REFRESH_MS) {
         const doc = p.parse(found.url, await page(`${found.url}/`));
-        if (!doc) throw new Error(`${found.url} doesn't have what we read from it`);
+        if (!doc) throw new Error(`${found.url} doesn't have the sections we read, or has far more than expected (has the page changed?)`);
         await applyGroup(dataDir, m, p.inGroup, [doc], today, report);
         report[p.key] = "refreshed";
+        readAt = at.toISOString();
       }
-      m[p.key] = { url: found.url, lastmod: found.lastmod, checkedAt: at.toISOString() };
+      m[p.key] = { url: found.url, lastmod: found.lastmod, checkedAt: at.toISOString(), ...(readAt ? { readAt } : {}) };
     } catch (err) {
       report[p.key] = "failed";
       report.warnings.push(`${p.label}: ${err instanceof Error ? err.message : String(err)}`);

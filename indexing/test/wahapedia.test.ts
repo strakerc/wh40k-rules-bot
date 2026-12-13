@@ -175,18 +175,20 @@ describe("parseMissionPage", () => {
 });
 
 // Made-up text in the layout of Wahapedia's Core Rules page: an official section (skipped), then the app-only ones.
-const coreHtml = `<html><body><h1>Core Rules</h1><div>Contents 24 Core Abilities 25 Muster Armies</div>
+const coreHtml = `<html><body><div class="tooltip_templates">top tips</div><h1>Core Rules</h1><div>Contents 24 Core Abilities 25 Muster Armies</div>
   <h2 id="Core-Abilities" class="outline_header">Core Abilities <div class="h_number_red">24</div></h2><div>Official PDF text.</div>
   <a name="Muster-Armies"></a><h2 id="Muster-Armies" class="outline_header">Muster Armies <div class="h_number_red">25</div></h2><p class="legend">Build an army.</p>
   <div class="Columns2"><h3 id="Pick-Size">Pick Size <span class="h_number">25.03</span></h3>Pick a size.<br><br>
   <div><table><tbody><tr><td><table class="customTable"><tbody>
     <tr><td>SIZE</td><td>Points</td><td>Shiny&shy;Thing Cap</td></tr>
     <tr><td><b>SMALL</b></td><td>500</td><td>1</td></tr><tr><td><b>BIG</b></td><td>900</td><td>5</td></tr>
-  </tbody></table></td></tr></tbody></table></div><br>* A footnote.
+  </tbody></table></td></tr></tbody></table></div><br>* A footnote.<p class="ShowFluff">Lore here.</p>
+  <!--noindex--><div class="ad"><h3>Advert</h3>Buy now</div><!--/noindex--><div>1</div>
   <h3 id="Fill-Roster">Fill Roster <span class="h_number">25.04</span></h3>Fill it.<ul><li>Not past the cap (<a href="#Pick-Size">25.03</a>).</li></ul>
   <div class="faqErrataSpoiler"><div class="faqErrataHead"><h3>FAQ</h3><div><span class="FaqErrataToggleText">Show</span></div></div><div class="faqErrataSpoilerBody">
     <div class="faq"><table><tr class="faq_Q_line"><td class="faq_Q">Q:</td><td><i>Can I have <b><span class="tt">two</span></b>?</i></td></tr><tr><td class="faq_A">A:</td><td><div>No.</div></td></tr></tbody></table></div></div></div>
   <h3 id="Pick-Shiny">Pick Shiny Things</h3>One per unit.</div>
+  <h2 id="Rules-Appendix" class="outline_header">Rules Appendix</h2><div>Appendix text from the PDF.</div>
   <script>var x = "<h3>nope</h3>";</script>
   <!--noindex--><div class="tooltip_templates"><h3>hidden</h3>hidden text</div></body></html>`;
 
@@ -198,11 +200,19 @@ describe("parseCoreRulesPage", () => {
     expect(doc).toMatchObject({ objectId: "wp::rules::core-rules-app-only", path: "rules/core-rules-app-only.md", url: CORE_RULES_URL });
     expect(md).toContain("### 25 Muster Armies\nBuild an army.\n### 25.03 Pick Size\nPick a size.");
     expect(md).toContain("### 25.04 Fill Roster\nFill it.\n• Not past the cap (25.03).");
-    for (const gone of ["Official PDF text", "Contents", "Show", "nope", "hidden"]) expect(md).not.toContain(gone);
+    for (const gone of ["Official PDF text", "Contents", "Show", "nope", "hidden", "Lore", "Advert", "Buy now", "Appendix", "top tips", "\n1\n"]) expect(md).not.toContain(gone);
   });
 
   it("writes each table row with its column names, so a number is never read out of context", () => {
     expect(md).toContain("SMALL: Points 500, ShinyThing Cap 1\nBIG: Points 900, ShinyThing Cap 5\n* A footnote.");
+  });
+
+  it("leaves a table without a header row as plain rows, and keeps a layout table's headings and lists", () => {
+    const page = (table: string) => toMarkdown(parseCoreRulesPage(CORE_RULES_URL, `<h2 id="Muster-Armies">Muster Armies <div class="h_number_red">25</div></h2>${table}<p>a</p><p>b</p><p>c</p><p>d</p>`)!);
+    expect(page("<table><tr><td>Small</td><td>500</td></tr><tr><td>Big</td><td>900</td></tr></table>")).toContain("Small 500\nBig 900");
+    expect(page("<table><tr><td>Size</td><td>Points</td></tr><tr><td>&lt;Small&gt; &amp; co</td><td>500</td></tr></table>")).toContain("<Small> & co: Points 500");
+    const layout = page('<table><tr><td><h3>Step <span class="h_number">25.09</span></h3>Do it.<ul><li>One</li></ul></td><td>Other<br>column</td></tr><tr><td>x</td><td>y</td></tr></table>');
+    expect(layout).toContain("### 25.09 Step\nDo it.\n• One\nOther\ncolumn");
   });
 
   it("files the FAQ and unnumbered steps under the numbered section before them", () => {
@@ -293,6 +303,20 @@ describe("syncWahapedia", () => {
     const res = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T09:00:00Z") });
     expect(res.report).toMatchObject({ skipped: false, factions: "unchanged", missions: "unchanged", coreRules: "refreshed", added: ["Wahapedia: Core Rules - Muster Armies (app-only sections)"], removed: [] });
     expect(Object.keys(res.manifest.docs).length).toBe(Object.keys(first.manifest.docs).length);
+  });
+
+  it("reads a page again after a week even when the site map says it hasn't changed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const site = fakeSite(bigExport());
+    const day = (d: number) => new Date(Date.UTC(2026, 10, 28 + d, 3));
+    await syncWahapedia(dir, { fetch: site.get, sleep, now: () => day(0) });
+    const core = `${R}/the-rules/core-rules/`;
+    const reads = () => site.requests.filter((u) => u === core).length;
+    for (let d = 1; d <= 6; d++) await syncWahapedia(dir, { fetch: site.get, sleep, now: () => day(d) });
+    expect(reads()).toBe(1);
+    const res = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => day(7) });
+    expect(reads()).toBe(2);
+    expect(res.manifest.coreRules).toMatchObject({ checkedAt: day(7).toISOString(), readAt: day(7).toISOString() });
   });
 
   it("records changes and removals, and keeps the old documents when the export looks broken", async () => {
