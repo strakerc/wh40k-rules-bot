@@ -257,16 +257,18 @@ export function sectionRefs(text: string): string[] {
   };
   const refsOnly = new RegExp(`^\\s*(?:see\\s+)?(?:sections?\\s+)?${SECTION}(?:\\s*(?:,|&|and|or|[-–—])\\s*${SECTION})*\\s*$`, "i");
   for (const [, inside] of text.matchAll(/\(([^()]*)\)/g)) if (refsOnly.test(inside!)) read(inside!);
-  for (const [, n] of text.matchAll(new RegExp(`\\bsee\\s+(${SECTION}(?:\\s*[-–—]\\s*${SECTION})?)`, "gi"))) read(n!);
+  const list = `${SECTION}(?:\\s*(?:,|&|and|or|[-–—])\\s*${SECTION})*`;
+  for (const [, n] of text.matchAll(new RegExp(`\\bsee\\s+(?:sections?\\s+)?(${list})`, "gi"))) read(n!);
   return [...new Set(out)];
 }
 
 type HeadingRef = { id: string; heading: string; doc_id: string };
-type OwnSection = { doc_id: string; ids: string[]; heading: string };
+type OwnSection = { doc_id: string; ids: string[]; heading: string; tooLong?: boolean };
 
 /**
  * Each section's own chunks by number, in each document: the first one headed with the number and title alone, and the
- * ones right after it that carry on under the same heading (a table split over chunks), up to MAX_SECTION_CHUNKS. A
+ * ones right after it that carry on under the same heading (a table split over chunks); one with more than
+ * MAX_SECTION_CHUNKS is marked tooLong. A
  * number's documents are listed with the one holding the most headings (the whole Core Rules) first.
  */
 const ownSectionsCache = new WeakMap<HeadingRef[], Map<string, OwnSection[]>>();
@@ -284,7 +286,11 @@ function ownSections(headings: HeadingRef[]): Map<string, OwnSection[]> {
     const list = own.get(n) ?? [];
     const mine = list.find((x) => x.doc_id === h.doc_id);
     if (!mine) own.set(n, [...list, { doc_id: h.doc_id, ids: [h.id], heading: clean }]);
-    else if (mine.ids.length < MAX_SECTION_CHUNKS && mine.heading === clean && followsOn(mine.ids.at(-1)!, h.id, ids)) mine.ids.push(h.id);
+    else if (!mine.tooLong && mine.heading === clean && followsOn(mine.ids.at(-1)!, h.id, ids)) {
+      // A section longer than this isn't linked at all, rather than linked without its end.
+      if (mine.ids.length < MAX_SECTION_CHUNKS) mine.ids.push(h.id);
+      else mine.tooLong = true;
+    }
   }
   for (const list of own.values()) list.sort((a, b) => (size.get(b.doc_id) ?? 0) - (size.get(a.doc_id) ?? 0));
   ownSectionsCache.set(headings, own); // the same list for every lookup of one question
@@ -306,11 +312,15 @@ export function linkedSectionIds(
     const list = own.get(n);
     // The section a subsection is part of is in its own document; a reference may point into the PDF.
     const section = list?.find((x) => x.doc_id === c.doc_id) ?? (sameDocOnly || parent ? undefined : list?.[0]);
+    if (section?.tooLong) return;
     const ids = section?.ids.filter((id) => !have.has(id) && !out.some((o) => o.ids.includes(id))) ?? [];
     if (ids.length) out.push({ ids, parent });
   };
-  const n = sectionNumber(cleanHeading(c.heading));
-  if (n) add(n, true); // for a section's own chunk, the chunks that carry it on
+  const heading = cleanHeading(c.heading);
+  const n = sectionNumber(heading);
+  // A subsection ("25.04 Fill Your Army Roster: Select Enhancements") brings its section, whose first chunk is sure of a
+  // place; a chunk of the section itself brings the rest of it, whole, like a section it refers to.
+  if (n) add(n, /[:►]/.test(heading ?? ""));
   for (const ref of sectionRefs(c.text)) add(ref, false);
   return out;
 }
@@ -512,7 +522,8 @@ export async function rulesWithAmendments(
   const room = MAX_EXTRA_AMENDMENTS - extra.length;
   // Amendments are searched for the rules the question found and the section rules added for its diagrams (the answer
   // rules from those), not for the short rules added beside them.
-  const official = [...top, ...sectionRules].filter((c) => classifyChunk(c) !== "unofficial-summary");
+  // Section 25's linked sections too (an update to the battle size table), but not the PDF rules they point at.
+  const official = [...top, ...sectionRules, ...linked.filter((c) => c.doc_id === APP_ONLY_CORE_RULES_DOC)].filter((c) => classifyChunk(c) !== "unofficial-summary");
   // ruleTerms keeps only the first few names, so the rules the question names get their own places after them.
   const namedTerms = named.flatMap((c) => (c.heading ? [ruleName(c.heading)] : [])).filter((n): n is string => !!n);
   const terms: string[] = [];

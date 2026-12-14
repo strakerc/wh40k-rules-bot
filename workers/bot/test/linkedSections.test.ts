@@ -34,6 +34,7 @@ describe("sectionRefs", () => {
     expect(sectionRefs("(19.01-20.02)")).toEqual(["19.01", "20.02"]); // across chapters: just the two ends
     expect(sectionRefs("Updated (15.06.2025), costs (12.505); see 25.03.")).toEqual(["25.03"]);
     expect(sectionRefs("(12.50 inches) or (updated 15.06)")).toEqual([]);
+    expect(sectionRefs("as described, see section 25.03 and 25.04.")).toEqual(["25.03", "25.04"]);
   });
 });
 
@@ -60,7 +61,14 @@ describe("linkedSectionIds", () => {
     expect(linkedSectionIds(fill, headings, new Set([fill.id, attach.id, formingMore.id]))).toEqual([{ ids: [battleSize.id], parent: false }]);
     const two = app(1, "25.03 Select Battle Size", "head"), rest = app(2, "25.03 Select Battle Size", "rows");
     const hs = [two, rest].map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id }));
-    expect(linkedSectionIds(rest, hs, new Set([rest.id]))).toEqual([{ ids: [two.id], parent: true }]);
+    expect(linkedSectionIds(rest, hs, new Set([rest.id]))).toEqual([{ ids: [two.id], parent: false }]); // whole, not a parent
+  });
+
+  it("doesn't link a section longer than it reads, rather than link it without its end", () => {
+    const long = [1, 2, 3, 4].map((n) => app(10 + n, "25.06 Long Table", `rows ${n}`));
+    const from = app(20, "25.07 Next", "See the table (25.06).");
+    const hs = [...long, from].map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id }));
+    expect(linkedSectionIds(from, hs, new Set([from.id]))).toEqual([]);
   });
 
   it("names nothing for a reference to a section it doesn't know", () => {
