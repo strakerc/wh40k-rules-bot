@@ -69,6 +69,9 @@ describe("linkedSectionIds", () => {
     const from = app(20, "25.07 Next", "See the table (25.06).");
     const hs = [...long, from].map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id }));
     expect(linkedSectionIds(from, hs, new Set([from.id]))).toEqual([]);
+    const sub = app(20, "25.06 Long Table: Notes", "x");
+    const hs2 = [...long, sub].map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id }));
+    expect(linkedSectionIds(sub, hs2, new Set([sub.id]))).toEqual([{ ids: long.slice(0, 3).map((c) => c.id), parent: true }]);
   });
 
   it("names nothing for a reference to a section it doesn't know", () => {

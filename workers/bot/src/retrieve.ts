@@ -312,7 +312,8 @@ export function linkedSectionIds(
     const list = own.get(n);
     // The section a subsection is part of is in its own document; a reference may point into the PDF.
     const section = list?.find((x) => x.doc_id === c.doc_id) ?? (sameDocOnly || parent ? undefined : list?.[0]);
-    if (section?.tooLong) return;
+    // A section too long to link whole: as a subsection's section, its first chunks are still read for references.
+    if (section?.tooLong && !parent) return;
     const ids = section?.ids.filter((id) => !have.has(id) && !out.some((o) => o.ids.includes(id))) ?? [];
     if (ids.length) out.push({ ids, parent });
   };
