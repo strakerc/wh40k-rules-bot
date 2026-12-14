@@ -38,15 +38,15 @@ describe("sectionRefs", () => {
 
 describe("linkedSectionIds", () => {
   it("follows a section 25 rule's reference to the section's own chunk", () => {
-    expect(linkedSectionIds(fill, headings, new Set([fill.id]))).toEqual([[battleSize.id]]);
+    expect(linkedSectionIds(fill, headings, new Set([fill.id]))).toEqual([{ ids: [battleSize.id], parent: false }]);
   });
 
   it("adds a subsection's section", () => {
-    expect(linkedSectionIds(enhancements, headings, new Set([enhancements.id]))).toEqual([[fill.id]]);
+    expect(linkedSectionIds(enhancements, headings, new Set([enhancements.id]))).toEqual([{ ids: [fill.id], parent: true }]);
   });
 
   it("finds a referenced section in the PDF's Core Rules, with the chunk that carries it on, unless kept to section 25", () => {
-    expect(linkedSectionIds(attach, headings, new Set([attach.id, fill.id]))).toEqual([[forming.id, formingMore.id]]);
+    expect(linkedSectionIds(attach, headings, new Set([attach.id, fill.id]))).toEqual([{ ids: [forming.id, formingMore.id], parent: false }]);
     expect(linkedSectionIds(attach, headings, new Set([attach.id, fill.id]), true)).toEqual([]);
   });
 
@@ -56,10 +56,10 @@ describe("linkedSectionIds", () => {
   });
 
   it("adds the rest of a section the search found part of", () => {
-    expect(linkedSectionIds(fill, headings, new Set([fill.id, attach.id, formingMore.id]))).toEqual([[battleSize.id]]);
+    expect(linkedSectionIds(fill, headings, new Set([fill.id, attach.id, formingMore.id]))).toEqual([{ ids: [battleSize.id], parent: false }]);
     const two = app(1, "25.03 Select Battle Size", "head"), rest = app(2, "25.03 Select Battle Size", "rows");
     const hs = [two, rest].map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id }));
-    expect(linkedSectionIds(rest, hs, new Set([rest.id]))).toEqual([[two.id]]);
+    expect(linkedSectionIds(rest, hs, new Set([rest.id]))).toEqual([{ ids: [two.id], parent: true }]);
   });
 
   it("names nothing for a reference to a section it doesn't know", () => {
@@ -104,8 +104,24 @@ describe("retrieve with section 25", () => {
     expect(ids).toEqual([attach.id, enhancements.id, fill.id, battleSize.id]);
   });
 
+  it("keeps a place for the table a long section points at, and adds the section's rest only if there's room", async () => {
+    // Made up: 25.03's table in two chunks, and 25.04 in three, with its reference to the table in the last.
+    const rows = [
+      app(1, "25.03 Select Battle Size", "INCURSION: …"), app(2, "25.03 Select Battle Size", "STRIKE FORCE: …"),
+      app(3, "25.04 Fill Your Army Roster", "You will now select…"), app(4, "25.04 Fill Your Army Roster", "When doing so:"),
+      app(5, "25.04 Fill Your Army Roster", "the Select Battle Size table (25.03)."), enhancements,
+    ];
+    const store = new MemoryStore();
+    const search = new FakeSearch();
+    for (const c of rows) store.chunks.set(c.id, c);
+    search.ruleHits = [{ id: enhancements.id, score: 0.9 }];
+    const got = (await retrieve("How many enhancements?", search, store)).sources.map((s) => s.chunkId.split(":").pop());
+    // 25.04's first chunk and the whole table are sure of a place; then 25.04's second chunk fits, its third doesn't.
+    expect(got).toEqual(["9", "3", "4", "1", "2"]);
+  });
+
   it(`adds at most ${MAX_LINKED_CHUNKS} chunks`, async () => {
-    const extra = Array.from({ length: 6 }, (_, i) => app(20 + i, `25.0${i + 5} Extra ${i}`, `x (25.1${i}).`));
+    const extra = Array.from({ length: 6 }, (_, i) => app(20 + i, `25.${String(i + 5).padStart(2, "0")} Extra ${i}`, `x (25.1${i}).`));
     const targets = Array.from({ length: 6 }, (_, i) => app(30 + i, `25.1${i} Target ${i}`, "t"));
     const { store, search } = setup(extra.map((c) => c.id));
     for (const c of [...extra, ...targets]) store.chunks.set(c.id, c);

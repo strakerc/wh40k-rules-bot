@@ -309,7 +309,8 @@ export function d1Store(db: D1Database): Store {
       }
       const fresh = headingCache.get(db);
       if (fresh && fresh !== hit) return fresh.rows;
-      // A few hundred rows, by the documents' title (the Core Rules is one document), and section 25's few.
+      // A few hundred rows, by the documents' title (the Core Rules is one document), and section 25's few first, so the
+      // limit can only cut the PDF's, as before.
       const rows = db
         .prepare(
           `SELECT c.id, c.heading, c.doc_id, c.doc_version FROM chunks c JOIN documents d ON d.object_id = c.doc_id
@@ -319,7 +320,7 @@ export function d1Store(db: D1Database): Store {
                    AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%')
                OR d.object_id = ?1)
            ORDER BY d.object_id = ?1 DESC, c.id
-           LIMIT 2000`,
+           LIMIT 2100`,
         )
         .bind(APP_ONLY_CORE_RULES_DOC)
         .all<HeadingRow>()

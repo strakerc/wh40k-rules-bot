@@ -295,47 +295,53 @@ function ownSections(headings: HeadingRef[]): Map<string, OwnSection[]> {
  */
 export function linkedSectionIds(
   c: Pick<ChunkRow, "doc_id" | "heading" | "text">, headings: HeadingRef[], have: ReadonlySet<string>, sameDocOnly = false,
-): string[][] {
+): LinkedSection[] {
   if (c.doc_id !== APP_ONLY_CORE_RULES_DOC) return [];
   const own = ownSections(headings);
-  const out: string[][] = [];
-  const add = (n: string) => {
+  const out: LinkedSection[] = [];
+  const add = (n: string, parent: boolean) => {
     const list = own.get(n);
     const section = list?.find((x) => x.doc_id === c.doc_id) ?? (sameDocOnly ? undefined : list?.[0]);
-    const ids = section?.ids.filter((id) => !have.has(id) && !out.some((o) => o.includes(id))) ?? [];
-    if (ids.length) out.push(ids);
+    const ids = section?.ids.filter((id) => !have.has(id) && !out.some((o) => o.ids.includes(id))) ?? [];
+    if (ids.length) out.push({ ids, parent });
   };
   const n = sectionNumber(cleanHeading(c.heading));
-  if (n) add(n); // for a section's own chunk, the chunks that carry it on
-  for (const ref of sectionRefs(c.text)) add(ref);
+  if (n) add(n, true); // for a section's own chunk, the chunks that carry it on
+  for (const ref of sectionRefs(c.text)) add(ref, false);
   return out;
 }
 
+/** A section's chunks to add, and whether it is the section the chunk is part of rather than one it refers to. */
+export interface LinkedSection { ids: string[]; parent: boolean }
+
 /**
- * The chunks the found section 25 chunks link to, whole sections only, up to MAX_LINKED_CHUNKS. Links within section 25
- * come first (the question is about building an army, and the battle size table is one), then those into the PDF's
- * rules. Within each, the best hit's links are followed to the end before the next hit's: a subsection's section,
- * then the table that section points at, never more than two links from a found chunk. Extra context only: a failed
- * lookup adds none.
+ * The chunks the found section 25 chunks link to, up to MAX_LINKED_CHUNKS. Links within section 25 come first (the
+ * question is about building an army, and the battle size table is one), then those into the PDF's rules. Within each,
+ * the best hit's links are followed to the end before the next hit's: a subsection's section, then the table that
+ * section points at, never more than two links from a found chunk. A section referred to is added whole or not at all.
+ * The section a chunk is part of is all read for its references, but only its first chunk is sure of a place: the rest
+ * are added at the end if there is room, so a long section can't keep out the table it points at. Extra context only:
+ * a failed lookup adds none.
  */
 async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: Set<string>, store: Store): Promise<ChunkRow[]> {
   const linked: ChunkRow[] = [];
+  const later: ChunkRow[] = []; // the rest of the sections added for the chunks that are part of them
   const depthOf = new Map<string, number>(); // how many links from a found chunk each linked one is
   let sameDocOnly = true;
   const follow = async (c: ChunkRow, depth: number): Promise<void> => {
-    const sections = linkedSectionIds(c, headings, seen, sameDocOnly);
     const added: ChunkRow[] = [];
-    for (const ids of sections) {
-      if (linked.length + ids.length > MAX_LINKED_CHUNKS || ids.some((id) => seen.has(id))) continue;
+    for (const { ids, parent } of linkedSectionIds(c, headings, seen, sameDocOnly)) {
+      const sure = parent ? 1 : ids.length;
+      if (linked.length + sure > MAX_LINKED_CHUNKS || ids.some((id) => seen.has(id))) continue;
       const rows = await store.getChunks(ids);
       if (rows.length !== ids.length) continue; // re-indexed since the headings were read
       const order = new Map(ids.map((id, i) => [id, i]));
-      for (const row of rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!)) {
-        seen.add(row.id);
+      rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!).forEach((row, i) => {
+        seen.add(row.id); // so it isn't linked again; dropped below if it never gets a place
         depthOf.set(row.id, depth);
-        linked.push(row);
+        (i < sure ? linked : later).push(row);
         added.push(row);
-      }
+      });
     }
     if (depth < 2) for (const row of added) await follow(row, depth + 1);
   };
@@ -344,8 +350,8 @@ async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: S
       sameDocOnly = pass;
       // The second pass also looks at what the first added one link from a found chunk (whichever way it was reached
       // first), so a section 25 rule it reached can point into the PDF.
-      const direct = new Set(found.flatMap((c) => linkedSectionIds(c, headings, new Set(), true).flat()));
-      const from = pass ? found : [...found, ...linked.filter((c) => direct.has(c.id))];
+      const direct = new Set(found.flatMap((c) => linkedSectionIds(c, headings, new Set(), true).flatMap((l) => l.ids)));
+      const from = pass ? found : [...found, ...linked, ...later].filter((c) => !depthOf.has(c.id) || direct.has(c.id));
       for (const c of from) {
         if (linked.length >= MAX_LINKED_CHUNKS) break;
         await follow(c, depthOf.has(c.id) ? 2 : 1);
@@ -353,6 +359,13 @@ async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: S
     }
   } catch (err) {
     console.error("linked section lookup failed", err);
+  }
+  // The rest of each section, right after the chunk before it, while there is room.
+  for (const row of later) {
+    const [prefix, n] = [row.id.slice(0, row.id.lastIndexOf(":") + 1), Number(row.id.slice(row.id.lastIndexOf(":") + 1))];
+    const at = linked.findIndex((c) => c.id === `${prefix}${n - 1}`);
+    if (linked.length < MAX_LINKED_CHUNKS && at >= 0) linked.splice(at + 1, 0, row);
+    else seen.delete(row.id);
   }
   return linked;
 }
