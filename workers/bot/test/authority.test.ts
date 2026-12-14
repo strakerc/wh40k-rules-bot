@@ -268,7 +268,7 @@ describe("d1Store amendment lookups (real SQLite)", () => {
     expect(await store.coreRuleHeadings()).toHaveLength(2); // a whole scan is kept
   });
 
-  it("keeps a Core Rules heading scan without section 25 for a minute only", async () => {
+  it("keeps a Core Rules heading scan without section 25 for five minutes only", async () => {
     vi.useFakeTimers();
     try {
       const { d1, raw } = sqliteD1();
@@ -282,7 +282,7 @@ describe("d1Store amendment lookups (real SQLite)", () => {
       expect(await store.coreRuleHeadings()).toHaveLength(1);
       add(`${APP_ONLY_CORE_RULES_DOC}:v:1:3`, APP_ONLY_CORE_RULES_DOC, "25.03 Select Battle Size"); // its chunks arrive
       expect(await store.coreRuleHeadings()).toHaveLength(1);
-      vi.advanceTimersByTime(61_000);
+      vi.advanceTimersByTime(5 * 60_000 + 1000);
       expect((await store.coreRuleHeadings()).map((h) => h.heading)).toEqual(["25.03 Select Battle Size", "15.08 Fire Overwatch 1CP"]);
     } finally {
       vi.useRealTimers();

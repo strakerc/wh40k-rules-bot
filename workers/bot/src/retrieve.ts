@@ -242,9 +242,9 @@ const MAX_SECTION_CHUNKS = 3;
 const SECTION = String.raw`(?<!\d|\d\.)\d{2}\.\d{2}(?!\d|\.\d)`;
 
 /**
- * Section numbers a text refers to: any inside brackets ("(25.03)", "(see 25.03 and 25.04)"), or after "see", with a
- * range in one chapter ("25.02–25.04") read as every section in it. A section named in running text without either
- * ("the table in 25.03") isn't taken for a reference.
+ * Section numbers a text refers to: brackets that hold only section numbers ("(25.03)", "(see 25.03 and 25.04)"), or a
+ * number after "see", with a range in one chapter ("25.02–25.04") read as every section in it. A number in running
+ * text ("the table in 25.03") or in brackets with other words ("(12.50 inches)") isn't taken for a reference.
  */
 export function sectionRefs(text: string): string[] {
   const out: string[] = [];
@@ -255,7 +255,8 @@ export function sectionRefs(text: string): string[] {
       for (let i = Number(a); i <= Number(b); i++) out.push(`${chapter}.${String(i).padStart(2, "0")}`);
     }
   };
-  for (const [, inside] of text.matchAll(/\(([^()]*)\)/g)) read(inside!);
+  const refsOnly = new RegExp(`^\\s*(?:see\\s+)?(?:sections?\\s+)?${SECTION}(?:\\s*(?:,|&|and|or|[-–—])\\s*${SECTION})*\\s*$`, "i");
+  for (const [, inside] of text.matchAll(/\(([^()]*)\)/g)) if (refsOnly.test(inside!)) read(inside!);
   for (const [, n] of text.matchAll(new RegExp(`\\bsee\\s+(${SECTION}(?:\\s*[-–—]\\s*${SECTION})?)`, "gi"))) read(n!);
   return [...new Set(out)];
 }
@@ -303,7 +304,8 @@ export function linkedSectionIds(
   const out: LinkedSection[] = [];
   const add = (n: string, parent: boolean) => {
     const list = own.get(n);
-    const section = list?.find((x) => x.doc_id === c.doc_id) ?? (sameDocOnly ? undefined : list?.[0]);
+    // The section a subsection is part of is in its own document; a reference may point into the PDF.
+    const section = list?.find((x) => x.doc_id === c.doc_id) ?? (sameDocOnly || parent ? undefined : list?.[0]);
     const ids = section?.ids.filter((id) => !have.has(id) && !out.some((o) => o.ids.includes(id))) ?? [];
     if (ids.length) out.push({ ids, parent });
   };
@@ -320,10 +322,11 @@ export interface LinkedSection { ids: string[]; parent: boolean }
  * The chunks the found section 25 chunks link to, up to MAX_LINKED_CHUNKS. Links within section 25 come first (the
  * question is about building an army, and the battle size table is one), then those into the PDF's rules. Within each,
  * the best hit's links are followed to the end before the next hit's: a subsection's section, then the table that
- * section points at, never more than two links from a found chunk. A section referred to is added whole or not at all.
+ * section points at, never more than two links from a found chunk. A section referred to is added with all its chunks
+ * the sources don't have yet, or not at all.
  * The section a chunk is part of is all read for its references, but only its first chunk is sure of a place: the rest
  * are added at the end if there is room, so a long section can't keep out the table it points at. Extra context only:
- * a failed lookup adds none.
+ * a section whose lookup fails is skipped.
  */
 async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: Set<string>, store: Store): Promise<ChunkRow[]> {
   const linked: ChunkRow[] = [];
@@ -334,8 +337,14 @@ async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: S
     const added: ChunkRow[] = [];
     for (const { ids, parent } of linkedSectionIds(c, headings, seen, sameDocOnly)) {
       const sure = parent ? 1 : ids.length;
-      if (linked.length + sure > MAX_LINKED_CHUNKS || ids.some((id) => seen.has(id))) continue;
-      const rows = await store.getChunks(ids);
+      if (linked.length + sure > MAX_LINKED_CHUNKS) continue;
+      let rows: ChunkRow[];
+      try {
+        rows = await store.getChunks(ids);
+      } catch (err) {
+        console.error("linked section lookup failed", err); // skip this one; the other links may still be found
+        continue;
+      }
       if (rows.length !== ids.length) continue; // re-indexed since the headings were read
       const order = new Map(ids.map((id, i) => [id, i]));
       rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!).forEach((row, i) => {
@@ -353,7 +362,8 @@ async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: S
       // The second pass also looks at what the first added one link from a found chunk (whichever way it was reached
       // first), so a section 25 rule it reached can point into the PDF.
       const direct = new Set(found.flatMap((c) => linkedSectionIds(c, headings, new Set(), true).flatMap((l) => l.ids)));
-      const from = pass ? found : [...found, ...linked, ...later].filter((c) => !depthOf.has(c.id) || direct.has(c.id));
+      // Not the rest of a section, which may get no place: its references into the PDF would then be unexplained.
+      const from = pass ? found : [...found, ...linked.filter((c) => direct.has(c.id))];
       for (const c of from) {
         if (linked.length >= MAX_LINKED_CHUNKS) break;
         await follow(c, depthOf.has(c.id) ? 2 : 1);
@@ -367,7 +377,8 @@ async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: S
   for (const row of later) {
     if (linked.length >= MAX_LINKED_CHUNKS) { seen.delete(row.id); continue; }
     let at = linked.length - 1;
-    while (at >= 0 && !(linked[at]!.doc_id === row.doc_id && linked[at]!.heading === row.heading)) at--;
+    const heading = cleanHeading(row.heading);
+    while (at >= 0 && !(linked[at]!.doc_id === row.doc_id && cleanHeading(linked[at]!.heading) === heading)) at--;
     linked.splice(at + 1, 0, row);
   }
   return linked;
@@ -501,7 +512,7 @@ export async function rulesWithAmendments(
   const room = MAX_EXTRA_AMENDMENTS - extra.length;
   // Amendments are searched for the rules the question found and the section rules added for its diagrams (the answer
   // rules from those), not for the short rules added beside them.
-  const official = [...top, ...sectionRules, ...linked].filter((c) => classifyChunk(c) !== "unofficial-summary");
+  const official = [...top, ...sectionRules].filter((c) => classifyChunk(c) !== "unofficial-summary");
   // ruleTerms keeps only the first few names, so the rules the question names get their own places after them.
   const namedTerms = named.flatMap((c) => (c.heading ? [ruleName(c.heading)] : [])).filter((n): n is string => !!n);
   const terms: string[] = [];

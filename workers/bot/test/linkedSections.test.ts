@@ -33,6 +33,7 @@ describe("sectionRefs", () => {
     expect(sectionRefs("(see 25.02–25.04)")).toEqual(["25.02", "25.03", "25.04"]);
     expect(sectionRefs("(19.01-20.02)")).toEqual(["19.01", "20.02"]); // across chapters: just the two ends
     expect(sectionRefs("Updated (15.06.2025), costs (12.505); see 25.03.")).toEqual(["25.03"]);
+    expect(sectionRefs("(12.50 inches) or (updated 15.06)")).toEqual([]);
   });
 });
 

@@ -200,7 +200,7 @@ const headingCache = new WeakMap<D1Database, { at: number; ttl: number; rows: Pr
  * chunks arrive), which stillLive can't see, as no row is from it; or not indexed at all, when scanning for every
  * question would be wasted.
  */
-const PARTIAL_HEADINGS_MS = 60 * 1000;
+const PARTIAL_HEADINGS_MS = 5 * 60 * 1000;
 
 async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
   const { results } = await db
