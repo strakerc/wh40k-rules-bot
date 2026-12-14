@@ -120,6 +120,19 @@ describe("retrieve with section 25", () => {
     expect(got).toEqual(["9", "3", "4", "1", "2"]);
   });
 
+  it("adds the rest of a section the search found the middle of", async () => {
+    const rows = [
+      app(4, "25.04 Fill Your Army Roster", "You will now select…"), app(5, "25.04 Fill Your Army Roster", "When doing so:"),
+      app(6, "25.04 Fill Your Army Roster", "the Select Battle Size table (25.03)."), battleSize,
+    ];
+    const store = new MemoryStore();
+    const search = new FakeSearch();
+    for (const c of rows) store.chunks.set(c.id, c);
+    search.ruleHits = [{ id: rows[1]!.id, score: 0.9 }];
+    const got = (await retrieve("How many enhancements?", search, store)).sources.map((s) => s.chunkId.split(":").pop());
+    expect(got).toEqual(["5", "4", "6", "3"]);
+  });
+
   it(`adds at most ${MAX_LINKED_CHUNKS} chunks`, async () => {
     const extra = Array.from({ length: 6 }, (_, i) => app(20 + i, `25.${String(i + 5).padStart(2, "0")} Extra ${i}`, `x (25.1${i}).`));
     const targets = Array.from({ length: 6 }, (_, i) => app(30 + i, `25.1${i} Target ${i}`, "t"));
@@ -127,6 +140,12 @@ describe("retrieve with section 25", () => {
     for (const c of [...extra, ...targets]) store.chunks.set(c.id, c);
     const ids = (await retrieve("anything", search, store)).sources.map((s) => s.chunkId);
     expect(ids.filter((id) => targets.some((t) => t.id === id))).toHaveLength(MAX_LINKED_CHUNKS);
+  });
+
+  it("doesn't add section 25 by name: only the PDF's rules are looked up that way", async () => {
+    const { store, search } = setup([coherency.id]);
+    const ids = (await retrieve("What does Select Battle Size say?", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).not.toContain(battleSize.id);
   });
 
   it("still answers when the heading lookup fails", async () => {

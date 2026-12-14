@@ -213,10 +213,12 @@ function compareChunkIds(a: string, b: string): number {
 
 /** The Core Rules sections the question names that the closest hits don't have. Extra context only: a failure adds none. */
 async function namedCoreRules(
-  question: string, headings: Promise<{ id: string; heading: string }[]>, closest: string[], store: Store,
+  question: string, headings: Promise<{ id: string; heading: string; doc_id: string }[]>, closest: string[], store: Store,
 ): Promise<ChunkRow[]> {
   try {
-    const ids = namedRuleIds(question, await headings, MAX_NAMED_RULES, new Set(closest));
+    // By the PDF's names only: section 25 is Wahapedia text, and comes in by its links (linkedSections).
+    const pdf = (await headings).filter((h) => h.doc_id !== APP_ONLY_CORE_RULES_DOC);
+    const ids = namedRuleIds(question, pdf, MAX_NAMED_RULES, new Set(closest));
     const order = new Map(ids.map((id, i) => [id, i]));
     return (await store.getChunks(ids)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
   } catch (err) {
@@ -360,12 +362,13 @@ async function linkedSections(found: ChunkRow[], headings: HeadingRef[], seen: S
   } catch (err) {
     console.error("linked section lookup failed", err);
   }
-  // The rest of each section, right after the chunk before it, while there is room.
+  // The rest of each section, while there is room: after the section's last chunk here, or first when the section's
+  // other chunks are among the found ones (which come before these).
   for (const row of later) {
-    const [prefix, n] = [row.id.slice(0, row.id.lastIndexOf(":") + 1), Number(row.id.slice(row.id.lastIndexOf(":") + 1))];
-    const at = linked.findIndex((c) => c.id === `${prefix}${n - 1}`);
-    if (linked.length < MAX_LINKED_CHUNKS && at >= 0) linked.splice(at + 1, 0, row);
-    else seen.delete(row.id);
+    if (linked.length >= MAX_LINKED_CHUNKS) { seen.delete(row.id); continue; }
+    let at = linked.length - 1;
+    while (at >= 0 && !(linked[at]!.doc_id === row.doc_id && linked[at]!.heading === row.heading)) at--;
+    linked.splice(at + 1, 0, row);
   }
   return linked;
 }
