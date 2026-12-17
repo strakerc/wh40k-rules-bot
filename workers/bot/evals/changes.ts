@@ -58,6 +58,12 @@ export const CHANGE_EVALS: ChangeEval[] = [
   { name: "a rules question", question: "Can Orks fire overwatch after a charge?", change: false },
   { name: "a rules question that names data", question: "Where is the data on a datasheet for Lone Operative?", change: false },
   { name: "another rules question", question: "How does Deep Strike work?", change: false },
+  { name: "past tense with recently (asked 2026-12-17)", question: "how did CSM recently change?", change: true },
+  { name: "has an army changed", question: "Has Abaddon changed?", change: true },
+  { name: "did an army change at all", question: "Did Orks change at all?", change: true },
+  { name: "what got updated", question: "what got updated for Necrons?", change: true },
+  { name: "a rules question about how something changes a roll", question: "How does Stealth change the hit roll?", change: false },
+  { name: "a rules question with changed in the middle", question: "If a unit has made a Normal move and changed its formation, can it shoot?", change: false },
 
   // Points: the Munitorum Field Manual's marked changes (indexing/officialPoints.ts).
   {
@@ -133,6 +139,14 @@ export const CHANGE_EVALS: ChangeEval[] = [
     logVersion: "v1.7",
     armies: ["agents-of-the-imperium"],
     include: [{ faction: "agents-of-the-imperium" }],
+  },
+  {
+    name: "one army by acronym, asked as how it recently changed (2026-12-17)",
+    question: "how did CSM recently change?",
+    change: true,
+    logVersion: "v1.7",
+    armies: ["chaos-space-marines"],
+    include: [{ source: "official-log", faction: "chaos-space-marines" }, { source: "document", faction: "chaos-space-marines" }],
   },
   {
     name: "a chapter brings its main army",

@@ -68,6 +68,13 @@ const CHANGE_QUESTION = new RegExp(
     "(?:cost|costs) (?:more|less) (?:now|after|in the)", "(?:cheaper|more expensive) (?:now|after|in the)",
     "points? (?:changes?|increases?|decreases?|drops?|hikes?|cuts?|update)", "(?:go|goes|went|gone|going) (?:up|down) in points",
     "(?:latest|newest|new|recent|december|this|last) (?:update|errata|faqs?|changes)", "rules updates?", "patch notes",
+    // Past-tense and "recently" phrasings: "how did CSM recently change?", "has Abaddon changed?", "did Orks change at
+    // all?", "what got updated for Necrons?". Present tense ("how does Stealth change hit rolls?") stays a rules question.
+    "how (?:did|has|have) (?:\\S+ ){1,6}chang(?:e|ed)\\b", "^(?:has|have) (?:\\S+ ){1,6}(?:been )?(?:changed|updated)\\b",
+    "did (?:\\S+ ){1,6}(?:get )?(?:change|changed|updated?)(?= at all| recently| lately| in the| with the|\\s*[?!.]*\\s*$)",
+    "recent(?:ly)? (?:\\S+ )?(?:changed?|changes|updated?|tweaked|errata'?d|nerfed|buffed)\\b",
+    "(?:changed?|updated) (?:recently|lately)\\b", "got (?:changed|updated|reworked|tweaked)\\b",
+    "what(?:s|'s|’s| is) different (?:now|after|since|in the (?:latest|new|recent))\\b",
   ].map((p) => `\\b${p}`).join("|"),
   "i",
 );

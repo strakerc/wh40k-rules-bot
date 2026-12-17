@@ -24,6 +24,13 @@ describe("isChangeQuestion", () => {
     "What's changed with Stealth?",
     "Were Eradicators nerfed?",
     "Did Boyz cost more after the update?",
+    "how did CSM recently change?",
+    "How has the Chaos Space Marines army changed?",
+    "Has Abaddon changed?",
+    "Did Orks change at all?",
+    "what got updated for Necrons?",
+    "Any recent changes for Tau?",
+    "Was Ghaz updated recently?",
   ])("%s", (q) => expect(isChangeQuestion(q)).toBe(true));
 
   it.each([
@@ -32,6 +39,10 @@ describe("isChangeQuestion", () => {
     "Can I fire overwatch in my own turn?",
     "How does Stealth work against Ignores Cover?",
     "Can Thunderwolves move through ruins?",
+    "How does Stealth change the hit roll?",
+    "If a unit has made a Normal move and changed its formation, can it shoot?",
+    "What happens if the target changed after I declared the charge?",
+    "Can a unit change its target after shooting?",
   ])("not: %s", (q) => expect(isChangeQuestion(q)).toBe(false));
 });
 
