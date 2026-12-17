@@ -44,7 +44,7 @@ function december() {
     ins.run("official-log", `https://x.example/en/${a}#v1.7`, "v1.7", "Munitorum Field Manual v1.7", "2026-12-09", a, "Points", null, `Points changes in Munitorum Field Manual v1.7 (from the previous version):\n${lines}`);
   }
   // Pack comparisons, including Datasheets sections (the word "data" in a question must not pull these first).
-  for (const a of ["necrons", "tyranids", "grey-knights", "thousand-sons", "agents-of-the-imperium"]) {
+  for (const a of ["necrons", "tyranids", "grey-knights", "thousand-sons", "agents-of-the-imperium", "chaos-space-marines"]) {
     ins.run("document", `pack-${a}`, "v2", `Faction Pack: ${NAMES[a] ?? a}`, "2026-12-09", a, "Datasheets", 20, `New datasheet ability. ${filler(600, "datasheet")}`);
     ins.run("document", `pack-${a}`, "v2", `Faction Pack: ${NAMES[a] ?? a}`, "2026-12-09", a, "FAQs", 21, `A pack FAQ. ${filler(400, "faq")}`);
   }
