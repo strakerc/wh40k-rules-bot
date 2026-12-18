@@ -104,3 +104,46 @@ describe("a short answer", () => {
     expect(e.fields[0].value).not.toContain("**[");
   });
 });
+
+describe("a long answer that also cites lore", () => {
+  it("keeps lore marked as lore, never as a bare number", () => {
+    const lore = [{ key: "L1", title: "Horus Heresy", url: "https://warhammer40k.fandom.com/wiki/Horus_Heresy", text: "" }];
+    const msg = renderAnswer("id", { answer: `${ANSWER}\nIt all started with Horus [S2, L1].`, sourceKeys: KEYS, noteKeys: [], loreKeys: ["L1"], confidence: "high", model: "m" },
+      { sources: sources(), notes: [], lore } as any) as any;
+    const e = msg.embeds[0];
+    expect(e.description).toMatch(/\[\d+\]/);
+    expect(e.description).toContain("It all started with Horus [2] ([lore: Horus Heresy](https://warhammer40k.fandom.com/wiki/Horus_Heresy)).");
+  });
+});
+
+describe("an answer citing so many sources that even numbered references can't all fit", () => {
+  it("never shows a number whose reference was left out", () => {
+    const long = (i: number): Source => ({
+      key: `S${i}`, chunkId: `c${i}`, docId: "d", docTitle: `Faction Pack: Army number ${i} with a long name`, docVersion: "v", page: i,
+      heading: `Section ${i} with a long heading`, text: "", url: `https://assets.warhammer-community.com/${"x".repeat(120)}-${i}.pdf#page=${i}`,
+    });
+    const all = Array.from({ length: 40 }, (_, i) => long(i + 1));
+    const text = all.map((s) => `Rule text for this source goes here and keeps going for a while [${s.key}].`).join("\n");
+    const msg = renderAnswer("id", { answer: text, sourceKeys: all.map((s) => s.key), noteKeys: [], confidence: "high", model: "m" }, { sources: all, notes: [] }) as any;
+    const e = msg.embeds[0];
+    expect(embedTotal(e)).toBeLessThanOrEqual(6000);
+    expect(e.description.length).toBeLessThanOrEqual(4096);
+    const refs = e.fields.map((f: any) => f.value).join("\n");
+    const used = [...e.description.matchAll(/\[(\d+(?:, \d+)*)\](?!\()/g)].flatMap((m: RegExpMatchArray) => m[1]!.split(", "));
+    for (const n of used) expect(refs).toContain(`**[${n}]**`);
+  });
+
+  it("clips a very long answer but keeps every reference its numbers point at", () => {
+    const all = sources().slice(0, 12);
+    const text = all.map((s) => `${"Long rules text. ".repeat(25)}[${s.key}]`).join("\n");
+    const msg = renderAnswer("id", { answer: text, sourceKeys: all.map((s) => s.key), noteKeys: [], confidence: "high", model: "m" }, { sources: all, notes: [] }) as any;
+    const e = msg.embeds[0];
+    expect(e.description.endsWith("…")).toBe(true);
+    expect(e.description).toMatch(/\[\d+\]/);
+    expect(embedTotal(e)).toBeLessThanOrEqual(6000);
+    const refs = e.fields.map((f: any) => f.value).join("\n");
+    const used = [...e.description.matchAll(/\[(\d+(?:, \d+)*)\](?!\()/g)].flatMap((m: RegExpMatchArray) => m[1]!.split(", "));
+    expect(used.length).toBeGreaterThan(1);
+    for (const n of used) expect(refs).toContain(`**[${n}]**`);
+  });
+});

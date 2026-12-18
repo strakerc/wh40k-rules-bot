@@ -104,8 +104,9 @@ function keysIn(run: string): string[] {
  * shouldn't have to decode those, so each run becomes "(Core Rules, p. 12, 3.2 Lone Operative)", linked to the PDF
  * at that page (a Rapid Ingress summary links to its web page instead), or "(correction by Al)". Keys that don't match anything given to Claude are dropped.
  *
- * With numbers (an answer too long to write every citation out), sources and lore become "[1, 3]", the numbers of
- * their lines in the references below the answer; notes stay as "(correction by Al)", which is short already.
+ * With numbers (an answer too long to write every citation out), sources become "[1, 3]", the numbers of their lines
+ * in the references below the answer. Notes and lore stay written out: notes are short, and lore must always say it
+ * is lore, not rules.
  */
 function citationPieces(text: string, ctx: Context, numbers?: Map<string, number>): { text: string; atomic: boolean }[] {
   const sources = new Map(ctx.sources.map((s) => [s.key, s]));
@@ -118,9 +119,15 @@ function citationPieces(text: string, ctx: Context, numbers?: Map<string, number
     last = m.index + m[0].length;
     const keys = keysIn(m[2]!);
     let labels: string[];
+    const written = (key: string): string[] => {
+      const n = notes.get(key);
+      if (n) return [noteTag(n)];
+      const l = lore.get(key);
+      return l ? [`[${loreTag(l)}](${linkUrl(l.url)})`] : [];
+    };
     if (numbers) {
       const nums = [...new Set(keys.map((k) => numbers.get(k)).filter((n): n is number => n !== undefined))].sort((a, b) => a - b);
-      const tags = [...new Set(keys.flatMap((k) => (notes.has(k) ? [noteTag(notes.get(k)!)] : [])))];
+      const tags = [...new Set(keys.filter((k) => !sources.has(k)).flatMap(written))];
       // A space between "]" and "(" so Discord can't read the pair as a link.
       labels = [...(nums.length ? [`[${nums.join(", ")}]`] : []), ...(tags.length ? [`(${tags.join("; ")})`] : [])];
       if (labels.length) pieces.push({ text: `${m[1] ? " " : ""}${labels.join(" ")}`, atomic: true });
@@ -128,11 +135,7 @@ function citationPieces(text: string, ctx: Context, numbers?: Map<string, number
     }
     labels = keys.flatMap((key) => {
       const s = sources.get(key);
-      if (s) return [`[${citationLabel(s)}](${linkUrl(s.url)})`];
-      const n = notes.get(key);
-      if (n) return [noteTag(n)];
-      const l = lore.get(key);
-      return l ? [`[${loreTag(l)}](${linkUrl(l.url)})`] : [];
+      return s ? [`[${citationLabel(s)}](${linkUrl(s.url)})`] : written(key);
     });
     // Nothing readable: drop the run with the spaces before it, so no stray space is left before punctuation.
     if (labels.length) pieces.push({ text: `${m[1] ? " " : ""}(${[...new Set(labels)].join("; ")})`, atomic: true });
@@ -241,28 +244,28 @@ export function readAs(ctx: Context): string {
 const DESCRIPTION_LIMIT = 4000;
 /** When nothing else fits, the answer keeps at least this much and trailing reference fields are dropped. */
 const MIN_ANSWER = 1500;
+/** Discord allows 25 fields in an embed. */
+const MAX_FIELDS = 25;
 
 /**
  * The reference lines for an answer, each distinct line once (the update log's rows for one army share a label and a
- * link), and the number of the line each source or lore key points at.
+ * link), and the number of the line each source points at.
  */
-function referenceLines(cited: Source[], lore: Lore[], numbered: boolean, labelMax: number) {
+function referenceLines(cited: Source[], numbered: boolean, labelMax: number) {
   const numbers = new Map<string, number>();
   const refs: string[] = [];
-  const loreLines: string[] = [];
   const seen = new Map<string, number>();
-  const add = (key: string, line: string, into: string[]) => {
+  for (const s of cited) {
+    const line = `[${citationLabel(s, labelMax, labelMax)}](${linkUrl(s.url)})`;
     let n = seen.get(line);
     if (n === undefined) {
       n = seen.size + 1;
       seen.set(line, n);
-      into.push(numbered ? `**[${n}]** ${line}` : line);
+      refs.push(numbered ? `**[${n}]** ${line}` : line);
     }
-    numbers.set(key, n);
-  };
-  for (const s of cited) add(s.key, `[${citationLabel(s, labelMax, labelMax)}](${linkUrl(s.url)})`, refs);
-  for (const l of lore) add(l.key, loreLine(l), loreLines);
-  return { numbers, refs, loreLines };
+    numbers.set(s.key, n);
+  }
+  return { numbers, refs };
 }
 
 export function renderAnswer(answerId: string, answer: Answer, ctx: Context): DiscordMessageBody {
@@ -277,13 +280,13 @@ export function renderAnswer(answerId: string, answer: Answer, ctx: Context): Di
   // is sent whole whenever it can be: first with every citation written out; if that is too long, with numbered
   // citations ("[3]") pointing at numbered references, their labels shortened as needed.
   const layout = (numbered: boolean, labelMax: number) => {
-    const { numbers, refs, loreLines } = referenceLines(cited, lore, numbered, labelMax);
+    const { numbers, refs } = referenceLines(cited, numbered, labelMax);
     const embedFields = [
       ...fields("References", refs),
       ...fields("Community corrections used", notes.map(noteLine)),
       // Story questions have their own command, so a /rules answer that used lore points there.
-      ...fields("Background lore (not rules)", loreLines.length ? [...loreLines, LORE_POINTER] : []),
-    ].slice(0, 6);
+      ...fields("Background lore (not rules)", lore.length ? [...lore.map(loreLine), LORE_POINTER] : []),
+    ].slice(0, MAX_FIELDS);
     return { numbers: numbered ? numbers : undefined, embedFields };
   };
   const size = (embedFields: { name: string; value: string }[]) =>
@@ -300,11 +303,16 @@ export function renderAnswer(answerId: string, answer: Answer, ctx: Context): Di
       return embed(description, embedFields);
     }
   }
-  // Still too long: drop trailing reference fields (keeping the first) to leave the answer room, then clip it.
-  const { numbers, embedFields } = layout(true, 40);
+  // Too long even so. Numbered citations only make sense with every reference shown, so keep them all and clip the
+  // answer, if that still leaves the answer enough room.
+  const numbered = layout(true, 40);
+  const room = Math.min(DESCRIPTION_LIMIT, EMBED_TOTAL_LIMIT - size(numbered.embedFields) - 1);
+  if (room >= MIN_ANSWER) return embed(readableCitationsWithin(answer.answer, ctx, room, numbered.numbers), numbered.embedFields);
+  // Otherwise write citations out (each carries its own link), drop trailing reference fields (keeping the first) to
+  // leave the answer room, then clip it.
+  const { embedFields } = layout(false, 120);
   while (embedFields.length > 1 && size(embedFields) > EMBED_TOTAL_LIMIT - MIN_ANSWER) embedFields.pop();
-  const description = readableCitationsWithin(answer.answer, ctx, Math.min(DESCRIPTION_LIMIT, EMBED_TOTAL_LIMIT - size(embedFields) - 1), numbers);
-  return embed(description, embedFields);
+  return embed(readableCitationsWithin(answer.answer, ctx, Math.min(DESCRIPTION_LIMIT, EMBED_TOTAL_LIMIT - size(embedFields) - 1)), embedFields);
 }
 
 export function renderNothingIndexed(): DiscordMessageBody {
