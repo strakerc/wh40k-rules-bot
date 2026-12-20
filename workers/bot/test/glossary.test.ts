@@ -71,6 +71,16 @@ describe("reading shorthand", () => {
       .toContain("Transhuman (an ability where, if the attack's Strength is greater than the target's Toughness, subtract 1 from the Wound roll");
   });
 
+  it("reads AC/DC as a cultist unit, not Custodes or Death Company", () => {
+    expect(meanings("How tough is an AC/DC brick?")).toEqual([
+      ["AC/DC", ["Accursed Cultists led by a Dark Commune"]], ["brick", ["a unit taken at its maximum size"]],
+    ]);
+    expect(meanings("Can ACDC take cover?")).toEqual([["ACDC", ["Accursed Cultists led by a Dark Commune"]]]);
+    // AC and DC on their own keep their old meanings.
+    expect(meanings("Can AC charge?")).toEqual([["AC", ["Adeptus Custodes", "autocannon"]]]);
+    expect(meanings("Can DC charge?")).toEqual([["DC", ["Death Company"]]]);
+  });
+
   it("reads army sizes and the Enhancement mix-up a member used", () => {
     const text = Glossary.builtin.expand("how many enchantments can I take in a 2k army").text;
     expect(text).toContain("enchantments (Enhancement (a common mix-up))");

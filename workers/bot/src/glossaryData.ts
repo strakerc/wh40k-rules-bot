@@ -262,6 +262,8 @@ export const GROUPS: Group[] = [
   units("chaos-space-marines", [
     ["Oblits", "Obliterators"], ["Mauler", "Maulerfiend"], ["MoP", "Master of Possession"],
     ["Zerkers", "Khorne Berzerkers"],
+    // From a member (2026-12-20): usually taken at max size as a "brick".
+    ["AC/DC", "Accursed Cultists led by a Dark Commune"], ["ACDC", "Accursed Cultists led by a Dark Commune"],
   ]),
   units("death-guard", [["DST", "Deathshroud Terminators"], 
     ["PM", "Plague Marines"], ["PBC", "Plagueburst Crawler"], ["MBH", "Myphitic Blight-hauler"], ["FBD", "Foetid Bloat-drone"],
@@ -418,6 +420,7 @@ export const GROUPS: Group[] = [
       ["daisy chaining", "stretching a unit's models out in coherency to reach an aura or objective"],
       ["conga line", "stretching a unit's models out in coherency to reach an aura or objective"],
       ["deathstar", "one very tough, heavily buffed unit or stack of units"], ["deathbrick", "one very tough, heavily buffed unit"],
+      ["brick", "a unit taken at its maximum size"],
       ["slingshot", "using pile-in and consolidation moves to travel further"], ["slingshotting", "using pile-in and consolidation moves to travel further"],
       ["zone control", "denying the enemy space on the board"], ["parking lot", "a deployment zone jammed with vehicles"],
       ["walk-on", "arriving from Strategic Reserves at a battlefield edge"], ["toe-in", "a model touching terrain so it can draw line of sight through it"],
