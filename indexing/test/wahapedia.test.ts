@@ -465,6 +465,11 @@ describe("syncWahapedia", () => {
     const none = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
     expect(none.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons: .*HTTP 404/);
     expect(await readFile(docPath(fresh, none.manifest.docs["wp::det::D1"]!.path), "utf8")).not.toContain("Big Sword: Melee");
+    expect(none.manifest.exportUpdate).toBeNull(); // so the next check reads it all again
+    const later = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons, undefined, page).get, sleep, now: () => new Date("2026-11-30T03:00:00Z") });
+    expect(later.report.factions).toBe("refreshed");
+    expect(await readFile(docPath(fresh, later.manifest.docs["wp::det::D1"]!.path), "utf8")).toContain("Big Sword: Melee");
+    expect(later.manifest.exportUpdate).not.toBeNull();
   });
 
   it("doesn't give an enhancement the weapons of the next one when its box doesn't close as usual", () => {

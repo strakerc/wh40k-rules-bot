@@ -193,18 +193,21 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
  * The weapons enhancements give, read from the pages of the factions that have such enhancements (a few pages, one
  * a second), by faction id. A page that can't be read, or an enhancement not found on its page, is a warning: those
  * enhancements are written without their weapon, as before, rather than holding back the whole export. For a page
- * that can't be read, the weapons read from it last time (`last`) are used.
+ * that can't be read, the weapons read from it last time (`last`) are used; `retry` says one had none, so the export
+ * should be read again at the next check rather than a week later.
  */
 async function readWeaponPages(
   exp: Export, page: (url: string) => Promise<string>, report: SyncReport, last: Manifest["enhancementWeapons"] = {},
-): Promise<Map<string, Map<string, string[]>>> {
+): Promise<{ weapons: Map<string, Map<string, string[]>>; retry: boolean }> {
   const out = new Map<string, Map<string, string[]>>();
+  let retry = false;
   for (const { factionId, url } of weaponPages(exp)) {
     try {
       out.set(factionId, enhancementWeapons(await page(url)));
     } catch (err) {
       const kept = Object.hasOwn(last, factionId) ? last[factionId] : undefined;
       if (kept) out.set(factionId, new Map(Object.entries(kept)));
+      else retry = true;
       report.warnings.push(`Wahapedia faction page for enhancement weapons${kept ? " (using the weapons read last time)" : ""}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -212,7 +215,7 @@ async function readWeaponPages(
     .filter((e) => out.has(e.faction_id ?? "") && !out.get(e.faction_id ?? "")!.has(enhancementKey(e.name ?? "")))
     .map((e) => e.name);
   if (missing.length) report.warnings.push(`Wahapedia: no weapon profile found for the enhancements ${missing.join(", ")}`);
-  return out;
+  return { weapons: out, retry };
 }
 
 /**
@@ -239,12 +242,12 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
   const today = at.toISOString().slice(0, 10);
 
   try {
-    const update = parseCsv(await page(exportUrl("Last_update")))[0]?.last_update ?? null;
+    let update = parseCsv(await page(exportUrl("Last_update")))[0]?.last_update ?? null;
     if (!update) throw new Error("Last_update.csv has no date");
     if (opts.force || update !== m.exportUpdate || age(m.exportCheckedAt) >= FULL_REFRESH_MS) {
       const exp = {} as Export;
       for (const [key, file] of Object.entries(EXPORT_FILES) as [ExportKey, string][]) exp[key] = parseCsv(await page(exportUrl(file)));
-      const weapons = await readWeaponPages(exp, page, report, m.enhancementWeapons);
+      const { weapons, retry } = await readWeaponPages(exp, page, report, m.enhancementWeapons);
       const docs = buildFactionDocs(exp, weapons);
       const before = Object.keys(m.docs).filter(isFaction).length;
       if (docs.length < MIN_FACTION_DOCS || docs.length < before * MIN_KEPT_SHARE) {
@@ -253,9 +256,13 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       await applyGroup(dataDir, m, isFaction, docs, today, report);
       m.enhancementWeapons = Object.fromEntries([...weapons].map(([id, w]) => [id, Object.fromEntries(w)]));
       report.factions = "refreshed";
+      // Some enhancements went without their weapons: read the export again at the next check (a day later).
+      if (retry) update = null;
     }
-    m.exportUpdate = update;
-    m.exportCheckedAt = at.toISOString();
+    if (update) {
+      m.exportUpdate = update;
+      m.exportCheckedAt = at.toISOString();
+    }
   } catch (err) {
     report.factions = "failed";
     report.warnings.push(`Wahapedia faction export: ${err instanceof Error ? err.message : String(err)}`);
