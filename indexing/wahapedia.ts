@@ -197,9 +197,11 @@ export function enhancementWeapons(html: string): Map<string, string[]> {
   const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
   const out = new Map<string, string[]>();
   const clash = new Set<string>();
-  for (const m of page.matchAll(/<ul\b[^>]*\bclass="EnhancementsPts"[^>]*>\s*<li\b[^>]*>\s*<span\b[^>]*>([\s\S]*?)<\/span>/gi)) {
-    // The enhancement's own box ends where its layout table does; its weapon table is the last table inside.
-    const rest = page.slice(m.index);
+  const boxes = [...page.matchAll(/<ul\b[^>]*\bclass="EnhancementsPts"[^>]*>\s*<li\b[^>]*>\s*<span\b[^>]*>([\s\S]*?)<\/span>/gi)];
+  for (const [i, m] of boxes.entries()) {
+    // The enhancement's own box ends where its layout table does, and before the next enhancement's; its weapon table
+    // is the last table inside.
+    const rest = page.slice(m.index, boxes[i + 1]?.index);
     const end = rest.search(/<\/tbody>\s*<\/tbody>\s*<\/table>/i);
     if (end < 0) continue;
     const block = rest.slice(0, end);

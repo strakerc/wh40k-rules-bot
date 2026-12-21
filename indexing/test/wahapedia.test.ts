@@ -453,10 +453,21 @@ describe("syncWahapedia", () => {
     expect(md).toContain("### Enhancement: Lost Blade (20 pts)\nThis model has the following weapon:\n");
     expect(res.report.warnings).toEqual(["Wahapedia: no weapon profile found for the enhancements Lost Blade"]);
 
-    // A faction page that can't be read is a warning; the export is still written.
+    // A faction page that can't be read is a warning; the export is still written, but read again next run.
     const down = await syncWahapedia(dir, { fetch: fakeSite(withWeapons, "2026-11-29 00:00:00").get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
-    expect(down.report.factions).toBe("refreshed");
+    expect(down.report.factions).toBe("failed");
     expect(down.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons: .*HTTP 404/);
+    expect(await readFile(docPath(dir, down.manifest.docs["wp::det::D1"]!.path), "utf8")).not.toContain("Big Sword: Melee");
+    const back = fakeSite(withWeapons, "2026-11-29 00:00:00", page);
+    const again = await syncWahapedia(dir, { fetch: back.get, sleep, now: () => new Date("2026-11-29T15:00:00Z") });
+    expect(again.report.factions).toBe("refreshed");
+    expect(await readFile(docPath(dir, again.manifest.docs["wp::det::D1"]!.path), "utf8")).toContain("Big Sword: Melee");
+  });
+
+  it("doesn't give an enhancement the weapons of the next one when its box doesn't close as usual", () => {
+    const open = enhancementBox("Plain Helm", "").replace(/<\/tbody><\/tbody><\/table><\/div>$/, "</tbody></table></div>");
+    const page = open + enhancementBox("Big Sword", weaponRow("Big Sword", "Melee"));
+    expect(Object.fromEntries(enhancementWeapons(page))).toEqual({ "big sword": ["Big Sword: Melee, A 6, WS 2+, S 7, AP -3, D 3"] });
   });
 
   it("reads a page again after a week even when the site map says it hasn't changed", async () => {
