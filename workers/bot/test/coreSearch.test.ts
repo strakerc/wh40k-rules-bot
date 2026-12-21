@@ -1,6 +1,6 @@
 // The Core Rules searched on their own: a question about a general rule that names a faction finds that faction's
 // stratagems first, so the Core Rules closest to it among themselves get a few places too.
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearCoreVectors, closestCoreIds, MAX_CORE_HITS } from "../src/coreSearch";
 import { retrieve, RULES_TOP_K, type Search } from "../src/retrieve";
 import { APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC } from "../src/store";
@@ -40,6 +40,27 @@ describe("closestCoreIds", () => {
     expect(s.vectorLookups.at(-1)).toEqual(["core:a"]);
   });
 
+  it("doesn't ask the index again for a chunk it didn't have until a while later", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = search();
+      await closestCoreIds([1, 0], ["core:a", "core:new"], new Set(), s);
+      await closestCoreIds([1, 0], ["core:a", "core:new"], new Set(), s);
+      expect(s.vectorLookups).toEqual([["core:a", "core:new"]]);
+      vi.advanceTimersByTime(10 * 60_000);
+      s.vectors.set("core:new", [1, 0]);
+      expect(await closestCoreIds([1, 0], ["core:a", "core:new"], new Set(), s, 1, 0)).toHaveLength(1);
+      expect(s.vectorLookups).toEqual([["core:a", "core:new"], ["core:new"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves out chunks scoring below the minimum", async () => {
+    const s = search();
+    expect(await closestCoreIds([1, 0], ["core:a", "core:b", "core:c"], new Set(), s, 3, 0.9)).toEqual(["core:a"]);
+  });
+
   it("does nothing for a search that can't read stored vectors", async () => {
     const s = search();
     const plain: Search = {
@@ -75,6 +96,23 @@ describe("retrieve", () => {
     const ids = (await retrieve("can knights fall back and shoot without a stratagem?", search, store)).sources.map((s) => s.chunkId);
     expect(ids.slice(0, RULES_TOP_K)).toEqual(factionHits);
     expect(ids.filter((id) => !factionHits.includes(id))).toEqual(["core:33:3", `${RULES_APPENDIX_DOC}:v:1:9`, "core:35:2"].slice(0, MAX_CORE_HITS));
+  });
+
+  it("adds none far below the search's best hit", async () => {
+    const store = new MemoryStore();
+    const search = new FakeSearch();
+    search.embed = async () => [1, 0];
+    store.chunks.set("strat:1:0", chunk("strat:1:0", { heading: "Stratagem: BIG GUNS (1CP)", category: "wahapedia" }));
+    search.ruleHits = [{ id: "strat:1:0", score: 0.95 }];
+    const core = (id: string, heading: string, vector: number[]) => {
+      store.chunks.set(id, chunk(id, { heading }));
+      search.vectors.set(id, vector);
+    };
+    core("core:33:3", "09.07 Fall-back Move", [0.9, 0.3]); // cosine 0.95
+    core("core:35:2", "10.06 Close-quarters Shooting", [0.6, 0.8]); // cosine 0.6
+    const ids = (await retrieve("can knights fall back and shoot?", search, store)).sources.map((s) => s.chunkId);
+    expect(ids).toContain("core:33:3");
+    expect(ids).not.toContain("core:35:2");
   });
 
   it("doesn't add a Core Rules chunk twice when the search or the rule's name found it", async () => {

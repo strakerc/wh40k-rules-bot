@@ -14,10 +14,25 @@ import type { ChunkRow, Store } from "./store";
 export const MAX_CORE_HITS = 3;
 
 /**
+ * How far below the search's best hit a Core Rules chunk may score and still be added. Measured on members' questions
+ * (bge-base, December 2026): the deciding Core Rules scored 0.04 to 0.08 below the best faction hit, and a question
+ * about one faction's rule scored its closest Core Rules about as close, so this only drops what is plainly unrelated.
+ */
+export const CORE_SCORE_MARGIN = 0.1;
+
+/** Ids read from the index per question at most; the rest are read by the next questions. */
+const MAX_LOOKUP_IDS = 400;
+
+/** How long an id the index didn't have (its document not embedded yet) is left alone before it is read again. */
+const ABSENT_RETRY_MS = 10 * 60_000;
+
+/**
  * Stored vectors by chunk id. A chunk id names its document's version, so its vector never changes; ids of a re-issued
  * document drop out of the cache the next time the Core Rules' headings are read.
  */
 const vectors = new Map<string, Float32Array>();
+/** Ids the index didn't have, and when it was asked. */
+const absent = new Map<string, number>();
 
 function norm(v: ArrayLike<number>): number {
   let s = 0;
@@ -35,35 +50,43 @@ function cosine(a: ArrayLike<number>, aNorm: number, b: Float32Array): number {
 
 /**
  * The ids of the Core Rules chunks closest to the question's vector, among the Core Rules alone, leaving out the
- * ones in `found` (the search has them already): at most `max`, best first. The vectors are read from the index once
- * and kept. Extra context only: an empty list when they can't be read.
+ * ones in `found` (the search has them already) and any scoring below `min`: at most `max`, best first. The vectors
+ * are read from the index once and kept. Extra context only: an empty list when they can't be read.
  */
 export async function closestCoreIds(
-  vector: number[], ids: string[], found: ReadonlySet<string>, search: Search, max = MAX_CORE_HITS,
+  vector: number[], ids: string[], found: ReadonlySet<string>, search: Search, max = MAX_CORE_HITS, min = 0,
 ): Promise<string[]> {
   if (!search.rulesVectors || !ids.length || !vector.length) return [];
   const want = new Set(ids);
   for (const id of vectors.keys()) if (!want.has(id)) vectors.delete(id);
-  const missing = ids.filter((id) => !vectors.has(id));
+  const now = Date.now();
+  for (const [id, at] of absent) if (!want.has(id) || now - at >= ABSENT_RETRY_MS) absent.delete(id);
+  const missing = ids.filter((id) => !vectors.has(id) && !absent.has(id)).slice(0, MAX_LOOKUP_IDS);
   if (missing.length) {
     for (const v of await search.rulesVectors(missing)) if (want.has(v.id)) vectors.set(v.id, Float32Array.from(v.values));
+    for (const id of missing) if (!vectors.has(id)) absent.set(id, now);
   }
   const qNorm = norm(vector);
   return ids
     .filter((id) => !found.has(id) && vectors.has(id))
     .map((id) => ({ id, score: cosine(vector, qNorm, vectors.get(id)!) }))
-    .filter((x) => x.score > 0)
+    .filter((x) => x.score > Math.max(0, min))
     .sort((a, b) => b.score - a.score)
     .slice(0, max)
     .map((x) => x.id);
 }
 
-/** The closest Core Rules chunks the search didn't find (see closestCoreIds), as rows, best first. */
+/**
+ * The closest Core Rules chunks the search didn't find among its `hits` (see closestCoreIds), as rows, best first;
+ * none scoring more than CORE_SCORE_MARGIN below the best hit.
+ */
 export async function closestCoreRules(
-  vector: number[], headings: Promise<{ id: string }[]>, found: string[], search: Search, store: Store,
+  vector: number[], headings: Promise<{ id: string }[]>, hits: { id: string; score: number }[], search: Search,
+  store: Store,
 ): Promise<ChunkRow[]> {
   try {
-    const ids = await closestCoreIds(vector, (await headings).map((h) => h.id), new Set(found), search);
+    const min = hits.length ? hits[0]!.score - CORE_SCORE_MARGIN : 0;
+    const ids = await closestCoreIds(vector, (await headings).map((h) => h.id), new Set(hits.map((h) => h.id)), search, MAX_CORE_HITS, min);
     const order = new Map(ids.map((id, i) => [id, i]));
     return (await store.getChunks(ids)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
   } catch (err) {
@@ -75,4 +98,5 @@ export async function closestCoreRules(
 /** For tests: forget the vectors read so far. */
 export function clearCoreVectors() {
   vectors.clear();
+  absent.clear();
 }

@@ -209,16 +209,23 @@ export function enhancementWeapons(html: string): Map<string, string[]> {
     if (!key || !tables.length) continue;
     const lines: string[] = [];
     for (const t of tables) {
-      const melee = /MELEE WEAPONS/i.test(t[0].split(/dsWeaponRow/i)[0]!); // the header row, above the first weapon
-      for (const row of t[0].matchAll(/<tr\b[^>]*\bclass="dsWeaponRow"[^>]*>([\s\S]*?)<\/tr>/gi)) {
-        const cells = [...row[1]!.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => c[1]!);
+      // One table can hold a RANGED WEAPONS and a MELEE WEAPONS header row, each above its own weapons.
+      let melee = false;
+      for (const row of t[0].matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)) {
+        if (!/\bclass="dsWeaponRow"/i.test(row[1]!)) {
+          if (/MELEE WEAPONS/i.test(row[2]!)) melee = true;
+          else if (/RANGED WEAPONS/i.test(row[2]!)) melee = false;
+          continue;
+        }
+        const cells = [...row[2]!.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => c[1]!);
         if (cells.length !== 7) continue;
         const name = tagsOut(/<b\b[^>]*\bdsWeaponName\b[^>]*>([\s\S]*?)<\/b>/i.exec(cells[0]!)?.[1] ?? "");
         const abilities = [...cells[0]!.matchAll(/<span\b[^>]*\bkwbw\b[^>]*>([\s\S]*?)<\/span>(?=\s*(?:<span\b[^>]*\bkwbw\b|<\/span>\s*$))/gi)]
           .map((a) => tagsOut(a[1]!)).filter(Boolean);
         const [range, a, skill, str, ap, dmg] = cells.slice(1).map((c) => tagsOut(c));
         if (!name) continue;
-        const stats = [melee ? "Melee" : `Range ${range}`, `A ${a}`, `${melee ? "WS" : "BS"} ${skill}`, `S ${str}`, `AP ${ap}`, `D ${dmg}`].join(", ");
+        const isMelee = melee || /^melee$/i.test(range ?? "");
+        const stats = [isMelee ? "Melee" : `Range ${range}`, `A ${a}`, `${isMelee ? "WS" : "BS"} ${skill}`, `S ${str}`, `AP ${ap}`, `D ${dmg}`].join(", ");
         lines.push(`${name}: ${stats}${abilities.length ? ` [${abilities.join(", ")}]` : ""}`);
       }
     }

@@ -443,13 +443,12 @@ export async function retrieve(question: string, search: Search, store: Store, g
         return null;
       })
     : Promise.resolve(null);
-  const closestIds = ruleHits.slice(0, RULES_TOP_K).map((h) => h.id);
-  const [byName, bySearch] = await Promise.all([
-    namedCoreRules(text, headings, closestIds, store),
-    closestCoreRules(vector, headings, closestIds, search, store),
+  const closestHits = ruleHits.slice(0, RULES_TOP_K);
+  const [named, core] = await Promise.all([
+    namedCoreRules(text, headings, closestHits.map((h) => h.id), store),
+    closestCoreRules(vector, headings, closestHits, search, store),
   ]);
-  const named = [...byName, ...bySearch.filter((c) => !byName.some((n) => n.id === c.id))];
-  const chunks = await rulesWithAmendments(ruleHits, store, named, await headings.catch(() => []));
+  const chunks = await rulesWithAmendments(ruleHits, store, named, await headings.catch(() => []), core);
   // Changes first, so an overview reads them before the rules they changed; then every source is numbered S1, S2….
   const changelog = await changes;
   const sources: Source[] = [...(changelog?.sources ?? []), ...chunks.map((c, i) => toSource(c, i))].map((s, i) => ({ ...s, key: `S${i + 1}` }));
@@ -514,13 +513,15 @@ const isAmendment = (c: ChunkRow) => AMENDMENT_KINDS.has(classifyChunk(c));
  */
 export async function rulesWithAmendments(
   hits: { id: string; score: number }[], store: Store, named: ChunkRow[] = [],
-  headings: { id: string; heading: string; doc_id: string }[] = [],
+  headings: { id: string; heading: string; doc_id: string }[] = [], core: ChunkRow[] = [],
 ): Promise<ChunkRow[]> {
   const order = new Map(hits.map((h, i) => [h.id, i]));
   const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
   const closest = all.slice(0, RULES_TOP_K);
-  // Rules the question names count as found too: their neighbours, sections and updates are looked up like the rest.
-  const top = [...closest, ...named.filter((c) => !closest.some((x) => x.id === c.id))];
+  // Rules the question names, and the Core Rules closest to it among themselves (closestCoreRules), count as found too:
+  // their neighbours, sections and updates are looked up like the rest.
+  const top: ChunkRow[] = [];
+  for (const c of [...closest, ...named, ...core]) if (!top.some((x) => x.id === c.id)) top.push(c);
   const sectionRules: ChunkRow[] = [];
   const base = await withSectionRules(await withShortNeighbours(top, store), store, new Set(top.map((c) => c.id)), sectionRules);
   const seen = new Set(base.map((c) => c.id));
@@ -534,7 +535,9 @@ export async function rulesWithAmendments(
   // rules from those), not for the short rules added beside them.
   // Section 25's linked sections too (an update to the battle size table), but not the PDF rules they point at.
   const official = [...top, ...sectionRules, ...linked.filter((c) => c.doc_id === APP_ONLY_CORE_RULES_DOC)].filter((c) => classifyChunk(c) !== "unofficial-summary");
-  // ruleTerms keeps only the first few names, so the rules the question names get their own places after them.
+  // ruleTerms keeps only the first few names, so the rules the question names get their own places after them. The Core
+  // Rules added by their own search come last in `top` and get no places of their own: they are a guess, and their
+  // updates shouldn't take the found rules' places.
   const namedTerms = named.flatMap((c) => (c.heading ? [ruleName(c.heading)] : [])).filter((n): n is string => !!n);
   const terms: string[] = [];
   // Once per rule, however it is written ("[Melta X]" also gives "Melta"): each match adds to an update's score.
@@ -629,8 +632,9 @@ async function withShortNeighbours(found: ChunkRow[], store: Store): Promise<Chu
   return found.flatMap((c) => [...of(c.id, true), c, ...of(c.id, false)]);
 }
 
-/** Vectors read from Vectorize per call. */
+/** Vectors read from Vectorize per call, and calls made at once. */
 const VECTOR_BATCH = 20;
+const VECTOR_CALLS = 4;
 
 /** Bindings-backed search: Workers AI for embeddings, Vectorize for both indexes. */
 export function cloudflareSearch(env: { AI: Ai; VECTORIZE: VectorizeIndex; NOTES_INDEX: VectorizeIndex }): Search {
@@ -650,10 +654,16 @@ export function cloudflareSearch(env: { AI: Ai; VECTORIZE: VectorizeIndex; NOTES
       return res.matches.map((m) => ({ id: m.id, score: m.score }));
     },
     async rulesVectors(ids) {
-      const batches: string[][] = [];
-      for (let i = 0; i < ids.length; i += VECTOR_BATCH) batches.push(ids.slice(i, i + VECTOR_BATCH));
-      const found = await Promise.all(batches.map((b) => env.VECTORIZE.getByIds(b)));
-      return found.flat().flatMap((v) => (v.values ? [{ id: v.id, values: v.values }] : []));
+      const found: { id: string; values: ArrayLike<number> }[] = [];
+      // A few calls at a time, not every batch at once.
+      for (let i = 0; i < ids.length; i += VECTOR_BATCH * VECTOR_CALLS) {
+        const calls: Promise<VectorizeVector[]>[] = [];
+        for (let j = i; j < Math.min(ids.length, i + VECTOR_BATCH * VECTOR_CALLS); j += VECTOR_BATCH) {
+          calls.push(env.VECTORIZE.getByIds(ids.slice(j, j + VECTOR_BATCH)));
+        }
+        for (const v of (await Promise.all(calls)).flat()) if (v.values) found.push({ id: v.id, values: v.values });
+      }
+      return found;
     },
     async upsertNote(id, vector) {
       await env.NOTES_INDEX.upsert([{ id: `c:${id}`, values: vector }]);

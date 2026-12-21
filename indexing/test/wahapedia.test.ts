@@ -317,6 +317,15 @@ describe("enhancementWeapons", () => {
     });
   });
 
+  it("reads a ranged and a melee weapon from one table, each under its own header", () => {
+    const meleeHeader = '<tr><td class="wTable_WEAPON"><div class="dsHeader">MELEE WEAPONS</div></td><td><div>RANGE</div></td></tr>';
+    const page = enhancementBox("Relic Pair", weaponRow("Relic Pistol", '12"') + meleeHeader + weaponRow("Relic Blade", "Melee").replace(">Melee<", ">-<"));
+    expect(enhancementWeapons(page).get("relic pair")).toEqual([
+      'Relic Pistol: Range 12", A 6, BS 2+, S 7, AP -3, D 3',
+      "Relic Blade: Melee, A 6, WS 2+, S 7, AP -3, D 3",
+    ]);
+  });
+
   it("leaves out an enhancement named twice on the page with different weapons", () => {
     const page = enhancementBox("Big Sword", weaponRow("Big Sword", "Melee")) + enhancementBox("Big Sword", weaponRow("Other Sword", "Melee"));
     expect(enhancementWeapons(page).has("big sword")).toBe(false);
