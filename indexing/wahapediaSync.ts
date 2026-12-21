@@ -47,6 +47,11 @@ export interface Manifest {
   coreRules: PageCheck | null;
   /** The Rules Appendix page, whose entries are only in the app (see parseRulesAppendixPage). */
   rulesAppendix?: PageCheck | null;
+  /**
+   * The weapons enhancements give, as last read from each faction's page (by faction id, then enhancement key; see
+   * enhancementWeapons): used again when that page can't be read, so one failed request doesn't take them out.
+   */
+  enhancementWeapons?: Record<string, Record<string, string[]>>;
   checkedAt: string | null;
   docs: Record<string, ManifestDoc>;
 }
@@ -187,34 +192,34 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
 /**
  * The weapons enhancements give, read from the pages of the factions that have such enhancements (a few pages, one
  * a second), by faction id. A page that can't be read, or an enhancement not found on its page, is a warning: those
- * enhancements are written without their weapon, as before, rather than holding back the whole export; `complete` is
- * false when a page couldn't be read, so the export is read again next run.
+ * enhancements are written without their weapon, as before, rather than holding back the whole export. For a page
+ * that can't be read, the weapons read from it last time (`last`) are used.
  */
 async function readWeaponPages(
-  exp: Export, page: (url: string) => Promise<string>, report: SyncReport,
-): Promise<{ weapons: Map<string, Map<string, string[]>>; complete: boolean }> {
+  exp: Export, page: (url: string) => Promise<string>, report: SyncReport, last: Manifest["enhancementWeapons"] = {},
+): Promise<Map<string, Map<string, string[]>>> {
   const out = new Map<string, Map<string, string[]>>();
-  let complete = true;
   for (const { factionId, url } of weaponPages(exp)) {
     try {
       out.set(factionId, enhancementWeapons(await page(url)));
     } catch (err) {
-      complete = false;
-      report.warnings.push(`Wahapedia faction page for enhancement weapons: ${err instanceof Error ? err.message : String(err)}`);
+      const kept = Object.hasOwn(last, factionId) ? last[factionId] : undefined;
+      if (kept) out.set(factionId, new Map(Object.entries(kept)));
+      report.warnings.push(`Wahapedia faction page for enhancement weapons${kept ? " (using the weapons read last time)" : ""}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   const missing = weaponEnhancements(exp)
     .filter((e) => out.has(e.faction_id ?? "") && !out.get(e.faction_id ?? "")!.has(enhancementKey(e.name ?? "")))
     .map((e) => e.name);
   if (missing.length) report.warnings.push(`Wahapedia: no weapon profile found for the enhancements ${missing.join(", ")}`);
-  return { weapons: out, complete };
+  return out;
 }
 
 /**
  * Brings the data repository up to date with Wahapedia: at most once a day, two small requests
  * say whether the export or the pages (the mission deck, the Core Rules) changed, and only then
  * are they read again (twenty-odd files, one a second). A source that fails leaves its documents
- * as they were (a faction page that fails only takes the weapons from its enhancements, until the next run).
+ * as they were.
  */
 export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Promise<{ manifest: Manifest; report: SyncReport }> {
   const now = opts.now ?? (() => new Date());
@@ -239,22 +244,18 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
     if (opts.force || update !== m.exportUpdate || age(m.exportCheckedAt) >= FULL_REFRESH_MS) {
       const exp = {} as Export;
       for (const [key, file] of Object.entries(EXPORT_FILES) as [ExportKey, string][]) exp[key] = parseCsv(await page(exportUrl(file)));
-      const { weapons, complete } = await readWeaponPages(exp, page, report);
+      const weapons = await readWeaponPages(exp, page, report, m.enhancementWeapons);
       const docs = buildFactionDocs(exp, weapons);
       const before = Object.keys(m.docs).filter(isFaction).length;
       if (docs.length < MIN_FACTION_DOCS || docs.length < before * MIN_KEPT_SHARE) {
         throw new Error(`the export gave only ${docs.length} documents (had ${before}); keeping the old ones`);
       }
       await applyGroup(dataDir, m, isFaction, docs, today, report);
+      m.enhancementWeapons = Object.fromEntries([...weapons].map(([id, w]) => [id, Object.fromEntries(w)]));
       report.factions = "refreshed";
-      // A faction page that couldn't be read left its enhancements without their weapons (the rest is written): the
-      // export isn't marked as read, so the next run reads it all again rather than a week later.
-      if (!complete) report.factions = "failed";
     }
-    if (report.factions !== "failed") {
-      m.exportUpdate = update;
-      m.exportCheckedAt = at.toISOString();
-    }
+    m.exportUpdate = update;
+    m.exportCheckedAt = at.toISOString();
   } catch (err) {
     report.factions = "failed";
     report.warnings.push(`Wahapedia faction export: ${err instanceof Error ? err.message : String(err)}`);

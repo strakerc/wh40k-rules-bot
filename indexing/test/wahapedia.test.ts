@@ -453,15 +453,18 @@ describe("syncWahapedia", () => {
     expect(md).toContain("### Enhancement: Lost Blade (20 pts)\nThis model has the following weapon:\n");
     expect(res.report.warnings).toEqual(["Wahapedia: no weapon profile found for the enhancements Lost Blade"]);
 
-    // A faction page that can't be read is a warning; the export is still written, but read again next run.
+    // A faction page that can't be read is a warning; the export is still written, with the weapons read last time.
     const down = await syncWahapedia(dir, { fetch: fakeSite(withWeapons, "2026-11-29 00:00:00").get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
-    expect(down.report.factions).toBe("failed");
-    expect(down.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons: .*HTTP 404/);
-    expect(await readFile(docPath(dir, down.manifest.docs["wp::det::D1"]!.path), "utf8")).not.toContain("Big Sword: Melee");
-    const back = fakeSite(withWeapons, "2026-11-29 00:00:00", page);
-    const again = await syncWahapedia(dir, { fetch: back.get, sleep, now: () => new Date("2026-11-29T15:00:00Z") });
-    expect(again.report.factions).toBe("refreshed");
-    expect(await readFile(docPath(dir, again.manifest.docs["wp::det::D1"]!.path), "utf8")).toContain("Big Sword: Melee");
+    expect(down.report.factions).toBe("refreshed");
+    expect(down.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons \(using the weapons read last time\): .*HTTP 404/);
+    expect(down.report.changed).toEqual([]);
+    expect(await readFile(docPath(dir, down.manifest.docs["wp::det::D1"]!.path), "utf8")).toContain("Big Sword: Melee");
+
+    // Without any read before, they are written without it.
+    const fresh = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const none = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
+    expect(none.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons: .*HTTP 404/);
+    expect(await readFile(docPath(fresh, none.manifest.docs["wp::det::D1"]!.path), "utf8")).not.toContain("Big Sword: Melee");
   });
 
   it("doesn't give an enhancement the weapons of the next one when its box doesn't close as usual", () => {

@@ -534,10 +534,12 @@ export async function rulesWithAmendments(
   // Amendments are searched for the rules the question found and the section rules added for its diagrams (the answer
   // rules from those), not for the short rules added beside them.
   // Section 25's linked sections too (an update to the battle size table), but not the PDF rules they point at.
-  const official = [...top, ...sectionRules, ...linked.filter((c) => c.doc_id === APP_ONLY_CORE_RULES_DOC)].filter((c) => classifyChunk(c) !== "unofficial-summary");
+  // The Core Rules added by their own search go last, so their names never push out the others'.
+  const guessed = new Set(core.filter((c) => !closest.some((x) => x.id === c.id) && !named.some((x) => x.id === c.id)).map((c) => c.id));
+  const official = [...top.filter((c) => !guessed.has(c.id)), ...sectionRules, ...linked.filter((c) => c.doc_id === APP_ONLY_CORE_RULES_DOC),
+    ...top.filter((c) => guessed.has(c.id))].filter((c) => classifyChunk(c) !== "unofficial-summary");
   // ruleTerms keeps only the first few names, so the rules the question names get their own places after them. The Core
-  // Rules added by their own search come last in `top` and get no places of their own: they are a guess, and their
-  // updates shouldn't take the found rules' places.
+  // Rules added by their own search get no places of their own: they are a guess.
   const namedTerms = named.flatMap((c) => (c.heading ? [ruleName(c.heading)] : [])).filter((n): n is string => !!n);
   const terms: string[] = [];
   // Once per rule, however it is written ("[Melta X]" also gives "Melta"): each match adds to an update's score.
