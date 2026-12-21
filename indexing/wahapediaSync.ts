@@ -47,6 +47,8 @@ export interface Manifest {
   coreRules: PageCheck | null;
   /** The Rules Appendix page, whose entries are only in the app (see parseRulesAppendixPage). */
   rulesAppendix?: PageCheck | null;
+  /** The export's Last_update that was read again once because some enhancements went without their weapons. */
+  exportRetried?: string | null;
   /**
    * The weapons enhancements give, as last read from each faction's page (by faction id, then enhancement key; see
    * enhancementWeapons): used again when that page can't be read, so one failed request doesn't take them out.
@@ -202,10 +204,11 @@ async function readWeaponPages(
   const out = new Map<string, Map<string, string[]>>();
   let retry = false;
   for (const { factionId, url } of weaponPages(exp)) {
+    const kept = Object.hasOwn(last, factionId) ? last[factionId] : undefined;
     try {
-      out.set(factionId, enhancementWeapons(await page(url)));
+      // What the page no longer shows (its layout changed, say) keeps what was read before.
+      out.set(factionId, new Map([...Object.entries(kept ?? {}), ...enhancementWeapons(await page(url))]));
     } catch (err) {
-      const kept = Object.hasOwn(last, factionId) ? last[factionId] : undefined;
       if (kept) out.set(factionId, new Map(Object.entries(kept)));
       else retry = true;
       report.warnings.push(`Wahapedia faction page for enhancement weapons${kept ? " (using the weapons read last time)" : ""}: ${err instanceof Error ? err.message : String(err)}`);
@@ -256,8 +259,11 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       await applyGroup(dataDir, m, isFaction, docs, today, report);
       m.enhancementWeapons = Object.fromEntries([...weapons].map(([id, w]) => [id, Object.fromEntries(w)]));
       report.factions = "refreshed";
-      // Some enhancements went without their weapons: read the export again at the next check (a day later).
-      if (retry) update = null;
+      // Some enhancements went without their weapons: read the export again at the next check (a day later), once.
+      if (retry && m.exportRetried !== update) {
+        m.exportRetried = update;
+        update = null;
+      }
     }
     if (update) {
       m.exportUpdate = update;

@@ -465,11 +465,28 @@ describe("syncWahapedia", () => {
     const none = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
     expect(none.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons: .*HTTP 404/);
     expect(await readFile(docPath(fresh, none.manifest.docs["wp::det::D1"]!.path), "utf8")).not.toContain("Big Sword: Melee");
-    expect(none.manifest.exportUpdate).toBeNull(); // so the next check reads it all again
-    const later = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons, undefined, page).get, sleep, now: () => new Date("2026-11-30T03:00:00Z") });
+    expect(none.manifest.exportUpdate).toBeNull(); // so the next check reads it all again, once
+    const still = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons).get, sleep, now: () => new Date("2026-11-30T03:00:00Z") });
+    expect(still.manifest.exportUpdate).not.toBeNull();
+    still.manifest.exportUpdate = null; // pretend the export changed
+    await writeFile(join(fresh, "manifest.json"), JSON.stringify(still.manifest));
+    const later = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons, undefined, page).get, sleep, now: () => new Date("2026-12-01T03:00:00Z") });
     expect(later.report.factions).toBe("refreshed");
     expect(await readFile(docPath(fresh, later.manifest.docs["wp::det::D1"]!.path), "utf8")).toContain("Big Sword: Melee");
     expect(later.manifest.exportUpdate).not.toBeNull();
+  });
+
+  it("keeps the weapons read before for enhancements the faction page no longer shows", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const withWeapons = {
+      ...bigExport(),
+      Enhancements: csv("faction_id|name|id|cost|detachment|detachment_id|upgrade|legend|description|support_leader", [
+        ["XX", "Big Sword", "E1", "30", "Hammer Host", "D1", "false", "", "This model has the following weapon:", ""],
+      ]),
+    };
+    await syncWahapedia(dir, { fetch: fakeSite(withWeapons, undefined, { [`${R}/factions/test-marines/`]: enhancementBox("Big Sword", weaponRow("Big Sword", "Melee")) }).get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    const res = await syncWahapedia(dir, { fetch: fakeSite(withWeapons, "2026-11-29 00:00:00", { [`${R}/factions/test-marines/`]: "<p>New layout</p>" }).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
+    expect(await readFile(docPath(dir, res.manifest.docs["wp::det::D1"]!.path), "utf8")).toContain("Big Sword: Melee");
   });
 
   it("doesn't give an enhancement the weapons of the next one when its box doesn't close as usual", () => {

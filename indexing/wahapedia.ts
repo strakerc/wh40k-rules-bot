@@ -603,7 +603,8 @@ function markRulesBody(body: string, mark: (level: string, attrs: string, inner:
     // Headings become markers first, so a heading inside a layout table survives it.
     .replace(/<h([23])\b([^>]*)>([\s\S]*?)<\/h\1>/gi, (_, level: string, attrs: string, inner: string) => `\n\u0001${mark(level, attrs, inner)}\n`);
   // Innermost tables first (the battle size table sits inside a layout table). FAQ entries are tables too, read below.
-  for (let guard = 0; guard < 200; guard++) {
+  // One table per pass, so at most as many passes as tables.
+  for (let left = (body.match(/<table\b/gi)?.length ?? 0) + 1; left > 0; left--) {
     const next = body.replace(/<table\b[^>]*>((?:(?!<table\b)[\s\S])*?)<\/table>/i, (t: string) =>
       // Only the table's own cells count: an FAQ table already found inside it doesn't make it one.
       /\bfaq_[QA]\b/.test(t.replace(/<faqtable\b[\s\S]*?<\/faqtable>/gi, "")) ? t.replace(/<(\/?)table\b/gi, "<$1faqtable") : tableLines(t));
