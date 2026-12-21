@@ -104,9 +104,9 @@ export interface Store extends Partial<ChangeStore> {
    */
   amendmentCandidates(): Promise<ChunkRow[]>;
   /**
-   * The headings of the live Core Rules' chunks (id and heading), the app-only section 25 included, so a rule the
-   * question names can be looked up by name. Cached for a while; an id from a re-issued document simply isn't found by
-   * getChunks.
+   * The headings of the live Core Rules' chunks (id and heading), the app-only section 25 and Rules Appendix included,
+   * so a rule the question names can be looked up by name and the Core Rules searched on their own. Cached for a while;
+   * an id from a re-issued document simply isn't found by getChunks.
    */
   coreRuleHeadings(): Promise<{ id: string; heading: string; doc_id: string; doc_version: string }[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
@@ -132,6 +132,11 @@ export interface Store extends Partial<ChangeStore> {
  * publishes only in the app. It is read from Wahapedia (indexing/wahapedia.ts) and counts as part of the Core Rules.
  */
 export const APP_ONLY_CORE_RULES_DOC = "wp::rules::core-rules-app-only";
+/**
+ * The Rules Appendix entries that explain the Core Rules ("05.02.01 Multiple Toughness Characteristics"), which Games
+ * Workshop publishes only in the app; read from Wahapedia too, and searched with the Core Rules (coreSearch.ts).
+ */
+export const RULES_APPENDIX_DOC = "wp::rules::rules-appendix";
 
 const CHUNK_COLUMNS = `c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category,
   d.last_updated`;
@@ -309,8 +314,8 @@ export function d1Store(db: D1Database): Store {
       }
       const fresh = headingCache.get(db);
       if (fresh && fresh !== hit) return fresh.rows;
-      // A few hundred rows, by the documents' title (the Core Rules is one document), and section 25's few first, so the
-      // limit can only cut the PDF's, as before.
+      // A few hundred rows, by the documents' title (the Core Rules is one document), and section 25's and the Rules
+      // Appendix's few first, so the limit can only cut the PDF's, as before.
       const rows = db
         .prepare(
           `SELECT c.id, c.heading, c.doc_id, c.doc_version FROM chunks c JOIN documents d ON d.object_id = c.doc_id
@@ -318,21 +323,22 @@ export function d1Store(db: D1Database): Store {
              AND ((d.category = 'core-rules-and-key-downloads' AND d.title LIKE 'Core Rules%'
                    AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
                    AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%')
-               OR d.object_id = ?1)
-           ORDER BY d.object_id = ?1 DESC, c.id
+               OR d.object_id IN (?1, ?2))
+           ORDER BY d.object_id IN (?1, ?2) DESC, c.id
            LIMIT 2100`,
         )
-        .bind(APP_ONLY_CORE_RULES_DOC)
+        .bind(APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC)
         .all<HeadingRow>()
         .then((r) => r.results);
       const entry = { at: Date.now(), ttl: AMENDMENT_CACHE_MS, rows };
       headingCache.set(db, entry);
-      // A scan without the PDF Core Rules (mid re-index, say) isn't kept: the next question scans again. Section 25's rows
-      // alone don't count, and stillLive can't tell, since it only checks the documents the rows came from. One without
-      // section 25 is kept only briefly.
+      // A scan without the PDF Core Rules (mid re-index, say) isn't kept: the next question scans again. The app-only
+      // rows alone don't count, and stillLive can't tell, since it only checks the documents the rows came from. One
+      // without section 25 or the Rules Appendix is kept only briefly.
       rows.then((r) => {
-        if (!r.some((x) => x.doc_id !== APP_ONLY_CORE_RULES_DOC)) { if (headingCache.get(db) === entry) headingCache.delete(db); }
-        else if (!r.some((x) => x.doc_id === APP_ONLY_CORE_RULES_DOC)) entry.ttl = PARTIAL_HEADINGS_MS;
+        const appOnly = [APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC];
+        if (!r.some((x) => !appOnly.includes(x.doc_id))) { if (headingCache.get(db) === entry) headingCache.delete(db); }
+        else if (!appOnly.every((d) => r.some((x) => x.doc_id === d))) entry.ttl = PARTIAL_HEADINGS_MS;
       },
         () => { if (headingCache.get(db) === entry) headingCache.delete(db); });
       return rows;

@@ -5,7 +5,8 @@ import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
 import { withSectionRules } from "./sections";
-import { APP_ONLY_CORE_RULES_DOC, type ChunkRow, type CorrectionRow, type Store } from "./store";
+import { closestCoreRules } from "./coreSearch";
+import { APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC, type ChunkRow, type CorrectionRow, type Store } from "./store";
 import { changeSourcesFor, type ChangeContext, type ChangeStore } from "./changes";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
@@ -14,6 +15,8 @@ export interface Search {
   embed(text: string): Promise<number[]>;
   queryRules(vector: number[], topK: number): Promise<{ id: string; score: number }[]>;
   queryNotes(vector: number[], topK: number): Promise<{ id: string; score: number }[]>;
+  /** The stored vectors of these rules chunks (ids not in the index are left out). Without it, the Core Rules aren't searched on their own. */
+  rulesVectors?(ids: string[]): Promise<{ id: string; values: ArrayLike<number> }[]>;
   upsertNote(id: number, vector: number[]): Promise<void>;
   deleteNote(id: number): Promise<void>;
 }
@@ -216,8 +219,9 @@ async function namedCoreRules(
   question: string, headings: Promise<{ id: string; heading: string; doc_id: string }[]>, closest: string[], store: Store,
 ): Promise<ChunkRow[]> {
   try {
-    // By the PDF's names only: section 25 is Wahapedia text, and comes in by its links (linkedSections).
-    const pdf = (await headings).filter((h) => h.doc_id !== APP_ONLY_CORE_RULES_DOC);
+    // By the PDF's names only: section 25 is Wahapedia text, and comes in by its links (linkedSections); the Rules
+    // Appendix comes in by the Core Rules' own search (closestCoreRules).
+    const pdf = (await headings).filter((h) => h.doc_id !== APP_ONLY_CORE_RULES_DOC && h.doc_id !== RULES_APPENDIX_DOC);
     const ids = namedRuleIds(question, pdf, MAX_NAMED_RULES, new Set(closest));
     const order = new Map(ids.map((id, i) => [id, i]));
     return (await store.getChunks(ids)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
@@ -439,7 +443,12 @@ export async function retrieve(question: string, search: Search, store: Store, g
         return null;
       })
     : Promise.resolve(null);
-  const named = await namedCoreRules(text, headings, ruleHits.slice(0, RULES_TOP_K).map((h) => h.id), store);
+  const closestIds = ruleHits.slice(0, RULES_TOP_K).map((h) => h.id);
+  const [byName, bySearch] = await Promise.all([
+    namedCoreRules(text, headings, closestIds, store),
+    closestCoreRules(vector, headings, closestIds, search, store),
+  ]);
+  const named = [...byName, ...bySearch.filter((c) => !byName.some((n) => n.id === c.id))];
   const chunks = await rulesWithAmendments(ruleHits, store, named, await headings.catch(() => []));
   // Changes first, so an overview reads them before the rules they changed; then every source is numbered S1, S2….
   const changelog = await changes;
@@ -620,6 +629,9 @@ async function withShortNeighbours(found: ChunkRow[], store: Store): Promise<Chu
   return found.flatMap((c) => [...of(c.id, true), c, ...of(c.id, false)]);
 }
 
+/** Vectors read from Vectorize per call. */
+const VECTOR_BATCH = 20;
+
 /** Bindings-backed search: Workers AI for embeddings, Vectorize for both indexes. */
 export function cloudflareSearch(env: { AI: Ai; VECTORIZE: VectorizeIndex; NOTES_INDEX: VectorizeIndex }): Search {
   return {
@@ -636,6 +648,12 @@ export function cloudflareSearch(env: { AI: Ai; VECTORIZE: VectorizeIndex; NOTES
     async queryNotes(vector, topK) {
       const res = await env.NOTES_INDEX.query(vector, { topK });
       return res.matches.map((m) => ({ id: m.id, score: m.score }));
+    },
+    async rulesVectors(ids) {
+      const batches: string[][] = [];
+      for (let i = 0; i < ids.length; i += VECTOR_BATCH) batches.push(ids.slice(i, i + VECTOR_BATCH));
+      const found = await Promise.all(batches.map((b) => env.VECTORIZE.getByIds(b)));
+      return found.flat().flatMap((v) => (v.values ? [{ id: v.id, values: v.values }] : []));
     },
     async upsertNote(id, vector) {
       await env.NOTES_INDEX.upsert([{ id: `c:${id}`, values: vector }]);

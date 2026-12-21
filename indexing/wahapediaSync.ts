@@ -11,8 +11,9 @@ import type { PdfHandle } from "../workers/ingest/src/extract";
 import type { IndexDoc } from "../workers/ingest/src/indexer";
 import type { Cloudflare } from "./cloudflare";
 import {
-  BASE, CATEGORY, EXPORT_FILES, ROOT, buildFactionDocs, coreRulesPage, exportUrl, fromMarkdown, missionPages, parseCoreRulesPage, parseCsv, parseMissionPage,
-  sha256, toMarkdown, versionFor, type Export, type ExportKey, type WahaDoc,
+  BASE, CATEGORY, CORE_RULES_DOC, EXPORT_FILES, ROOT, RULES_APPENDIX_DOC, buildFactionDocs, coreRulesPage, enhancementKey, enhancementWeapons, exportUrl,
+  fromMarkdown, missionPages, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage, rulesAppendixPage, sha256, toMarkdown,
+  versionFor, weaponEnhancements, weaponPages, type Export, type ExportKey, type WahaDoc,
 } from "./wahapedia";
 
 /** No user agent of a browser, and nothing that identifies the people using the bot. */
@@ -44,6 +45,8 @@ export interface Manifest {
   missions: PageCheck | null;
   /** The Core Rules page, read for the sections that are only in the app (see parseCoreRulesPage). */
   coreRules: PageCheck | null;
+  /** The Rules Appendix page, whose entries are only in the app (see parseRulesAppendixPage). */
+  rulesAppendix?: PageCheck | null;
   checkedAt: string | null;
   docs: Record<string, ManifestDoc>;
 }
@@ -57,7 +60,7 @@ export interface PageCheck {
   readAt?: string;
 }
 
-export const emptyManifest = (): Manifest => ({ exportUpdate: null, exportCheckedAt: null, missions: null, coreRules: null, checkedAt: null, docs: {} });
+export const emptyManifest = (): Manifest => ({ exportUpdate: null, exportCheckedAt: null, missions: null, coreRules: null, rulesAppendix: null, checkedAt: null, docs: {} });
 
 /** One polite request: our user agent, a timeout, at least a second since the last one, and only ever wahapedia.ru. */
 export function politeFetcher(get: typeof fetch = fetch, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))) {
@@ -122,6 +125,7 @@ export interface SyncReport {
   factions: "unchanged" | "refreshed" | "failed";
   missions: "unchanged" | "refreshed" | "failed";
   coreRules: "unchanged" | "refreshed" | "failed";
+  rulesAppendix: "unchanged" | "refreshed" | "failed";
   added: string[];
   changed: string[];
   removed: string[];
@@ -129,9 +133,10 @@ export interface SyncReport {
 }
 
 const isMission = (id: string) => id.startsWith("wp::mission::");
-const isCoreRules = (id: string) => id.startsWith("wp::rules::");
+const isCoreRules = (id: string) => id === CORE_RULES_DOC;
+const isRulesAppendix = (id: string) => id === RULES_APPENDIX_DOC;
 /** Faction documents: everything the export makes, so everything not read from a page. */
-const isFaction = (id: string) => !isMission(id) && !isCoreRules(id);
+const isFaction = (id: string) => !isMission(id) && !id.startsWith("wp::rules::");
 
 /**
  * Replaces one group of documents (the faction export, or one page) in the manifest and
@@ -180,6 +185,27 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
 }
 
 /**
+ * The weapons enhancements give, read from the pages of the factions that have such enhancements (a few pages, one
+ * a second), by faction id. A page that can't be read, or an enhancement not found on its page, is a warning: those
+ * enhancements are written without their weapon, as before, rather than holding back the whole export.
+ */
+async function readWeaponPages(exp: Export, page: (url: string) => Promise<string>, report: SyncReport): Promise<Map<string, Map<string, string[]>>> {
+  const out = new Map<string, Map<string, string[]>>();
+  for (const { factionId, url } of weaponPages(exp)) {
+    try {
+      out.set(factionId, enhancementWeapons(await page(url)));
+    } catch (err) {
+      report.warnings.push(`Wahapedia faction page for enhancement weapons: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const missing = weaponEnhancements(exp)
+    .filter((e) => out.has(e.faction_id ?? "") && !out.get(e.faction_id ?? "")!.has(enhancementKey(e.name ?? "")))
+    .map((e) => e.name);
+  if (missing.length) report.warnings.push(`Wahapedia: no weapon profile found for the enhancements ${missing.join(", ")}`);
+  return out;
+}
+
+/**
  * Brings the data repository up to date with Wahapedia: at most once a day, two small requests
  * say whether the export or the pages (the mission deck, the Core Rules) changed, and only then
  * are they read again (twenty-odd files, one a second). A source that fails leaves its documents
@@ -189,11 +215,13 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
   const now = opts.now ?? (() => new Date());
   const log = opts.log ?? (() => {});
   const m = await loadManifest(dataDir);
-  const report: SyncReport = { skipped: false, factions: "unchanged", missions: "unchanged", coreRules: "unchanged", added: [], changed: [], removed: [], warnings: [] };
+  const report: SyncReport = {
+    skipped: false, factions: "unchanged", missions: "unchanged", coreRules: "unchanged", rulesAppendix: "unchanged", added: [], changed: [], removed: [], warnings: [],
+  };
   const at = now();
   const age = (iso: string | null | undefined) => (iso ? at.getTime() - Date.parse(iso) : Infinity);
-  // A manifest from before the Core Rules were read gets them on the next run, not a day later.
-  if (!opts.force && age(m.checkedAt) < CHECK_EVERY_MS && m.coreRules) {
+  // A manifest from before the Core Rules or the Rules Appendix were read gets them on the next run, not a day later.
+  if (!opts.force && age(m.checkedAt) < CHECK_EVERY_MS && m.coreRules && m.rulesAppendix) {
     report.skipped = true;
     return { manifest: m, report };
   }
@@ -206,7 +234,7 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
     if (opts.force || update !== m.exportUpdate || age(m.exportCheckedAt) >= FULL_REFRESH_MS) {
       const exp = {} as Export;
       for (const [key, file] of Object.entries(EXPORT_FILES) as [ExportKey, string][]) exp[key] = parseCsv(await page(exportUrl(file)));
-      const docs = buildFactionDocs(exp);
+      const docs = buildFactionDocs(exp, await readWeaponPages(exp, page, report));
       const before = Object.keys(m.docs).filter(isFaction).length;
       if (docs.length < MIN_FACTION_DOCS || docs.length < before * MIN_KEPT_SHARE) {
         throw new Error(`the export gave only ${docs.length} documents (had ${before}); keeping the old ones`);
@@ -232,6 +260,7 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       },
     },
     { key: "coreRules" as const, label: "Wahapedia Core Rules", inGroup: isCoreRules, parse: parseCoreRulesPage, find: coreRulesPage },
+    { key: "rulesAppendix" as const, label: "Wahapedia Rules Appendix", inGroup: isRulesAppendix, parse: parseRulesAppendixPage, find: rulesAppendixPage },
   ];
   let siteMap: string | null = null;
   try {
@@ -260,9 +289,9 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
   }
 
   // A failed source is tried again on the next run rather than a day later.
-  if (report.factions !== "failed" && report.missions !== "failed" && report.coreRules !== "failed") m.checkedAt = at.toISOString();
+  if ([report.factions, report.missions, report.coreRules, report.rulesAppendix].every((r) => r !== "failed")) m.checkedAt = at.toISOString();
   await saveManifest(dataDir, m);
-  log(`Wahapedia: factions ${report.factions}, missions ${report.missions}, core rules ${report.coreRules}; ${report.added.length} added, ${report.changed.length} changed, ${report.removed.length} removed`);
+  log(`Wahapedia: factions ${report.factions}, missions ${report.missions}, core rules ${report.coreRules}, rules appendix ${report.rulesAppendix}; ${report.added.length} added, ${report.changed.length} changed, ${report.removed.length} removed`);
   return { manifest: m, report };
 }
 

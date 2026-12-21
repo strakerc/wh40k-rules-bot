@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { bodySize, chunkPages } from "../../workers/ingest/src/chunk";
 import {
-  CORE_RULES_URL, EXPORT_FILES, buildFactionDocs, coreRulesPage, errataIso, fromMarkdown, htmlToLines, missionPages, parseCoreRulesPage, parseCsv,
-  parseMissionPage, slugify, toMarkdown,
-  versionFor, type Export,
+  CORE_RULES_URL, EXPORT_FILES, RULES_APPENDIX_URL, buildFactionDocs, coreRulesPage, enhancementWeapons, errataIso, fromMarkdown, htmlToLines,
+  missionPages, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage, rulesAppendixPage, slugify, toMarkdown, versionFor, weaponPages,
+  type Export,
 } from "../wahapedia";
 import { docLoader, docPath, reconcile, syncWahapedia, type Manifest, type WahaStore } from "../wahapediaSync";
 
@@ -245,6 +245,96 @@ describe("parseCoreRulesPage", () => {
   });
 });
 
+// Made-up entries in the layout of Wahapedia's Rules Appendix page (enough of them to pass the size check).
+const filler = Array.from({ length: 60 }, (_, i) =>
+  `<a name="E${i}"></a><h3 id="E${i}" style="display:flex">Filler Entry ${i} <span class="h_number">09.${String(10 + (i % 80)).padStart(2, "0")}.${String(i + 1).padStart(2, "0")}</span></h3>Filler rule ${i}.<br><br>More of rule ${i}.<div><br></div>`).join("");
+const appendixHtml = `<html><body><div class="tooltip_templates"><h3>Top tip <span class="h_number">01.01.09</span></h3>tip text</div><h1>Rules Appendix</h1>
+  <h2 id="Books" class="outline_header_book">Books</h2><div>Book list</div>
+  <h2 id="Units-and-Models">Units and Models</h2>
+  <a name="Big-Toughness"></a><h3 id="Big-Toughness" style="display:flex">Mixed Sizes <span class="h_number">05.02.01</span></h3>When models differ, pick one:<br><ul><li>If <b><a href="/x">attached</a></b>, use the bodyguard's.</li><li>Otherwise the biggest.</li></ul><div><br></div>
+  <h3 id="Mods" style="display:flex">Changes <span class="h_number">02.02.01</span></h3><h3 id="What">What are Changes?</h3>A change is a change.<br><br><div class="redExample"><b>Example:</b> +1 is a change.</div>
+  <div class="faqErrataSpoiler"><div class="faqErrataHead"><h3>FAQ</h3><div><span class="FaqErrataToggleText">Show</span></div></div><div class="faqErrataSpoilerBody">
+    <div class="faq"><table><tr class="faq_Q_line"><td class="faq_Q">Q:</td><td><i>Twice?</i></td></tr><tr><td class="faq_A">A:</td><td><div>Once.</div></td></tr></table></div></div></div>
+  <div class="noprint page_breaker_ads"><div id="ezoic-pub-ad-placeholder-124"> </div><script>ezstandalone.cmd.push(function() {})</script></div>
+  <h3 id="Attack-Sequence" class="outline_header">Attack Sequence</h3><div>Section intro that isn't an entry.</div>
+  <h3 id="Step" style="display:flex">Step heading <span class="h_number">05.02</span></h3>Not an entry either.
+  ${filler}
+  <h2 id="Universal-Rules-Updates">Universal Rules Updates</h2><h3 id="CP">Modifying a Stratagem's CP Cost</h3>Official update text.
+  <!--noindex--><div class="tooltip_templates"><span><div class="tooltip_header">05.02.01 Mixed Sizes</div>hidden copy</span></div></body></html>`;
+
+describe("parseRulesAppendixPage", () => {
+  const doc = parseRulesAppendixPage(RULES_APPENDIX_URL, appendixHtml)!;
+  const md = toMarkdown(doc);
+
+  it("reads each numbered entry as its own section, with its steps and FAQ under it", () => {
+    expect(doc).toMatchObject({ objectId: "wp::rules::rules-appendix", path: "rules/rules-appendix.md", url: RULES_APPENDIX_URL });
+    expect(md).toContain("### 05.02.01 Mixed Sizes\nWhen models differ, pick one:\n• If attached, use the bodyguard's.\n• Otherwise the biggest.\n### 02.02.01 Changes: What are Changes?");
+    expect(md).toContain("A change is a change.\nExample: +1 is a change.\n### 02.02.01 Changes: FAQ\nQ: Twice?\nA: Once.\n### 09.10.01 Filler Entry 0");
+  });
+
+  it("leaves out what isn't an entry: chapter titles, section intros, official updates, tooltips and ads", () => {
+    for (const gone of ["Book list", "Section intro", "Not an entry", "Official update", "tip text", "hidden copy", "ezstandalone", "Show"]) expect(md).not.toContain(gone);
+    expect(md).toContain("### 09.69.60 Filler Entry 59\nFiller rule 59.\nMore of rule 59.\n");
+  });
+
+  it("chunks one entry at a time, with its number in the heading", () => {
+    const page = { page: 1, lines: doc.lines };
+    const { chunks } = chunkPages(doc.objectId, "v1", [page], bodySize([page]), null);
+    expect(chunks.slice(0, 4).map((c) => c.heading)).toEqual(["05.02.01 Mixed Sizes", "02.02.01 Changes: What are Changes?", "02.02.01 Changes: FAQ", "09.10.01 Filler Entry 0"]);
+  });
+
+  it("gives nothing when the entries are gone, or far more than an appendix's worth of text is found", () => {
+    expect(parseRulesAppendixPage(RULES_APPENDIX_URL, appendixHtml.replace(/h_number/g, "number"))).toBeNull();
+    expect(parseRulesAppendixPage(RULES_APPENDIX_URL, appendixHtml.replace(filler, ""))).toBeNull();
+    expect(parseRulesAppendixPage(RULES_APPENDIX_URL, appendixHtml.replace(filler, filler.repeat(30)))).toBeNull();
+  });
+
+  it("finds the page in the site map, or falls back to its address", () => {
+    expect(rulesAppendixPage(`<urlset><url><loc>${R}/the-rules/rules-appendix/</loc><lastmod>d</lastmod></url></urlset>`)).toEqual({ url: RULES_APPENDIX_URL, lastmod: "d" });
+    expect(rulesAppendixPage("<urlset></urlset>")).toEqual({ url: RULES_APPENDIX_URL, lastmod: null });
+  });
+});
+
+// An enhancement box and its weapon table in the layout of a Wahapedia faction page (made-up weapons).
+const enhancementBox = (name: string, weapons: string, after = "") =>
+  `<div class="BreakInsideAvoid"><table max-width="480px"><tbody><tbody><tr><td class="td_w"><ul class="EnhancementsPts"><li><span>${name}</span> <span>30 pts</span></li></ul>` +
+  `<p class="ShowFluff legend2">Fluff.</p><p>Captain model only. This model has the following weapon:</p><div class="itc"><table class="wTable"><tbody><tr><td class="wTable_WEAPON">` +
+  `<div class="dsHeader">${/>Melee</.test(weapons) ? "MELEE" : "RANGED"} WEAPONS</div></td><td><div>RANGE</div></td><td><div>A</div></td><td><div>WS</div></td><td><div>S</div></td><td><div>AP</div></td><td><div>D</div></td><tbody class="bkg bkg_reset"></tbody></tr></tbody>` +
+  `<tbody class="bkg">${weapons}</tbody></table></div>${after}</td></tr></tbody></tbody></table></div>`;
+const weaponRow = (name: string, range: string, kws: string[] = []) =>
+  `<tr class="wTable2_long"><td colspan="6"><span><b class="dsWeaponName">${name}</b></span></td></tr>` +
+  `<tr class="dsWeaponRow"><td class="wTable2_short"><span><b class="dsWeaponName">${name}</b> ${kws.map((k) => `<span class="kwbw dsColorXX"><span class="kwb"><span class="tooltip1"><span class="ttw kwbu">${k}</span></span></span></span>`).join(" ")}</span></td>` +
+  `<td><div class="ct">${range}</div></td><td><div class="ct">6</div></td><td><div class="ct">2+</div></td><td><div class="ct">7</div></td><td><div class="ct">-3</div></td><td><div class="ct">3</div></td></tr>`;
+
+describe("enhancementWeapons", () => {
+  it("reads each enhancement's weapons in the datasheets' style, with any rule printed under the table", () => {
+    const page = enhancementBox("Big Sword", weaponRow("Big Sword", "Melee")) +
+      enhancementBox("Orb&#8217;s Glow", weaponRow("Glow Orb", '12"', ["LETHAL HITS", "BLINDING"]), '<br><span class="kwb">[BLINDING]</span>: Enemy has -1 to hit.') +
+      `<div><ul class="EnhancementsPts"><li><span>Shiny Helm<span class="EnhUpgrade">UPGRADE</span></span></li></ul><p>No weapon.</p></td></tr></tbody></tbody></table></div>`;
+    expect(Object.fromEntries(enhancementWeapons(page))).toEqual({
+      "big sword": ["Big Sword: Melee, A 6, WS 2+, S 7, AP -3, D 3"],
+      "orb's glow": ['Glow Orb: Range 12", A 6, BS 2+, S 7, AP -3, D 3 [LETHAL HITS, BLINDING]', "[BLINDING]: Enemy has -1 to hit."],
+    });
+  });
+
+  it("leaves out an enhancement named twice on the page with different weapons", () => {
+    const page = enhancementBox("Big Sword", weaponRow("Big Sword", "Melee")) + enhancementBox("Big Sword", weaponRow("Other Sword", "Melee"));
+    expect(enhancementWeapons(page).has("big sword")).toBe(false);
+  });
+
+  it("finds the pages to read: only factions with such an enhancement, only on Wahapedia's faction pages", () => {
+    const exp = {
+      factions: parseCsv(csv("id|name|link", [["XX", "Test Marines", `${R}/factions/test-marines`], ["YY", "Other", "https://evil.example/factions/x"], ["ZZ", "None", `${R}/factions/none`]])),
+      detachments: parseCsv(csv("id|faction_id|name|type", [["D1", "XX", "Host", ""], ["D2", "YY", "Odd", ""], ["D3", "ZZ", "Ship", "Boarding Actions"]])),
+      enhancements: parseCsv(csv("faction_id|name|detachment_id|description", [
+        ["XX", "Big Sword", "D1", "<p>This model has the following weapon:</p>"], ["YY", "Orb", "D2", "This model has the following weapon:"],
+        ["ZZ", "Boarding Axe", "D3", "This model has the following weapon:"], ["XX", "Helm", "D1", "A 4+ save."],
+      ])),
+    };
+    expect(weaponPages(exp)).toEqual([{ factionId: "XX", url: `${R}/factions/test-marines/` }]);
+  });
+});
+
 // Enough faction documents to pass the "export looks complete" check.
 const bigExport = () => {
   const rows = Array.from({ length: 220 }, (_, i) => [`U${i}`, `Unit ${i}`, "XX", "1", "", "", "", "", "false", "false", "", "", "", "", `${R}/factions/test-marines/Unit-${i}`]);
@@ -253,13 +343,15 @@ const bigExport = () => {
   return { ...files, Datasheets: csv(header, rows), Datasheets_models: csv("datasheet_id|line|name|M|T|Sv|inv_sv|inv_sv_descr|W|Ld|OC|base_size|base_size_descr", models) };
 };
 
-function fakeSite(f: Record<string, string>, update = "2026-11-23 01:43:36") {
+function fakeSite(f: Record<string, string>, update = "2026-11-23 01:43:36", pages: Record<string, string> = {}) {
   const requests: string[] = [];
   const site: Record<string, string> = {
     [`${R}/Last_update.csv`]: csv("last_update", [[update]]),
-    [`${R}/SiteMap.xml`]: `<urlset><url><loc>${R}/the-rules/mission-deck-2026-27</loc><lastmod>2026-11-13</lastmod></url><url><loc>${R}/the-rules/core-rules</loc><lastmod>2026-11-14</lastmod></url></urlset>`,
+    [`${R}/SiteMap.xml`]: `<urlset><url><loc>${R}/the-rules/mission-deck-2026-27</loc><lastmod>2026-11-13</lastmod></url><url><loc>${R}/the-rules/core-rules</loc><lastmod>2026-11-14</lastmod></url><url><loc>${R}/the-rules/rules-appendix</loc><lastmod>2026-11-15</lastmod></url></urlset>`,
     [`${R}/the-rules/mission-deck-2026-27/`]: missionHtml,
     [`${R}/the-rules/core-rules/`]: coreHtml,
+    [`${R}/the-rules/rules-appendix/`]: appendixHtml,
+    ...pages,
     ...Object.fromEntries(Object.entries(f).map(([k, v]) => [`${R}/${k}.csv`, v])),
   };
   const get = (async (url: string, init?: RequestInit) => {
@@ -279,14 +371,15 @@ describe("syncWahapedia", () => {
     const site = fakeSite(bigExport());
     const t0 = new Date("2026-11-28T03:00:00Z");
     const first = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => t0 });
-    expect(first.report).toMatchObject({ factions: "refreshed", missions: "refreshed", coreRules: "refreshed", warnings: [] });
+    expect(first.report).toMatchObject({ factions: "refreshed", missions: "refreshed", coreRules: "refreshed", rulesAppendix: "refreshed", warnings: [] });
     expect(first.manifest.docs["wp::rules::core-rules-app-only"]).toMatchObject({ path: "rules/core-rules-app-only.md", url: CORE_RULES_URL });
+    expect(first.manifest.docs["wp::rules::rules-appendix"]).toMatchObject({ path: "rules/rules-appendix.md", url: RULES_APPENDIX_URL });
     expect(first.report.added.length).toBe(Object.keys(first.manifest.docs).length);
     const entry = first.manifest.docs["wp::unit::U5"]!;
     expect(entry).toMatchObject({ path: "test-marines/units/unit-5-u5.md", firstSeen: "2026-11-28", errataDate: "2026-10-14" });
     const md = await readFile(docPath(dir, entry.path), "utf8");
     expect(versionFor(md)).toBe(entry.file);
-    const fileCount = Object.keys(EXPORT_FILES).length + 4; // the export, Last_update, the site map, the mission page and the Core Rules
+    const fileCount = Object.keys(EXPORT_FILES).length + 5; // the export, Last_update, the site map, the mission page, the Core Rules and the Rules Appendix
     expect(site.requests.length).toBe(fileCount);
 
     // Within the day: no requests at all.
@@ -296,7 +389,7 @@ describe("syncWahapedia", () => {
 
     // Next day, same export date and site map: two requests, nothing changed.
     const next = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-29T09:00:00Z") });
-    expect(next.report).toMatchObject({ factions: "unchanged", missions: "unchanged", coreRules: "unchanged", added: [], changed: [], removed: [] });
+    expect(next.report).toMatchObject({ factions: "unchanged", missions: "unchanged", coreRules: "unchanged", rulesAppendix: "unchanged", added: [], changed: [], removed: [] });
     expect(site.requests.length).toBe(fileCount + 2);
   });
 
@@ -304,7 +397,7 @@ describe("syncWahapedia", () => {
     const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
     const site = fakeSite(bigExport());
     const first = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
-    const docs = Object.fromEntries(Object.entries(first.manifest.docs).filter(([id]) => !id.startsWith("wp::rules::")));
+    const docs = Object.fromEntries(Object.entries(first.manifest.docs).filter(([id]) => id !== "wp::rules::core-rules-app-only"));
     const old = { ...first.manifest, docs } as Partial<Manifest>;
     delete old.coreRules;
     await writeFile(join(dir, "manifest.json"), JSON.stringify(old));
@@ -312,6 +405,49 @@ describe("syncWahapedia", () => {
     const res = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T09:00:00Z") });
     expect(res.report).toMatchObject({ skipped: false, factions: "unchanged", missions: "unchanged", coreRules: "refreshed", added: ["Wahapedia: Core Rules - Muster Armies (app-only sections)"], removed: [] });
     expect(Object.keys(res.manifest.docs).length).toBe(Object.keys(first.manifest.docs).length);
+  });
+
+  it("reads the Rules Appendix straight away for a manifest from before it was read, and keeps it when the Core Rules are read", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const site = fakeSite(bigExport());
+    const first = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    const docs = Object.fromEntries(Object.entries(first.manifest.docs).filter(([id]) => id !== "wp::rules::rules-appendix"));
+    const old = { ...first.manifest, docs } as Partial<Manifest>;
+    delete old.rulesAppendix;
+    await writeFile(join(dir, "manifest.json"), JSON.stringify(old));
+
+    const res = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T09:00:00Z") });
+    expect(res.report).toMatchObject({ skipped: false, coreRules: "unchanged", rulesAppendix: "refreshed", added: ["Wahapedia: Core Rules - Rules Appendix (app-only entries)"], removed: [] });
+    expect(Object.keys(res.manifest.docs).length).toBe(Object.keys(first.manifest.docs).length);
+    // Re-reading the Core Rules page replaces only its own document.
+    const again = await syncWahapedia(dir, { fetch: site.get, sleep, force: true, now: () => new Date("2026-11-28T10:00:00Z") });
+    expect(again.report.removed).toEqual([]);
+    expect(again.manifest.docs["wp::rules::rules-appendix"]).toBeDefined();
+  });
+
+  it("reads the weapons enhancements give from the faction page, and warns about any it can't find", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const big = bigExport();
+    const withWeapons = {
+      ...big,
+      Enhancements: csv("faction_id|name|id|cost|detachment|detachment_id|upgrade|legend|description|support_leader", [
+        ["XX", "Big Sword", "E1", "30", "Hammer Host", "D1", "false", "", "<p>Captain model only. This model has the following weapon:</p>", ""],
+        ["XX", "Lost Blade", "E2", "20", "Hammer Host", "D1", "false", "", "This model has the following weapon:", ""],
+      ]),
+    };
+    const page = { [`${R}/factions/test-marines/`]: enhancementBox("Big Sword", weaponRow("Big Sword", "Melee")) };
+    const site = fakeSite(withWeapons, undefined, page);
+    const res = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    expect(site.requests.filter((u) => u.includes("/factions/"))).toEqual([`${R}/factions/test-marines/`]);
+    const md = await readFile(docPath(dir, res.manifest.docs["wp::det::D1"]!.path), "utf8");
+    expect(md).toContain("### Enhancement: Big Sword (30 pts)\nCaptain model only. This model has the following weapon:\nBig Sword: Melee, A 6, WS 2+, S 7, AP -3, D 3\n");
+    expect(md).toContain("### Enhancement: Lost Blade (20 pts)\nThis model has the following weapon:\n");
+    expect(res.report.warnings).toEqual(["Wahapedia: no weapon profile found for the enhancements Lost Blade"]);
+
+    // A faction page that can't be read is a warning; the export is still written.
+    const down = await syncWahapedia(dir, { fetch: fakeSite(withWeapons, "2026-11-29 00:00:00").get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
+    expect(down.report.factions).toBe("refreshed");
+    expect(down.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons: .*HTTP 404/);
   });
 
   it("reads a page again after a week even when the site map says it hasn't changed", async () => {
@@ -403,7 +539,7 @@ function memoryStore(rows: Awaited<ReturnType<WahaStore["rows"]>> = []) {
 }
 
 const manifest = (ids: string[]): Manifest => ({
-  exportUpdate: null, exportCheckedAt: null, missions: null, coreRules: null, checkedAt: null,
+  exportUpdate: null, exportCheckedAt: null, missions: null, coreRules: null, rulesAppendix: null, checkedAt: null,
   docs: Object.fromEntries(ids.map((id) => [id, { title: id, url: "u", path: `${id.replace(/:/g, "-")}.md`, file: `f-${id}`, sha256: "s", firstSeen: "2026-11-28", errataDate: null }])),
 });
 const row = (id: string, file = `f-${id}`, removed: string | null = null) => ({ object_id: id, file, title: id, url: "u", last_updated: "2026-11-28", removed_at: removed });

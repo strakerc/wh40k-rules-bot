@@ -157,6 +157,83 @@ class Doc {
   }
 }
 
+/**
+ * An enhancement that gives its bearer a weapon ends its text there ("This model has the following weapon:"): the export
+ * leaves the weapon's profile out, so it is read from the faction's page (see enhancementWeapons).
+ */
+const GIVES_WEAPON = /following weapons?\s*[:.]?\s*(?:<\/p>\s*)?$/i;
+export const givesWeapon = (e: Row) => GIVES_WEAPON.test((e.description ?? "").trim());
+
+/** An enhancement's name as a key: case, curly quotes and spacing don't count. */
+export const enhancementKey = (name: string) => tagsOut(name).replace(/[‘’`´]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * The factions whose pages hold the weapons the export leaves out, with each page's address: only factions with such
+ * an enhancement, and only a page on Wahapedia's 11th edition faction pages.
+ */
+export function weaponPages(exp: Pick<Export, "factions" | "enhancements" | "detachments">): { factionId: string; url: string }[] {
+  const links = new Map(exp.factions.map((f) => [f.id ?? "", f.link ?? ""]));
+  const ids = new Set(weaponEnhancements(exp).map((e) => e.faction_id ?? ""));
+  const page = new RegExp(`^${ROOT.replace(/\./g, "\\.")}/factions/[a-z0-9-]+/?$`);
+  return [...ids].filter((id) => page.test(links.get(id) ?? "")).map((id) => ({ factionId: id, url: links.get(id)!.replace(/\/?$/, "/") }));
+}
+
+/** The enhancements of the detachments we index that give a weapon. */
+export function weaponEnhancements(exp: Pick<Export, "enhancements" | "detachments">): Row[] {
+  const live = new Set(exp.detachments.filter((d) => !SKIPPED_TYPES.test(d.type ?? "")).map((d) => d.id));
+  return exp.enhancements.filter((e) => live.has(e.detachment_id) && givesWeapon(e));
+}
+
+/** Most weapon profiles one enhancement gives; more means we are reading something other than its table. */
+const MAX_ENHANCEMENT_WEAPONS = 4;
+
+/**
+ * The weapons each enhancement on a faction page gives, by enhancement name (see enhancementKey), as lines in the
+ * datasheets' style ("Big Sword: Melee, A 6, WS 2+, S 7, AP -3, D 3 [Lethal Hits]"), followed by any rule printed
+ * under the table for one of its abilities. An enhancement named twice on the page with different weapons is left out
+ * rather than guessed at.
+ */
+export function enhancementWeapons(html: string): Map<string, string[]> {
+  const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
+  const out = new Map<string, string[]>();
+  const clash = new Set<string>();
+  for (const m of page.matchAll(/<ul\b[^>]*\bclass="EnhancementsPts"[^>]*>\s*<li\b[^>]*>\s*<span\b[^>]*>([\s\S]*?)<\/span>/gi)) {
+    // The enhancement's own box ends where its layout table does; its weapon table is the last table inside.
+    const rest = page.slice(m.index);
+    const end = rest.search(/<\/tbody>\s*<\/tbody>\s*<\/table>/i);
+    if (end < 0) continue;
+    const block = rest.slice(0, end);
+    // An upgrade's "UPGRADE" tag sits inside the name's span: the name is the text before it.
+    const key = enhancementKey(m[1]!.replace(/<span\b[^>]*\bEnhUpgrade\b[\s\S]*$/i, ""));
+    const tables = [...block.matchAll(/<table\b[^>]*\bclass="wTable"[^>]*>[\s\S]*?<\/table>/gi)];
+    if (!key || !tables.length) continue;
+    const lines: string[] = [];
+    for (const t of tables) {
+      const melee = /MELEE WEAPONS/i.test(t[0].split(/dsWeaponRow/i)[0]!); // the header row, above the first weapon
+      for (const row of t[0].matchAll(/<tr\b[^>]*\bclass="dsWeaponRow"[^>]*>([\s\S]*?)<\/tr>/gi)) {
+        const cells = [...row[1]!.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => c[1]!);
+        if (cells.length !== 7) continue;
+        const name = tagsOut(/<b\b[^>]*\bdsWeaponName\b[^>]*>([\s\S]*?)<\/b>/i.exec(cells[0]!)?.[1] ?? "");
+        const abilities = [...cells[0]!.matchAll(/<span\b[^>]*\bkwbw\b[^>]*>([\s\S]*?)<\/span>(?=\s*(?:<span\b[^>]*\bkwbw\b|<\/span>\s*$))/gi)]
+          .map((a) => tagsOut(a[1]!)).filter(Boolean);
+        const [range, a, skill, str, ap, dmg] = cells.slice(1).map((c) => tagsOut(c));
+        if (!name) continue;
+        const stats = [melee ? "Melee" : `Range ${range}`, `A ${a}`, `${melee ? "WS" : "BS"} ${skill}`, `S ${str}`, `AP ${ap}`, `D ${dmg}`].join(", ");
+        lines.push(`${name}: ${stats}${abilities.length ? ` [${abilities.join(", ")}]` : ""}`);
+      }
+    }
+    if (!lines.length || lines.length > MAX_ENHANCEMENT_WEAPONS) continue;
+    // A rule printed under the table, such as what a weapon's own ability does.
+    const last = tables[tables.length - 1]!;
+    lines.push(...htmlToLines(block.slice(last.index! + last[0].length)));
+    const prev = out.get(key);
+    if (prev && prev.join("\n") !== lines.join("\n")) clash.add(key);
+    else out.set(key, lines);
+  }
+  for (const key of clash) out.delete(key);
+  return out;
+}
+
 /** Battle formats we don't index: their detachments and stratagems only apply in that format. */
 const SKIPPED_TYPES = /^boarding actions/i;
 /** Warhammer Legends datasheets aren't used in matched play; leave them out to save embedding budget. */
@@ -164,9 +241,10 @@ const SKIPPED_SOURCES = /legends/i;
 
 /**
  * Builds the faction documents from the export: one with each faction's army rules, one per
- * detachment (its rules, enhancements and stratagems) and one per datasheet.
+ * detachment (its rules, enhancements and stratagems) and one per datasheet. `weapons` holds, by faction id, the
+ * weapons the enhancements on that faction's page give (see enhancementWeapons), which the export leaves out.
  */
-export function buildFactionDocs(exp: Export): WahaDoc[] {
+export function buildFactionDocs(exp: Export, weapons: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map()): WahaDoc[] {
   const factions = new Map(exp.factions.filter((f) => f.id && f.name).map((f) => [f.id!, f]));
   const sources = new Map(exp.sources.map((s) => [s.id!, s]));
   // A faction's own book (its codex or faction pack entry) says which errata Wahapedia has applied.
@@ -222,6 +300,7 @@ export function buildFactionDocs(exp: Export): WahaDoc[] {
       const cost = e.cost ? ` (${e.cost} pts)` : "";
       d.section(`${e.upgrade === "true" ? "Upgrade" : "Enhancement"}: ${e.name}${cost}`);
       d.add(...htmlToLines(e.support_leader ?? ""), ...htmlToLines(e.description ?? ""));
+      if (givesWeapon(e)) d.add(...(weapons.get(e.faction_id ?? "")?.get(enhancementKey(e.name ?? "")) ?? []));
     }
     for (const s of stratagems.get(det.id) ?? []) {
       if (SKIPPED_TYPES.test(s.type ?? "")) continue;
@@ -388,6 +467,7 @@ export function parseMissionPage(url: string, html: string): WahaDoc | null {
 
 /** The Core Rules page on Wahapedia. */
 export const CORE_RULES_URL = `${ROOT}/the-rules/core-rules`;
+export const CORE_RULES_DOC = "wp::rules::core-rules-app-only";
 /**
  * The Core Rules sections Games Workshop publishes only in the Warhammer 40,000 app, not in the
  * Core Rules PDF (which stops at section 24 and the Rules Appendix), by their anchor on Wahapedia's
@@ -475,36 +555,14 @@ export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
     body += next ? rest.slice(0, next.index) : rest;
   }
   if (!body) return null;
-  body = body
-    .replace(/<p\b[^>]*\bShowFluff\b[^>]*>[\s\S]*?<\/p>/gi, "")
-    // The FAQ's "Show"/"Hide" toggle.
-    .replace(/<span\b[^>]*\bFaqErrataToggleText\b[^>]*>[\s\S]*?<\/span>/gi, "")
-    // Headings become markers first, so a heading inside a layout table survives it.
-    .replace(/<h([23])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level: string, inner: string) => {
-      const { name, number } = numberedHeading(inner);
-      return `\n\u0001${level === "2" || number ? "S" : "I"}${number ? `${number} ` : ""}${name}\n`;
-    });
-  // Innermost tables first (the battle size table sits inside a layout table). FAQ entries are tables too, read below.
-  for (let guard = 0; guard < 200; guard++) {
-    const next = body.replace(/<table\b[^>]*>((?:(?!<table\b)[\s\S])*?)<\/table>/i, (t: string) =>
-      // Only the table's own cells count: an FAQ table already found inside it doesn't make it one.
-      /\bfaq_[QA]\b/.test(t.replace(/<faqtable\b[\s\S]*?<\/faqtable>/gi, "")) ? t.replace(/<(\/?)table\b/gi, "<$1faqtable") : tableLines(t));
-    if (next === body) break;
-    body = next;
-  }
-  body = body.replace(/<(\/?)faqtable\b/gi, "<$1table");
-
-  // Unlike the mission cards, spans here are keywords inside running text ("<span>Enhancement</span>s"), so they add no spaces.
-  const marked = body
-    .replace(/<td\b[^>]*\bclass="faq_([QA])"[^>]*>[\s\S]*?<\/td>/gi, (_, qa: string) => `\n${qa}: `)
-    .replace(/<\/td>\s*<td\b[^>]*>/gi, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<li\b[^>]*>/gi, "\n• ")
-    .replace(/<\/?(p|li|ul|ol|div|section|article|header|dl|dt|dd|tr|table|tbody|h[1-6])\b[^>]*>/gi, "\n");
+  const marked = markRulesBody(body, (level, _attrs, inner) => {
+    const { name, number } = numberedHeading(inner);
+    return `${level === "2" || number ? "S" : "I"}${number ? `${number} ` : ""}${name}`;
+  });
 
   const d = new Doc();
   let section: string | null = null;
-  for (const raw of marked.split("\n")) {
+  for (const raw of marked) {
     if (raw.startsWith("\u0001")) {
       const t = raw.slice(2).trim();
       if (!t) continue;
@@ -519,7 +577,109 @@ export function parseCoreRulesPage(url: string, html: string): WahaDoc | null {
   const lines = joinFaq(d.lines);
   const bodyLines = lines.filter((l) => l.size === SIZE.body).length;
   if (bodyLines < 5 || bodyLines > MAX_CORE_BODY_LINES) return null;
-  return { objectId: "wp::rules::core-rules-app-only", title: "Wahapedia: Core Rules - Muster Armies (app-only sections)", url, path: "rules/core-rules-app-only.md", lines, errataDate: null };
+  return { objectId: CORE_RULES_DOC, title: "Wahapedia: Core Rules - Muster Armies (app-only sections)", url, path: "rules/core-rules-app-only.md", lines, errataDate: null };
+}
+
+/**
+ * A rules page's content as lines, ready to read: fluff and the FAQ toggles dropped, each <h2>/<h3> turned into a
+ * marker line ("\u0001" then what `mark` returns for it: "S…" starts a section, "I…" an item inside it, "X" a part
+ * that isn't read), data tables written row by row (see tableLines), FAQ entries as "Q:" and "A:" lines and list
+ * items as bullets.
+ */
+function markRulesBody(body: string, mark: (level: string, attrs: string, inner: string) => string): string[] {
+  body = body
+    .replace(/<p\b[^>]*\bShowFluff\b[^>]*>[\s\S]*?<\/p>/gi, "")
+    // The FAQ's "Show"/"Hide" toggle.
+    .replace(/<span\b[^>]*\bFaqErrataToggleText\b[^>]*>[\s\S]*?<\/span>/gi, "")
+    // Headings become markers first, so a heading inside a layout table survives it.
+    .replace(/<h([23])\b([^>]*)>([\s\S]*?)<\/h\1>/gi, (_, level: string, attrs: string, inner: string) => `\n\u0001${mark(level, attrs, inner)}\n`);
+  // Innermost tables first (the battle size table sits inside a layout table). FAQ entries are tables too, read below.
+  for (let guard = 0; guard < 200; guard++) {
+    const next = body.replace(/<table\b[^>]*>((?:(?!<table\b)[\s\S])*?)<\/table>/i, (t: string) =>
+      // Only the table's own cells count: an FAQ table already found inside it doesn't make it one.
+      /\bfaq_[QA]\b/.test(t.replace(/<faqtable\b[\s\S]*?<\/faqtable>/gi, "")) ? t.replace(/<(\/?)table\b/gi, "<$1faqtable") : tableLines(t));
+    if (next === body) break;
+    body = next;
+  }
+  body = body.replace(/<(\/?)faqtable\b/gi, "<$1table");
+
+  // Unlike the mission cards, spans here are keywords inside running text ("<span>Enhancement</span>s"), so they add no spaces.
+  return body
+    .replace(/<td\b[^>]*\bclass="faq_([QA])"[^>]*>[\s\S]*?<\/td>/gi, (_, qa: string) => `\n${qa}: `)
+    .replace(/<\/td>\s*<td\b[^>]*>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<\/?(p|li|ul|ol|div|section|article|header|dl|dt|dd|tr|table|tbody|h[1-6])\b[^>]*>/gi, "\n")
+    .split("\n");
+}
+
+/** The Rules Appendix page on Wahapedia. */
+export const RULES_APPENDIX_URL = `${ROOT}/the-rules/rules-appendix`;
+export const RULES_APPENDIX_DOC = "wp::rules::rules-appendix";
+/**
+ * Most body lines the appendix should come to (about 120 entries, some with an FAQ or a table; about 600 in December
+ * 2026); far more means the page layout changed under us, far fewer that we no longer find the entries.
+ */
+const MIN_APPENDIX_BODY_LINES = 100;
+const MAX_APPENDIX_BODY_LINES = 3000;
+/** An appendix entry's own number: the Core Rules section it explains and one more part ("05.02.01"). */
+const ENTRY_NUMBER = /^\d{2}\.\d{2}\.\d{2}$/;
+
+/** The Rules Appendix page's entry in the site map; the page itself (with no last-modified time) when it isn't listed. */
+export function rulesAppendixPage(sitemap: string): { url: string; lastmod: string | null } {
+  for (const m of sitemap.matchAll(/<url>\s*<loc>([^<]+)<\/loc>(?:\s*<lastmod>([^<]+)<\/lastmod>)?/g)) {
+    if (m[1]!.trim().replace(/\/$/, "") === RULES_APPENDIX_URL) return { url: RULES_APPENDIX_URL, lastmod: m[2]?.trim() ?? null };
+  }
+  return { url: RULES_APPENDIX_URL, lastmod: null };
+}
+
+/**
+ * Reads the Rules Appendix: the entries Games Workshop publishes in the Warhammer 40,000 app to explain how the Core
+ * Rules work ("05.02.01 Multiple Toughness Characteristics": which Toughness a unit with several uses). The Core
+ * Rules PDF prints only a handful of them. Each numbered entry is a section of its own, with its FAQ filed under it
+ * ("05.02.01 …: FAQ"); everything else on the page (chapter titles, the step headings they sit under, the official
+ * Universal Rules Updates, which come from Games Workshop's own document) is left out. Null when the entries aren't
+ * on the page, or when far more than they should be is.
+ */
+export function parseRulesAppendixPage(url: string, html: string): WahaDoc | null {
+  let page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
+  // From the first numbered entry under the page's title to the end of its content (tooltip templates come before the
+  // title as well as after the content).
+  const title = page.search(/<h1\b/i);
+  if (title > 0) page = page.slice(title);
+  const first = [...page.matchAll(/<h3\b[^>]*>([\s\S]*?)<\/h3>/gi)].find((h) => ENTRY_NUMBER.test(numberedHeading(h[1]!).number ?? ""));
+  if (!first) return null;
+  let body = page.slice(first.index);
+  const end = body.search(CONTENT_END);
+  if (end >= 0) body = body.slice(0, end);
+  body = body.replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");
+  const marked = markRulesBody(body, (level, attrs, inner) => {
+    const { name, number } = numberedHeading(inner);
+    if (level !== "3" || /\boutline_header\b/.test(attrs)) return "X";
+    if (number && ENTRY_NUMBER.test(number) && name) return `S${number} ${name}`;
+    // An unnumbered <h3> is part of the entry above it: a step ("Applying Modifiers"), its FAQ or its errata.
+    return number ? "X" : `I${name}`;
+  });
+
+  const d = new Doc();
+  let section: string | null = null;
+  for (const raw of marked) {
+    if (raw.startsWith("\u0001")) {
+      const kind = raw[1];
+      const t = raw.slice(2).trim();
+      if (kind === "S" && t) d.section((section = t));
+      else if (kind === "I" && t && section) d.section(`${section}: ${t}`);
+      else if (kind === "X") section = null;
+      continue;
+    }
+    if (section === null) continue;
+    const t = tagsOut(raw).replace(/^([QA]):\s*$/, "$1:");
+    if (t) d.add(t);
+  }
+  const lines = joinFaq(d.lines);
+  const bodyLines = lines.filter((l) => l.size === SIZE.body).length;
+  if (bodyLines < MIN_APPENDIX_BODY_LINES || bodyLines > MAX_APPENDIX_BODY_LINES) return null;
+  return { objectId: RULES_APPENDIX_DOC, title: "Wahapedia: Core Rules - Rules Appendix (app-only entries)", url, path: "rules/rules-appendix.md", lines, errataDate: null };
 }
 
 function joinFaq(lines: Line[]): Line[] {
