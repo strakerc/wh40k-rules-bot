@@ -3,7 +3,7 @@ import { buildUserMessage, SYSTEM_PROMPT } from "../src/answer";
 import { classifyChunk, ruleTerms, termMatches } from "../src/authority";
 import { MAX_EXTRA_AMENDMENTS, RULES_TOP_K, retrieve } from "../src/retrieve";
 import { citationLabel } from "../src/render";
-import { APP_ONLY_CORE_RULES_DOC, d1Store, type ChunkRow } from "../src/store";
+import { APP_ONLY_CORE_RULES_DOC, d1Store, RULES_APPENDIX_DOC, type ChunkRow } from "../src/store";
 import { sqliteD1 } from "./d1-sqlite";
 import { chunk, FakeSearch, MemoryStore } from "./fakes";
 
@@ -266,6 +266,25 @@ describe("d1Store amendment lookups (real SQLite)", () => {
     expect(both).toEqual(["15.08 Fire Overwatch 1CP", "25.03 Select Battle Size"]);
     add("core:v:1:1", "core", "15.09 Snap Shooting");
     expect(await store.coreRuleHeadings()).toHaveLength(2); // a whole scan is kept
+  });
+
+  it("lists the Rules Appendix with the Core Rules, but not as the Core Rules on its own", async () => {
+    const { d1, raw } = sqliteD1();
+    const doc = (id: string, title: string, category: string) =>
+      raw.prepare(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at)
+                   VALUES (?, ?, ?, ?, 'v', 'x', '', '', 'now')`).run(id, title, id, category);
+    const add = (id: string, doc: string, heading: string) =>
+      raw.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, ?, 1, ?, 't', 'v')").run(id, doc, heading);
+    doc(RULES_APPENDIX_DOC, "Wahapedia: Core Rules - Rules Appendix (app-only entries)", "wahapedia");
+    doc(APP_ONLY_CORE_RULES_DOC, "Wahapedia: Core Rules - Muster Armies (app-only sections)", "wahapedia");
+    doc("core", "Core Rules", "core-rules-and-key-downloads");
+    add(`${RULES_APPENDIX_DOC}:v:1:0`, RULES_APPENDIX_DOC, "05.02.01 Multiple Toughness Characteristics");
+    add(`${APP_ONLY_CORE_RULES_DOC}:v:1:3`, APP_ONLY_CORE_RULES_DOC, "25.03 Select Battle Size");
+    const store = d1Store(d1);
+    expect(await store.coreRuleHeadings()).toHaveLength(2);
+    add("core:v:1:0", "core", "19.02 Attacking Attached Units"); // a scan without the PDF wasn't kept
+    expect((await store.coreRuleHeadings()).map((h) => h.heading).sort())
+      .toEqual(["05.02.01 Multiple Toughness Characteristics", "19.02 Attacking Attached Units", "25.03 Select Battle Size"]);
   });
 
   it("keeps a Core Rules heading scan without section 25 for five minutes only", async () => {

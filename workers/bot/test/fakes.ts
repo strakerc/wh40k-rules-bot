@@ -3,7 +3,7 @@ import type { DiscordMessageBody, Interaction } from "../src/discord";
 import type { ReplyVerdict } from "../src/classify";
 import { answerJob, correctionJob, isCorrectionJob, type AnswerJob, type Deps } from "../src/handlers";
 import type { Context, Search } from "../src/retrieve";
-import { APP_ONLY_CORE_RULES_DOC, type AnswerRow, type ChunkRow, type CorrectionRow, type Store } from "../src/store";
+import { APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC, type AnswerRow, type ChunkRow, type CorrectionRow, type Store } from "../src/store";
 import { d1MemberStore } from "../src/members";
 import { d1GlossaryStore } from "../src/glossaryStore";
 import { sqliteD1 } from "./d1-sqlite";
@@ -37,8 +37,8 @@ export class MemoryStore implements Store {
   }
   async coreRuleHeadings() {
     return [...this.chunks.values()]
-      // As the SQL: the Core Rules itself (and its app-only section 25), not its updates, FAQs or commentary.
-      .filter((c) => c.heading && (c.doc_id === APP_ONLY_CORE_RULES_DOC
+      // As the SQL: the Core Rules itself (and its app-only section 25 and Rules Appendix), not its updates, FAQs or commentary.
+      .filter((c) => c.heading && (c.doc_id === APP_ONLY_CORE_RULES_DOC || c.doc_id === RULES_APPENDIX_DOC
         || (/^core rules/i.test(c.title) && !/update|faq|commentary|errata|dataslate/i.test(c.title)
           && c.category === "core-rules-and-key-downloads")))
       .map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id, doc_version: c.doc_version }));
@@ -100,6 +100,13 @@ export class FakeSearch implements Search {
   deleted: number[] = [];
   async embed(text: string) { this.embedded.push(text); return [0.1, 0.2]; }
   async queryRules() { return this.ruleHits; }
+  /** Stored vectors by chunk id, for the Core Rules' own search; ids without one aren't returned, as in Vectorize. */
+  vectors = new Map<string, number[]>();
+  vectorLookups: string[][] = [];
+  async rulesVectors(ids: string[]) {
+    this.vectorLookups.push(ids);
+    return ids.flatMap((id) => (this.vectors.has(id) ? [{ id, values: this.vectors.get(id)! }] : []));
+  }
   async queryNotes() { return this.noteHits; }
   async upsertNote(id: number) { this.upserted.push(id); }
   async deleteNote(id: number) { this.deleted.push(id); }
