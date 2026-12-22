@@ -189,6 +189,7 @@ describe("pairingQuestion", () => {
     ["Disruption Player vs Priority Assets Player", ["disruption", "priority-assets"]],
     ["What do I play as Disruption Necrons?", ["disruption"]],
     ["Disruption Orks vs Priority Assets Necrons", ["disruption", "priority-assets"]],
+    ["How does the Purge and Secure mission score?", ["take-and-hold"]],
     ["Recon vs recon?", ["reconnaissance"]],
     ["PA into PA", ["priority-assets"]],
     ["T&H vs PtF", ["take-and-hold", "purge-the-foe"]],

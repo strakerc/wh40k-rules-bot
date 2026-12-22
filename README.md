@@ -65,7 +65,7 @@ Games Workshop's mission deck isn't among the free downloads, so missions, match
 Which Primary Mission a player has depends on both players' Force Dispositions, and the cards show the opponent only as a symbol, so no indexed text of a card says it. The bot used to work the missing pairings out from the order of the missions on Wahapedia's card, and got two of Disruption's the wrong way round. Now every question about dispositions' missions looks all of them up first (`workers/bot/src/pairings.ts`), and Claude may only state those:
 
 1. Games Workshop's Event Companion: each layout page is headed with both players' missions. It wins wherever it has the pairing (some of its pages are pictures without text).
-2. Rapid Ingress' mission summaries, one per pairing. A summary whose mission isn't on Wahapedia's card for that disposition is from another deck and is left out, since Wahapedia beats Rapid Ingress. (So is an Event Companion page with such a mission, once the newest summary agrees with Wahapedia's card.)
+2. Rapid Ingress' mission summaries, one per pairing. A summary whose mission isn't on Wahapedia's card for that disposition is from another deck and is left out, since Wahapedia beats Rapid Ingress. (So is an Event Companion page with such a mission, once a summary at least as new as the page agrees with Wahapedia's card.)
 
 A pairing neither has is given as "not known", never guessed. No pairing is written in the code, so a new mission deck changes the answers as soon as it is indexed. After every indexing run the `Eval changelog` workflow also checks that all 25 pairings can be read from the live index and that the sources agree (`workers/bot/scripts/eval-pairings.ts`).
 

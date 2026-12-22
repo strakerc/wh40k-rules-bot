@@ -231,8 +231,10 @@ export function pairingQuestion(asked: string, pairings: Map<string, Pairing>): 
   // "Disruption Orks vs Priority Assets Necrons" names armies, not other rules.
   const armies = play || NAMED.filter(([, re]) => re.test(asked)).length > 1;
   const question = mission ? asked : withoutOtherRules(asked, [...sideOf.keys(), ...byName.keys()], armies ? [RULE_WORD] : [RULE_WORD, LONGER_NAME]);
-  const full = NAMED.filter(([, re]) => re.test(question)).map(([d]) => d);
-  const short = NAMED.filter(([d, , re]) => !full.includes(d) && re.test(question)).map(([d]) => d);
+  // "Purge and Secure" is Take and Hold's mission, and doesn't name Purge the Foe.
+  const sides = withoutOtherRules(question, [...sideOf.keys()], [/^/]);
+  const full = NAMED.filter(([, re]) => re.test(sides)).map(([d]) => d);
+  const short = NAMED.filter(([d, , re]) => !full.includes(d) && re.test(sides)).map(([d]) => d);
   const mirror = NAMED.some(([, , re]) => new RegExp(`(?:${re.source})\\s+(?:vs\\.?|versus|into|against)\\s+(?:${re.source})`, re.flags).test(question));
   const shortCounts = full.length > 0 || topic || mirror || (short.length > 1 && facing);
   // "Sabotage" and "Punishment" are words like any other, unless the question is about missions.
