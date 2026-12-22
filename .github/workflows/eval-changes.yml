@@ -1,6 +1,7 @@
 name: Eval changelog
 # Checks what the bot would hand Claude for "what changed?" questions, against the live changelog in D1
-# (workers/bot/evals/changes.ts). Runs after every indexing run, and on demand. Read-only.
+# (workers/bot/evals/changes.ts), and that every mission pairing can be read from the live index
+# (workers/bot/src/pairings.ts). Runs after every indexing run, and on demand. Read-only.
 #
 # This repo is public, and so are these logs: the script prints case names and expectations only, never rules text.
 on:
@@ -28,6 +29,13 @@ jobs:
       - run: npm ci
       - name: Eval
         run: npx tsx workers/bot/scripts/eval-changes.ts
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 7a560783eb547bf830dbcb92eb07a7aa
+          D1_DATABASE_ID: 18deaa64-5da3-44a5-b6f8-46c493f835fc
+      - name: Eval mission pairings
+        if: ${{ !cancelled() }}
+        run: npx tsx workers/bot/scripts/eval-pairings.ts
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 7a560783eb547bf830dbcb92eb07a7aa

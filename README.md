@@ -60,9 +60,18 @@ As with every other source, no GW text goes into this repo or its logs: only tit
 
 Games Workshop's mission deck isn't among the free downloads, so missions, matchups, layouts and secondaries come from the summaries at [Rapid Ingress](https://rapidingress.com/40k-missions) (not affiliated with GW; its pages say they are a summary, not the card text). The indexing workflow reads the missions page and each card page at most once a day, one request a second, as robots.txt allows. Each card becomes a `documents` row with category `rapid-ingress` (id `ri::<slug>`, `url` the card page) and is re-indexed only when its text changes. Answers cite it as "Rapid Ingress summary" with the link, and the bot should prefer official rules where both apply. The ingest Worker ignores these rows when it compares the GW feed.
 
+## Mission pairings
+
+Which Primary Mission a player has depends on both players' Force Dispositions, and the cards show the opponent only as a symbol, so no indexed text of a card says it. The bot used to work the missing pairings out from the order of the missions on Wahapedia's card, and got two of Disruption's the wrong way round. Now every question about dispositions and missions looks all of them up first (`workers/bot/src/pairings.ts`), and Claude may only state those:
+
+1. Games Workshop's Event Companion: each layout page is headed with both players' missions. It wins wherever it has the pairing (some of its pages are pictures without text).
+2. Rapid Ingress' mission summaries, one per pairing. A summary whose mission isn't on Wahapedia's card for that disposition is from another deck and is left out, since Wahapedia beats Rapid Ingress.
+
+A pairing neither has is given as "not known", never guessed. No pairing is written in the code, so a new mission deck changes the answers as soon as it is indexed. After every indexing run the `Eval changelog` workflow also checks that all 25 pairings can be read from the live index (`workers/bot/scripts/eval-pairings.ts`).
+
 ## Disposition matchups (/matchup, community opinion)
 
-`/matchup` answers strategy questions such as "what are the hardest matchups for Disruption?" from community opinion. Every answer is labelled "Community opinion (not rules)" and links the articles it used. It never reads the rules index, and `/rules` never reads these articles.
+`/matchup` answers strategy questions such as "what are the hardest matchups for Disruption?" from community opinion. Every answer is labelled "Community opinion (not rules)" and links the articles it used. The one thing it takes from the rules index is which missions each matchup plays now (see [Mission pairings](#mission-pairings)), and `/rules` never reads these articles.
 
 - **Hand-written notes.** [Tabletop Battles](https://www.tabletopbattles.com/tag/force-dispositions/) (Goonhammer until 2026) wrote the main Force Disposition reviews, rating every matchup out of 5, but its site turns automated readers away. So `workers/bot/src/matchupNotes.ts` holds short notes in our own words on each review's ratings and reasons, plus its beginner's guide, with links. Fixes or new reviews go through a normal PR.
 - **Fetched articles.** `indexing/community.ts`, run by the rules indexing workflow, reads each site in its `SOURCES` (Frontline Gaming, Spikey Bits, and Tabletop Battles in case it lets us in) through the public WordPress API, searching post titles for "disposition". Each site is read at most once a day, one request a second or slower if robots.txt sets a Crawl-delay, and only where robots.txt allows. A site that refuses is recorded in `community_checks` and asked again the next day. Adding a source is one line.

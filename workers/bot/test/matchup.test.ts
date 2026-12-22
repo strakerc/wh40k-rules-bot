@@ -188,6 +188,7 @@ describe("matchupJob", () => {
       articles: d1CommunityArticles(seeded().d1),
       ask: async (_q, a) => { asked.push(a); return { answer: "Purge the Foe is hardest [A1].", articleKeys: ["A1"] }; },
       editOriginal: async (_a, _t, b) => { edits.push(b); return { id: "m1" }; },
+      missions: async () => [],
       nowMs: () => 2_000,
       ...over,
     };
