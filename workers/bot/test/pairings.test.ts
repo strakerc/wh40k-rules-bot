@@ -118,6 +118,25 @@ describe("readPairings", () => {
     expect(readPairings(ahead).get("disruption|priority-assets")).toMatchObject({ mission: "Cut the Wires", official: true });
   });
 
+  it("isn't fooled by an old summary edited after the new deck's", () => {
+    const newCard = card("disruption", [...DECK.disruption.slice(0, 4), "Cut the Wires"]);
+    const rows = (oldDate: string) => [
+      ...summaries.map((s) => (s.doc_id === "ri::locate-and-deny" ? { ...s, last_updated: oldDate } : s)),
+      { ...summary("disruption", "priority-assets", "Cut the Wires"), last_updated: "2027-06-10" },
+      ...cards.filter((c) => c.heading !== newCard.heading), newCard,
+      page(43, "Layout A Extract Relic Locate and Deny Priority Assets Disruption"),
+    ];
+    for (const date of ["2026-11-28", "2027-06-10", "2027-07-01"]) expect(mission(rows(date), "disruption", "priority-assets")).toBe("Cut the Wires");
+    expect(checkPairings(rows("2027-06-10"))).toHaveLength(1);
+  });
+
+  it("doesn't read another format's companion, or attach a summary that names another opponent", () => {
+    const heading = "Layout A Extract Relic Smoke and Mirrors Priority Assets Disruption";
+    const doubles = page(43, heading, { doc_id: "doubles", title: "Warhammer Doubles - Event Companion", last_updated: "2027-01-01" });
+    expect(readPairings([...summaries, doubles]).get("disruption|priority-assets")).toMatchObject({ mission: "Locate and Deny", official: false });
+    expect(readPairings([...summaries, page(43, heading)]).get("disruption|priority-assets")).toMatchObject({ official: true, summary: undefined });
+  });
+
   it("flags a summary that disagrees with Games Workshop's page, which still wins", () => {
     const rows = [...summaries, page(43, "Layout A Extract Relic Smoke and Mirrors Priority Assets Disruption")];
     expect(mission(rows, "disruption", "priority-assets")).toBe("Smoke and Mirrors");
@@ -142,6 +161,12 @@ describe("pairingQuestion", () => {
   it.each<[string, Disposition[]]>([
     ["what are the disruption matchups to the other dispositions for primary missions", ["disruption"]], // the question that failed
     ["What mission do I play as Disruption into Recon?", ["disruption", "reconnaissance"]],
+    ["What do I play as Recon into Purge?", ["purge-the-foe", "reconnaissance"]],
+    ["PA into Recon, what do I play?", ["priority-assets", "reconnaissance"]],
+    ["What Do I Play As Disruption Into Recon", ["disruption", "reconnaissance"]],
+    ["Disruption Player vs Priority Assets Player", ["disruption", "priority-assets"]],
+    ["What do I play as Disruption Necrons?", ["disruption"]],
+    ["Disruption Orks vs Priority Assets Necrons", ["disruption", "priority-assets"]],
     ["T&H vs PtF", ["take-and-hold", "purge-the-foe"]],
     ["What do I play against Priority Assets?", ["priority-assets"]],
     ["What does Take & Hold play against Purge?", ["take-and-hold", "purge-the-foe"]],
@@ -159,6 +184,8 @@ describe("pairingQuestion", () => {
   it.each([
     "Can my recon squad shoot after falling back?", "Can my recon unit disrupt an enemy action?", "Do paired blades on my recon squad fight twice?",
     "Which missions use secret objectives?", "Can I sabotage a terrain feature?", "Does purge soulstones work twice?", "How does Deep Strike work?",
+    "Can I use the Unstoppable Force stratagem on a unit that fell back?", "Does Disruption Bombardment work against vehicles?",
+    "Which detachments are Disruption and Purge the Foe?", "Which detachments have the Disruption disposition?",
   ])("no: %s", (q) => expect(pairingQuestion(q, all)).toBeNull());
 });
 

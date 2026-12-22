@@ -9,7 +9,7 @@
 // 2. Rapid Ingress' mission summaries, one per pairing ("Primary mission · Disruption / vs Priority Assets").
 // Wahapedia's cards don't give pairings, but they say which missions are in the deck: a summary whose mission isn't on
 // Wahapedia's card for that disposition is from another mission deck, and is left out. So is a layout page naming such a
-// mission, once the newest summary for that matchup agrees with the card.
+// mission, once a summary for that matchup as new as the page has one that is on the card.
 // Nothing is written down here: a new mission deck, or a corrected summary, changes the answers once it is indexed.
 
 import { cleanHeading } from "../../shared/heading";
@@ -48,7 +48,7 @@ export interface Pairing {
   row: ChunkRow;
   /** Games Workshop's own document says so. */
   official: boolean;
-  /** The mission's Rapid Ingress summary, which says how it scores (the same chunk when it isn't official). */
+  /** The mission's Rapid Ingress summary, which says how it scores (the same chunk when it isn't official). None when it names another opponent. */
   summary?: ChunkRow;
 }
 
@@ -77,7 +77,9 @@ function fromCard(c: ChunkRow): { side: Disposition; missions: string[] } | null
   return { side, missions };
 }
 
-const isLayoutPage = (c: ChunkRow) => c.category === "event-companions" && /\blayout [a-c]\b/i.test(c.heading ?? "");
+/** The main companion's only: "Warhammer Doubles - Event Companion" and its like are for their own kind of game. */
+const isLayoutPage = (c: ChunkRow) =>
+  c.category === "event-companions" && !/\s[-–]\s*event companion/i.test(c.title) && /\blayout [a-c]\b/i.test(c.heading ?? "");
 
 /** The known missions in a layout page's heading, in order; one that is part of a longer name isn't counted. */
 function missionsIn(heading: string, known: Iterable<string>): string[] {
@@ -119,12 +121,10 @@ export function readPairings(rows: ChunkRow[]): Map<string, Pairing> {
 
   const out = new Map<string, Pairing>();
   const placed = new Set<string>(); // each mission is for one opponent only
-  // A page's mission that isn't on the card is from an older deck when the newest summary for the matchup is on it. When
-  // that summary isn't either, it is Wahapedia that is behind.
-  const oldDeck = (side: Disposition, vs: Disposition, m: string) => {
-    const newest = summaries.find((s) => s.side === side && s.vs === vs);
-    return !onCard(side, m) && !!newest && onCard(side, newest.mission);
-  };
+  // A page's mission that isn't on the card is from an older deck when a summary for the matchup that is as new as the
+  // page has one that is. When the page is newer than any such summary, it is Wahapedia that is behind.
+  const oldDeck = (side: Disposition, vs: Disposition, m: string, row: ChunkRow) =>
+    !onCard(side, m) && summaries.some((s) => s.side === side && s.vs === vs && onCard(side, s.mission) && (s.row.last_updated ?? "") >= (row.last_updated ?? ""));
   // Official: a layout page names two missions, and each one's owner is the other's opponent. That needs no reading of
   // which name sits on which side of the page.
   for (const { row } of rows.filter(isLayoutPage).map((row) => ({ row })).sort(newestFirst)) {
@@ -133,11 +133,11 @@ export function readPairings(rows: ChunkRow[]): Map<string, Pairing> {
     const [a, b] = found as [string, string];
     const [sideA, sideB] = [owner.get(a)!, owner.get(b)!];
     if (sideA === sideB && a !== b) continue; // both can't be one disposition's: a mirror match shares its mission
-    if (oldDeck(sideA, sideB, a) || oldDeck(sideB, sideA, b)) continue;
+    if (oldDeck(sideA, sideB, a, row) || oldDeck(sideB, sideA, b, row)) continue;
     // A newer page settled this matchup, or gave one of these missions to another.
     if (out.has(slot(sideA, sideB)) || placed.has(a) || placed.has(b)) continue;
     for (const [side, vs, m] of [[sideA, sideB, a], [sideB, sideA, b]] as const) {
-      out.set(slot(side, vs), { side, vs, mission: label.get(m)!, row, official: true, summary: summaries.find((s) => norm(s.mission) === m)?.row });
+      out.set(slot(side, vs), { side, vs, mission: label.get(m)!, row, official: true, summary: summaries.find((s) => norm(s.mission) === m && s.side === side && s.vs === vs)?.row });
       placed.add(m);
     }
   }
@@ -165,8 +165,9 @@ export function checkPairings(rows: ChunkRow[]): string[] {
   }
   const summaries = readSummaries(rows);
   for (const p of pairings.values()) {
-    const newest = summaries.find((s) => s.side === p.side && s.vs === p.vs);
-    if (newest && norm(newest.mission) !== norm(p.mission)) fails.push(`The newest summary for ${name(p)} names another mission than the source used`);
+    const own = summaries.filter((s) => s.side === p.side && s.vs === p.vs);
+    const newest = own.filter((s) => s.row.last_updated === own[0]!.row.last_updated);
+    if (newest.some((s) => norm(s.mission) !== norm(p.mission))) fails.push(`The newest summary for ${name(p)} names another mission than the source used`);
   }
   return fails;
 }
@@ -179,27 +180,47 @@ const NAMED: [Disposition, RegExp, RegExp][] = [
   ["priority-assets", /\bpriority[\s-]+assets?\b/i, /\bPA\b/],
   ["reconnaissance", /\breconnaissance\b/i, /\brecon\b/i],
 ];
-const TOPIC = /\b(?:dispositions?|missions?|primary|primaries|match-?\s?ups?|pairings?|mirror)\b/i;
+const MISSION_WORD = /\b(?:missions?|primary|primaries|match-?\s?ups?|pairings?|mirror)\b/i;
+const FACING = /\b(?:play(?:s|ing)?|gets?|fac(?:e|es|ing)|against|into|vs|versus)\b/i;
+/** After a name, a word for another rule, or a capitalised word that makes it a longer name ("Disruption Bombardment"). */
+const OTHER_RULE = /^\s+(?:(?:stratagem|strat|ability|abilities|enhancement|detachment|rule|keyword)s?\b|(?!(?:And|Or|Into|Vs|Versus|Against|Play|Plays|Player|Players|Get|Gets|Face|Faces|Force|Disposition|Dispositions|Mission|Missions|Primary|Match|Matchup|Matchups|Pairing|Pairings|Mirror|Take|Disruption|Disrupt|Purge|Priority|Reconnaissance|Recon)\b)[A-Z][a-z]+)/;
+
+/** The question without the names in it that belong to another rule. */
+function withoutOtherRules(question: string, names: string[]): string {
+  let out = question;
+  for (const name of names) {
+    // Names are plain words (see norm), so any punctuation may stand between or inside them.
+    const re = new RegExp(`\\b${name.split(" ").map((w) => [...w].join("['’‘]?")).join("(?:[^\\p{L}\\p{N}]+)")}(?![\\p{L}\\p{N}])`, "giu");
+    out = out.replace(re, (m, at: number, whole: string) => (OTHER_RULE.test(whole.slice(at + m.length)) ? "…" : m));
+  }
+  return out;
+}
 
 /**
  * The dispositions a question about their missions names, or null when it isn't one. It is when it names two, or one
  * with a word like mission, play or against; or none, but dispositions' missions or mission pairings, or a mission
  * itself ("When do I play Smoke and Mirrors?"), whose disposition then counts as named. "recon", "disrupt", "purge" and
- * "PA" are everyday words too, so they only count beside a full name or a word like mission.
+ * "PA" are everyday words too, so they only count beside a full name or a word like mission, or two of them set against
+ * each other ("Recon into Purge"). A name that is part of another rule's ("the Unstoppable Force stratagem") doesn't
+ * count unless the question is plainly about missions, and a question about detachments needs a word like mission or against.
  */
-export function pairingQuestion(question: string, pairings: Map<string, Pairing>): Disposition[] | null {
-  const topic = TOPIC.test(question);
-  const full = NAMED.filter(([, re]) => re.test(question)).map(([d]) => d);
-  const short = full.length || topic ? NAMED.filter(([d, , re]) => !full.includes(d) && re.test(question)).map(([d]) => d) : [];
+export function pairingQuestion(asked: string, pairings: Map<string, Pairing>): Disposition[] | null {
   const sideOf = new Map([...pairings.values()].map((p) => [norm(p.mission), p.side]));
+  const mission = MISSION_WORD.test(asked), facing = FACING.test(asked);
+  const topic = mission || /\bdispositions?\b/i.test(asked);
+  const play = /\bplay(?:s|ing)?\b/i.test(asked);
+  // "Disruption Orks vs Priority Assets Necrons" names armies, not other rules.
+  const plain = mission || play || NAMED.filter(([, re]) => re.test(asked)).length > 1;
+  const question = plain ? asked : withoutOtherRules(asked, [...sideOf.keys(), ...byName.keys()]);
+  const full = NAMED.filter(([, re]) => re.test(question)).map(([d]) => d);
+  const short = NAMED.filter(([d, , re]) => !full.includes(d) && re.test(question)).map(([d]) => d);
+  const shortCounts = full.length > 0 || topic || (short.length > 1 && facing);
   // "Sabotage" and "Punishment" are words like any other, unless the question is about missions.
-  const playing = topic || /\bplay(?:s|ing)?\b/i.test(question);
-  const owners = missionsIn(question, sideOf.keys()).filter((m) => playing || m.includes(" ")).map((m) => sideOf.get(m)!);
-  const named = [...new Set([...full, ...short, ...owners])];
-  const facing = /\b(?:play(?:s|ing)?|gets?|fac(?:e|es|ing)|against|into|vs|versus)\b/i.test(question);
+  const owners = missionsIn(question, sideOf.keys()).filter((m) => topic || play || m.includes(" ")).map((m) => sideOf.get(m)!);
+  const named = [...new Set([...full, ...(shortCounts ? short : []), ...owners])];
+  if (/\bdetachments?\b/i.test(asked) && !mission && !facing) return null;
   if (named.length) return named.length > 1 || owners.length || topic || facing ? named : null;
-  return /\bdispositions?\b/i.test(question) && /\b(?:missions?|primary|primaries|match-?\s?ups?|pairings?)\b/i.test(question)
-    || /\b(?:missions?|primary)\b/i.test(question) && /\bpairings?\b/i.test(question) ? [] : null;
+  return /\bdispositions?\b/i.test(question) && mission || /\b(?:missions?|primary)\b/i.test(question) && /\bpairings?\b/i.test(question) ? [] : null;
 }
 
 /** Whether a pairing is what the question asks about: the mission of the one disposition it names, or of two it names against each other. */
