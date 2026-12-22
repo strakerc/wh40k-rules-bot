@@ -258,7 +258,7 @@ function placeholders(n: number): string {
 
 /**
  * See Store.missionRows: Rapid Ingress' primary missions, the Event Companions' layout pages and Wahapedia's Force
- * Disposition cards. Read for each question that needs them, not cached: a few dozen small documents. Those documents
+ * Disposition cards. Read for each question, not cached: a few dozen small documents. Those documents
  * are picked first (CROSS JOIN keeps SQLite to that order), so it never reads the whole chunks table.
  */
 export async function missionRows(db: D1Database): Promise<ChunkRow[]> {

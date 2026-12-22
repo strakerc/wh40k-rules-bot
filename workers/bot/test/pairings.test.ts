@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { buildUserMessage } from "../src/answer";
 import { buildMatchupMessage } from "../src/matchup";
 import type { Disposition } from "../src/matchupNotes";
-import { checkPairings, DISPOSITION_NAMES, isPairingQuestion, pairingLines, readPairings } from "../src/pairings";
+import { checkPairings, DISPOSITION_NAMES, pairingLines, pairingQuestion, readPairings } from "../src/pairings";
 import { retrieve } from "../src/retrieve";
 import { missionRows, type ChunkRow } from "../src/store";
 import { sqliteD1 } from "./d1-sqlite";
@@ -48,7 +48,7 @@ const mission = (rows: ChunkRow[], side: Disposition, vs: Disposition) => readPa
 describe("readPairings", () => {
   it("reads all 25 pairings, Disruption's two the bot swapped among them", () => {
     const all = readPairings([...summaries, ...cards]);
-    expect(checkPairings(all)).toEqual([]);
+    expect(checkPairings([...summaries, ...cards])).toEqual([]);
     for (const side of ORDER) ORDER.forEach((vs, i) => expect(all.get(`${side}|${vs}`)?.mission).toBe(DECK[side][i]));
     expect(all.get("disruption|priority-assets")?.mission).toBe("Locate and Deny");
     expect(all.get("disruption|reconnaissance")?.mission).toBe("Smoke and Mirrors");
@@ -69,7 +69,7 @@ describe("readPairings", () => {
       "priority-assets|take-and-hold: Secure Asset", "purge-the-foe|disruption: Punishment", "purge-the-foe|priority-assets: Destroyer's Wrath",
       "reconnaissance|reconnaissance: Gather Intel", "take-and-hold|disruption: Determined Acquisition", "take-and-hold|priority-assets: Inescapable Dominion",
     ]);
-    expect(checkPairings(readPairings(rows))).toEqual([]);
+    expect(checkPairings(rows)).toEqual([]);
   });
 
   it("skips a layout page whose heading doesn't have both missions, and pages that aren't layouts", () => {
@@ -103,63 +103,83 @@ describe("readPairings", () => {
       page(40, "Layout A Surveil the Foe Locate and Deny Reconnaissance Disruption", { id: "old:v1:40:0", doc_id: "old", last_updated: "2026-07-22" }),
     ];
     expect(mission(rows, "disruption", "reconnaissance")).toBe("Smoke and Mirrors");
-    expect(checkPairings(readPairings(rows))).toEqual([]);
+    expect(checkPairings(rows)).toEqual([]);
   });
 
-  it("leaves out a companion page from before the deck Wahapedia has, unless the page is the newer one", () => {
-    const newCard = { ...card("disruption", [...DECK.disruption.slice(0, 4), "Cut the Wires"]), last_updated: "2027-06-10" };
-    const rows = (updated: string) => [
-      ...summaries, summary("disruption", "priority-assets", "Cut the Wires"), ...cards.filter((c) => c.heading !== newCard.heading), newCard,
-      page(43, "Layout A Extract Relic Locate and Deny Priority Assets Disruption", { last_updated: updated }),
-    ];
-    expect(mission(rows("2026-12-09"), "disruption", "priority-assets")).toBe("Cut the Wires");
-    expect(mission(rows("2027-07-01"), "disruption", "priority-assets")).toBe("Locate and Deny");
+  it("drops a companion page from an older deck, but not one Wahapedia is behind", () => {
+    const wires = { ...summary("disruption", "priority-assets", "Cut the Wires"), last_updated: "2027-06-10" };
+    const newCard = card("disruption", [...DECK.disruption.slice(0, 4), "Cut the Wires"]);
+    const oldPage = page(43, "Layout A Extract Relic Locate and Deny Priority Assets Disruption");
+    // The old summary and page are still live beside the new deck's.
+    const old = [...summaries, wires, ...cards.filter((c) => c.heading !== newCard.heading), newCard, oldPage];
+    expect(readPairings(old).get("disruption|priority-assets")).toMatchObject({ mission: "Cut the Wires", official: false });
+    // The page and the newest summary have the new deck; Wahapedia's card doesn't yet.
+    const ahead = [...summaries, wires, ...cards, page(43, "Layout A Extract Relic Cut the Wires Priority Assets Disruption")];
+    expect(readPairings(ahead).get("disruption|priority-assets")).toMatchObject({ mission: "Cut the Wires", official: true });
+  });
+
+  it("flags a summary that disagrees with Games Workshop's page, which still wins", () => {
+    const rows = [...summaries, page(43, "Layout A Extract Relic Smoke and Mirrors Priority Assets Disruption")];
+    expect(mission(rows, "disruption", "priority-assets")).toBe("Smoke and Mirrors");
+    expect(checkPairings(rows)).toEqual([
+      "No mission found for Disruption vs Reconnaissance",
+      "The newest summary for Disruption vs Priority Assets names another mission than the source used",
+    ]);
   });
 
   it("follows a new deck: a mission Wahapedia's card no longer has is not known until its summary is replaced", () => {
     const newCard = card("disruption", [...DECK.disruption.slice(0, 4), "Cut the Wires"]);
     const rows = [...summaries, ...cards.filter((c) => c.heading !== newCard.heading), newCard];
     expect(mission(rows, "disruption", "priority-assets")).toBeUndefined();
-    expect(checkPairings(readPairings(rows))).toEqual(["No mission found for Disruption vs Priority Assets"]);
+    expect(checkPairings(rows)).toEqual(["No mission found for Disruption vs Priority Assets"]);
     expect(mission([...rows, summary("disruption", "priority-assets", "Cut the Wires")], "disruption", "priority-assets")).toBe("Cut the Wires");
     expect(mission([...rows, page(43, "Layout A Extract Relic Cut the Wires Priority Assets Disruption")], "disruption", "priority-assets")).toBe("Cut the Wires");
   });
 });
 
-describe("isPairingQuestion", () => {
-  it.each([
-    "what are the disruption matchups to the other dispositions for primary missions", // the question that failed
-    "What mission do I play as Disruption into Recon?", "T&H vs PtF", "Which primary does Priority Assets get in the mirror?",
-    "What missions do the force dispositions play against each other?", "What are all the primary mission pairings?",
-    "What do I play as Disruption into Necrons?", "what mission does take-and-hold get", "What about against recon?\n(Follow-up to: Disruption missions?)",
-  ])("yes: %s", (q) => expect(isPairingQuestion(q)).toBe(true));
+describe("pairingQuestion", () => {
+  const all = readPairings([...summaries, ...cards]);
+  it.each<[string, Disposition[]]>([
+    ["what are the disruption matchups to the other dispositions for primary missions", ["disruption"]], // the question that failed
+    ["What mission do I play as Disruption into Recon?", ["disruption", "reconnaissance"]],
+    ["T&H vs PtF", ["take-and-hold", "purge-the-foe"]],
+    ["What do I play against Priority Assets?", ["priority-assets"]],
+    ["What does Take & Hold play against Purge?", ["take-and-hold", "purge-the-foe"]],
+    ["T&H into PA what do I play", ["take-and-hold", "priority-assets"]],
+    ["what mission does take-and-hold get", ["take-and-hold"]],
+    ["What do I play as Disruption into Necrons?", ["disruption"]],
+    ["What missions do the force dispositions play against each other?", []],
+    ["What are all the primary mission pairings?", []],
+    ["When do I play 'Smoke and Mirrors'?", ["disruption"]],
+    ["Who is Destroyers Wrath for?", ["purge-the-foe"]],
+    ["What matchup is Sabotage for?", ["priority-assets"]],
+    ["What about against recon?\n(Follow-up to: Disruption missions?)", ["disruption", "reconnaissance"]],
+  ])("yes: %s", (q, named) => expect(pairingQuestion(q, all)).toEqual(named));
 
   it.each([
-    "Can my recon squad shoot after falling back?", "Can a unit within 12\" disrupt an action?", "Which missions use secret objectives?",
-    "How does Deep Strike work?",
-  ])("no: %s", (q) => expect(isPairingQuestion(q)).toBe(false));
+    "Can my recon squad shoot after falling back?", "Can my recon unit disrupt an enemy action?", "Do paired blades on my recon squad fight twice?",
+    "Which missions use secret objectives?", "Can I sabotage a terrain feature?", "Does purge soulstones work twice?", "How does Deep Strike work?",
+  ])("no: %s", (q) => expect(pairingQuestion(q, all)).toBeNull());
 });
 
 describe("pairingLines", () => {
   const all = readPairings([...summaries, ...cards]);
 
-  it("lists a named disposition's matchups with both players' missions, or all 15 when none is named", () => {
-    const lines = pairingLines(all, ["disruption"]);
-    expect(lines).toHaveLength(5);
-    expect(lines).toContain("Disruption vs Disruption: both players play Outmanoeuvre");
+  it("lists all 15 matchups with both players' missions", () => {
+    const lines = pairingLines(all);
+    expect(lines).toHaveLength(15);
+    expect(lines).toContain("Disruption vs Disruption, both players: Outmanoeuvre");
     expect(lines).toContain("Disruption vs Priority Assets: the Disruption player plays Locate and Deny; the Priority Assets player plays Extract Relic");
-    expect(pairingLines(all, [])).toHaveLength(15);
-    expect(pairingLines(all, ["disruption", "reconnaissance"])).toHaveLength(9);
   });
 
   it("goes to /matchup as the missions played now, without citations", () => {
-    const prompt = buildMatchupMessage("Hardest matchup for Disruption?", [], pairingLines(all, ["disruption"]));
-    expect(prompt).toContain("<missions>\nDisruption vs Disruption: both players play Outmanoeuvre\n");
+    const prompt = buildMatchupMessage("Hardest matchup for Disruption?", [], pairingLines(all));
+    expect(prompt).toContain("<missions>\nTake and Hold vs Take and Hold, both players: Battlefield Dominance\n");
     expect(buildMatchupMessage("q", [])).not.toContain("<missions>");
   });
 
   it("says a pairing it couldn't find is not known", () => {
-    expect(pairingLines(new Map(), ["disruption"])[0]).toBe("Disruption vs Disruption: both players play not known");
+    expect(pairingLines(new Map())[0]).toBe("Take and Hold vs Take and Hold, both players: not known");
   });
 });
 
@@ -176,14 +196,15 @@ describe("retrieve", () => {
   it("gives every pairing of the disposition asked about, each citing a source it was given", async () => {
     const { store, search } = setup();
     const ctx = await retrieve("what are the disruption matchups to the other dispositions for primary missions", search, store);
-    expect(ctx.pairings).toHaveLength(5);
+    expect(ctx.pairings).toHaveLength(15);
     const source = (key: string) => ctx.sources.find((s) => s.key === key)!;
-    const line = (vs: string) => ctx.pairings!.find((l) => l.startsWith(`Disruption vs ${vs}:`))!;
+    const line = (vs: string) => ctx.pairings!.find((l) => l.includes("Disruption") && l.includes(vs))!;
     const cited = (l: string) => [...l.matchAll(/\[(S\d+)\]/g)].map((m) => source(m[1]!).docId);
     expect(line("Priority Assets")).toMatch(/Disruption player plays Locate and Deny \[S\d+\]/);
     expect(cited(line("Priority Assets"))).toEqual(["ri::locate-and-deny", "ri::extract-relic"]);
     expect(line("Reconnaissance")).toMatch(/Disruption player plays Smoke and Mirrors \[S\d+\]/);
     expect(cited(line("Purge the Foe"))).toEqual(["companion", "companion"]); // official where it has the pairing
+    expect(ctx.pairings!.join(" ")).not.toContain("[undefined]");
     // Its own missions' summaries come whole, the opponents' cut to the pairing; no chunk twice.
     expect(ctx.sources.find((s) => s.docId === "ri::locate-and-deny")!.text).toContain("made-up scoring");
     expect(ctx.sources.find((s) => s.docId === "ri::extract-relic")!.text).not.toContain("made-up scoring");
@@ -192,13 +213,12 @@ describe("retrieve", () => {
     expect(prompt).toContain(`<mission_pairings>\n${ctx.pairings!.join("\n")}\n</mission_pairings>`);
   });
 
-  it("gives a mission's pairing when only the mission is named and the search found a summary", async () => {
+  it("adds how a mission scores even when its pairing is official", async () => {
     const { store, search } = setup();
-    search.ruleHits = [{ id: "ri::smoke-and-mirrors:v1:1:0", score: 0.8 }];
-    const ctx = await retrieve("When do I play Smoke and Mirrors?", search, store);
-    expect(ctx.pairings).toHaveLength(5);
-    expect(ctx.pairings!.some((l) => /^Disruption vs Reconnaissance: the Disruption player plays Smoke and Mirrors/.test(l))).toBe(true);
-    expect((await retrieve("How do secret objectives work?", search, store)).pairings).toBeUndefined();
+    search.ruleHits = [];
+    const ctx = await retrieve("What do I play as Disruption into Purge the Foe, and how does it score?", search, store);
+    const whole = ctx.sources.filter((s) => s.text.includes("made-up scoring")).map((s) => s.docId);
+    expect(whole.sort()).toEqual(["ri::delaying-action", "ri::punishment"]);
   });
 
   it("keeps the whole text of a layout page the search found", async () => {

@@ -4,7 +4,7 @@ import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind
 import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
-import { isPairingQuestion, listedPairings, missionOwners, namedDispositions, pairingExcerpt, pairingLines, readPairings, type Pairing } from "./pairings";
+import { askedAbout, pairingExcerpt, pairingLines, pairingQuestion, readPairings, type Pairing } from "./pairings";
 import { withSectionRules } from "./sections";
 import { closestCoreRules } from "./coreSearch";
 import type { Disposition } from "./matchupNotes";
@@ -449,16 +449,16 @@ export async function retrieve(question: string, search: Search, store: Store, g
     : Promise.resolve(null);
   const closestHits = ruleHits.slice(0, RULES_TOP_K);
   const [pairings, named, core] = await Promise.all([
-    missionPairings(text, closestHits, store),
+    missionPairings(text, store),
     namedCoreRules(text, headings, closestHits.map((h) => h.id), store),
     closestCoreRules(vector, headings, closestHits, search, store),
   ]);
   const chunks = await rulesWithAmendments(ruleHits, store, named, await headings.catch(() => []), core);
   // Changes first, so an overview reads them before the rules they changed; then every source is numbered S1, S2….
   const changelog = await changes;
-  // The pairings' own chunks too, for the answer to cite: whole for the missions asked about, else cut to the pairing.
+  // The pairings' own chunks too, for the answer to cite.
   const found = new Set(chunks.map((c) => c.id));
-  const cited = pairingSources(pairings?.listed ?? [], pairings?.named ?? []).filter((s) => !found.has(s.chunkId));
+  const cited = (pairings ? pairingSources([...pairings.all.values()], pairings.named) : []).filter((s) => !found.has(s.chunkId));
   const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i))]
     .map((s, i) => ({ ...s, key: `S${i + 1}` }));
   const keyOf = new Map(sources.map((s) => [s.chunkId, s.key]));
@@ -485,38 +485,31 @@ export async function retrieve(question: string, search: Search, store: Store, g
   const lore: Lore[] = loreFor(question, glossary).map((e, i) => ({ key: `L${i + 1}`, title: e.title, text: e.text, url: loreUrl(e) }));
   return {
     sources, notes, terms, ...(lore.length ? { lore } : {}), ...(changelog ? { changelog: changelog.status } : {}),
-    ...(pairings ? { pairings: pairingLines(pairings.all, pairings.named, (p) => ` [${keyOf.get(p.row.id)}]`) } : {}),
+    ...(pairings ? { pairings: pairingLines(pairings.all, (p) => ` [${keyOf.get(p.row.id)}]`) } : {}),
   };
 }
 
 /**
- * For a question about which missions Force Dispositions play, every pairing the sources give (see pairings.ts), and
- * those it asks about. A question that only names a mission counts too, when the search found a mission summary for it.
- * null for any other question, and when they can't be read: the prompt then rules out guessing one.
+ * For a question about which missions Force Dispositions play, every pairing the sources give (see pairings.ts), and the
+ * dispositions it names. null for any other question, and when they can't be read: the prompt then rules out guessing
+ * one. All of them each time, not only the named ones': a follow-up ("and the others?") may be about the rest.
  */
-async function missionPairings(question: string, hits: { id: string }[], store: Store) {
-  const asked = isPairingQuestion(question);
-  if (!asked && !hits.some((h) => h.id.startsWith("ri::"))) return null;
+async function missionPairings(question: string, store: Store) {
   try {
     const all = readPairings(await store.missionRows());
-    const owners = missionOwners(question, all);
-    if (!asked && !owners.length) return null;
-    const named = [...new Set([...namedDispositions(question), ...owners])];
-    return { all, named, listed: listedPairings(all, named) };
+    const named = pairingQuestion(question, all);
+    return named && { all, named };
   } catch (err) {
     console.error(JSON.stringify({ event: "mission_pairings_failed", error: String(err) }));
     return null;
   }
 }
 
-/** One source per chunk. A mission summary comes whole when its own player's and opponent's dispositions fit the question. */
-function pairingSources(listed: Pairing[], named: Disposition[]): Source[] {
-  const out = new Map<string, Source>();
-  for (const p of listed) {
-    if (out.has(p.row.id)) continue;
-    const whole = !p.official && (named.length === 1 ? p.side === named[0] : named.includes(p.side) && named.includes(p.vs));
-    out.set(p.row.id, { ...toSource(p.row, 0), ...(whole ? {} : pairingExcerpt(p)) });
-  }
+/** Each pairing's chunk, cut to what it says about the pairing, and the whole summary of each mission asked about; those first. */
+function pairingSources(pairings: Pairing[], named: Disposition[]): Source[] {
+  const whole = pairings.flatMap((p) => (askedAbout(p, named) && p.summary ? [toSource(p.summary, 0)] : []));
+  const out = new Map(whole.map((s) => [s.chunkId, s]));
+  for (const p of pairings) if (!out.has(p.row.id)) out.set(p.row.id, { ...toSource(p.row, 0), ...pairingExcerpt(p) });
   return [...out.values()];
 }
 

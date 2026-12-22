@@ -323,8 +323,8 @@ export const NOTHING_FOUND =
 
 export interface MatchupDeps {
   articles: CommunityArticles;
-  /** The missions of the matchups the question is about (pairingLines), as the rules sources have them now. */
-  missions(question: string): Promise<string[]>;
+  /** Every matchup's missions (pairingLines), as the rules sources have them now. */
+  missions(): Promise<string[]>;
   ask(question: string, articles: ArticleContext[], missions: string[]): Promise<MatchupAnswer>;
   editOriginal(applicationId: string, token: string, body: DiscordMessageBody): Promise<{ id: string }>;
   nowMs(): number;
@@ -372,7 +372,7 @@ export async function matchupJob(job: MatchupJob, deps: MatchupDeps): Promise<vo
       body = searchFailed ? renderError("please try again in a minute.") : { content: NOTHING_FOUND };
     } else {
       // Extra context: without it, the answer just names no missions the articles don't.
-      const missions = await deps.missions(question).catch((err) => {
+      const missions = await deps.missions().catch((err) => {
         console.error(JSON.stringify({ event: "matchup_missions_failed", interaction: id, error: String(err) }));
         return [];
       });
@@ -397,9 +397,9 @@ export async function matchupJob(job: MatchupJob, deps: MatchupDeps): Promise<vo
 export function matchupDeps(db: D1Database, client: Anthropic, model: string, editOriginal: MatchupDeps["editOriginal"]): MatchupDeps {
   return {
     articles: d1CommunityArticles(db),
-    missions: async (question) => {
+    missions: async () => {
       const pairings = readPairings(await missionRows(db));
-      return pairings.size ? pairingLines(pairings, parseQuestion(question).named) : [];
+      return pairings.size ? pairingLines(pairings) : [];
     },
     ask: (question, articles, missions) => askMatchup(client, question, articles, missions, model),
     editOriginal,
