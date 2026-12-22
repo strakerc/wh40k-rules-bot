@@ -4,7 +4,7 @@ import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind
 import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
-import { isPairingQuestion, listedPairings, namedDispositions, pairingExcerpt, pairingLines, readPairings, type Pairing } from "./pairings";
+import { isPairingQuestion, listedPairings, missionOwners, namedDispositions, pairingExcerpt, pairingLines, readPairings, type Pairing } from "./pairings";
 import { withSectionRules } from "./sections";
 import { closestCoreRules } from "./coreSearch";
 import type { Disposition } from "./matchupNotes";
@@ -449,7 +449,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
     : Promise.resolve(null);
   const closestHits = ruleHits.slice(0, RULES_TOP_K);
   const [pairings, named, core] = await Promise.all([
-    missionPairings(text, store),
+    missionPairings(text, closestHits, store),
     namedCoreRules(text, headings, closestHits.map((h) => h.id), store),
     closestCoreRules(vector, headings, closestHits, search, store),
   ]);
@@ -458,9 +458,8 @@ export async function retrieve(question: string, search: Search, store: Store, g
   const changelog = await changes;
   // The pairings' own chunks too, for the answer to cite: whole for the missions asked about, else cut to the pairing.
   const found = new Set(chunks.map((c) => c.id));
-  const cited = pairingSources(pairings?.listed ?? [], pairings?.named ?? []).filter((s) => !found.has(s.chunkId) || s.kind === "event-rules");
-  const citedIds = new Set(cited.map((s) => s.chunkId));
-  const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.filter((c) => !citedIds.has(c.id)).map((c, i) => toSource(c, i))]
+  const cited = pairingSources(pairings?.listed ?? [], pairings?.named ?? []).filter((s) => !found.has(s.chunkId));
+  const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i))]
     .map((s, i) => ({ ...s, key: `S${i + 1}` }));
   const keyOf = new Map(sources.map((s) => [s.chunkId, s.key]));
 
@@ -492,14 +491,17 @@ export async function retrieve(question: string, search: Search, store: Store, g
 
 /**
  * For a question about which missions Force Dispositions play, every pairing the sources give (see pairings.ts), and
- * those it asks about. null for any other question, and when they can't be read: the prompt then has no pairings to
- * state, and rules out guessing one.
+ * those it asks about. A question that only names a mission counts too, when the search found a mission summary for it.
+ * null for any other question, and when they can't be read: the prompt then rules out guessing one.
  */
-async function missionPairings(question: string, store: Store) {
-  if (!isPairingQuestion(question)) return null;
+async function missionPairings(question: string, hits: { id: string }[], store: Store) {
+  const asked = isPairingQuestion(question);
+  if (!asked && !hits.some((h) => h.id.startsWith("ri::"))) return null;
   try {
     const all = readPairings(await store.missionRows());
-    const named = namedDispositions(question);
+    const owners = missionOwners(question, all);
+    if (!asked && !owners.length) return null;
+    const named = [...new Set([...namedDispositions(question), ...owners])];
     return { all, named, listed: listedPairings(all, named) };
   } catch (err) {
     console.error(JSON.stringify({ event: "mission_pairings_failed", error: String(err) }));

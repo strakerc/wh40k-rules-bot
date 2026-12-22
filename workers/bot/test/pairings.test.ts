@@ -96,6 +96,26 @@ describe("readPairings", () => {
     expect(mission(rows, "disruption", "priority-assets")).toBe("Locate and Deny");
   });
 
+  it("never gives a mission to two opponents when an older companion disagrees", () => {
+    const rows = [
+      ...summaries,
+      page(43, "Layout A Extract Relic Locate and Deny Priority Assets Disruption"),
+      page(40, "Layout A Surveil the Foe Locate and Deny Reconnaissance Disruption", { id: "old:v1:40:0", doc_id: "old", last_updated: "2026-07-22" }),
+    ];
+    expect(mission(rows, "disruption", "reconnaissance")).toBe("Smoke and Mirrors");
+    expect(checkPairings(readPairings(rows))).toEqual([]);
+  });
+
+  it("leaves out a companion page from before the deck Wahapedia has, unless the page is the newer one", () => {
+    const newCard = { ...card("disruption", [...DECK.disruption.slice(0, 4), "Cut the Wires"]), last_updated: "2027-06-10" };
+    const rows = (updated: string) => [
+      ...summaries, summary("disruption", "priority-assets", "Cut the Wires"), ...cards.filter((c) => c.heading !== newCard.heading), newCard,
+      page(43, "Layout A Extract Relic Locate and Deny Priority Assets Disruption", { last_updated: updated }),
+    ];
+    expect(mission(rows("2026-12-09"), "disruption", "priority-assets")).toBe("Cut the Wires");
+    expect(mission(rows("2027-07-01"), "disruption", "priority-assets")).toBe("Locate and Deny");
+  });
+
   it("follows a new deck: a mission Wahapedia's card no longer has is not known until its summary is replaced", () => {
     const newCard = card("disruption", [...DECK.disruption.slice(0, 4), "Cut the Wires"]);
     const rows = [...summaries, ...cards.filter((c) => c.heading !== newCard.heading), newCard];
@@ -110,7 +130,8 @@ describe("isPairingQuestion", () => {
   it.each([
     "what are the disruption matchups to the other dispositions for primary missions", // the question that failed
     "What mission do I play as Disruption into Recon?", "T&H vs PtF", "Which primary does Priority Assets get in the mirror?",
-    "What missions do the force dispositions play against each other?", "What about against recon?\n(Follow-up to: Disruption missions?)",
+    "What missions do the force dispositions play against each other?", "What are all the primary mission pairings?",
+    "What do I play as Disruption into Necrons?", "what mission does take-and-hold get", "What about against recon?\n(Follow-up to: Disruption missions?)",
   ])("yes: %s", (q) => expect(isPairingQuestion(q)).toBe(true));
 
   it.each([
@@ -169,6 +190,22 @@ describe("retrieve", () => {
     expect(new Set(ctx.sources.map((s) => s.chunkId)).size).toBe(ctx.sources.length);
     const prompt = buildUserMessage("q", ctx);
     expect(prompt).toContain(`<mission_pairings>\n${ctx.pairings!.join("\n")}\n</mission_pairings>`);
+  });
+
+  it("gives a mission's pairing when only the mission is named and the search found a summary", async () => {
+    const { store, search } = setup();
+    search.ruleHits = [{ id: "ri::smoke-and-mirrors:v1:1:0", score: 0.8 }];
+    const ctx = await retrieve("When do I play Smoke and Mirrors?", search, store);
+    expect(ctx.pairings).toHaveLength(5);
+    expect(ctx.pairings!.some((l) => /^Disruption vs Reconnaissance: the Disruption player plays Smoke and Mirrors/.test(l))).toBe(true);
+    expect((await retrieve("How do secret objectives work?", search, store)).pairings).toBeUndefined();
+  });
+
+  it("keeps the whole text of a layout page the search found", async () => {
+    const { store, search } = setup();
+    search.ruleHits = [{ id: "companion:v1:28:0", score: 0.8 }];
+    const ctx = await retrieve("Disruption vs Purge the Foe layout A: how wide is the gap?", search, store);
+    expect(ctx.sources.filter((s) => s.docId === "companion").map((s) => s.text)).toEqual(["28\nAB\nCD\n4\""]);
   });
 
   it("leaves other questions alone, and answers from the search if the pairings can't be read", async () => {

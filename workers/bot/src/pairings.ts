@@ -7,8 +7,9 @@
 // 1. Games Workshop's Event Companion, whose layout pages are headed with both players' missions. Official, so it wins.
 //    Some of its layout pages are pictures with no text, so it may not have every pairing.
 // 2. Rapid Ingress' mission summaries, one per pairing ("Primary mission · Disruption / vs Priority Assets").
-// Wahapedia's cards don't give pairings, but they beat Rapid Ingress: a summary whose mission isn't on Wahapedia's card
-// for that disposition is from another mission deck, and is left out.
+// Wahapedia's cards don't give pairings, but they say which missions are in the deck: a summary whose mission isn't on
+// Wahapedia's card for that disposition is from another mission deck, and is left out, and so is a layout page older
+// than the card.
 // Nothing is written down here: a new mission deck, or a corrected summary, changes the answers once it is indexed.
 
 import { cleanHeading } from "../../shared/heading";
@@ -18,10 +19,10 @@ import type { ChunkRow } from "./store";
 /** The five dispositions, the phrases articles write them as, and what members call them. */
 export const DISPOSITIONS: [Disposition, string[], RegExp][] = [
   // The tokenizer drops "&", so an article's "Take & Hold" is the phrase "take hold".
-  ["take-and-hold", ["take and hold", "take hold"], /\b(?:take\s*(?:and|&|n)\s*hold|t&h|tnh)\b/i],
+  ["take-and-hold", ["take and hold", "take hold"], /\b(?:take[\s-]*(?:and|&|n)[\s-]*hold|t&h|tnh)\b/i],
   ["disruption", ["disruption"], /\bdisrupt(?:ion)?\b/i],
-  ["purge-the-foe", ["purge the foe"], /\b(?:purge\s+the\s+foe|ptf)\b/i],
-  ["priority-assets", ["priority assets"], /\bpriority\s+assets?\b/i],
+  ["purge-the-foe", ["purge the foe"], /\b(?:purge[\s-]+the[\s-]+foe|ptf)\b/i],
+  ["priority-assets", ["priority assets"], /\bpriority[\s-]+assets?\b/i],
   ["reconnaissance", ["reconnaissance"], /\b(?:reconnaissance|recon)\b/i],
 ];
 
@@ -65,13 +66,13 @@ function fromSummary(c: ChunkRow): { side: Disposition; vs: Disposition; mission
   return side && vs && mission ? { side, vs, mission } : null;
 }
 
-/** Wahapedia's transcription of a Force Disposition card: whose it is, and the missions on it. */
-function fromCard(c: ChunkRow): { side: Disposition; missions: string[] } | null {
+/** Wahapedia's transcription of a Force Disposition card: whose it is, the missions on it, and its date. */
+function fromCard(c: ChunkRow): { side: Disposition; missions: string[]; updated: string } | null {
   const m = c.category === "wahapedia" ? /^Force Disposition Cards:\s*(.+)$/i.exec(c.heading ?? "") : null;
   const side = m && byName.get(norm(m[1]!));
   if (!side) return null;
   const missions = c.text.split("\n").map((l) => l.trim()).filter((l) => l && !/^(?:force disposition cards|player|opponent|mission)$/i.test(l));
-  return { side, missions };
+  return { side, missions, updated: c.last_updated ?? "" };
 }
 
 const isLayoutPage = (c: ChunkRow) => c.category === "event-companions" && /\blayout [a-c]\b/i.test(c.heading ?? "");
@@ -92,17 +93,19 @@ function missionsIn(heading: string, known: Iterable<string>): string[] {
 /** Every pairing the rows (Store.missionRows) support, by side and opponent. One that no source gives is left out. */
 export function readPairings(rows: ChunkRow[]): Map<string, Pairing> {
   const summaries = rows.flatMap((row) => { const s = fromSummary(row); return s ? [{ ...s, row }] : []; });
-  const cards = new Map(rows.flatMap((row) => { const c = fromCard(row); return c?.missions.length ? [[c.side, c.missions] as const] : []; }));
+  const cards = new Map(rows.flatMap((row) => { const c = fromCard(row); return c?.missions.length ? [[c.side, c] as const] : []; }));
+  const onCard = (side: Disposition, mission: string) => cards.get(side)?.missions.some((m) => norm(m) === norm(mission)) ?? true;
 
   // Whose mission each is, and its name as written. Wahapedia's cards go last, so they win.
   const owner = new Map<string, Disposition>();
   const label = new Map<string, string>();
   for (const s of summaries) { owner.set(norm(s.mission), s.side); label.set(norm(s.mission), s.mission); }
-  for (const [side, missions] of cards) {
+  for (const [side, { missions }] of cards) {
     for (const m of missions) { owner.set(norm(m), side); if (!label.has(norm(m))) label.set(norm(m), titleCase(m)); }
   }
 
   const out = new Map<string, Pairing>();
+  const placed = new Set<string>(); // each mission is for one opponent only
   // Official: a layout page names two missions, and each one's owner is the other's opponent. That needs no reading of
   // which name sits on which side of the page.
   const pages = rows.filter(isLayoutPage).sort((a, b) => (b.last_updated ?? "").localeCompare(a.last_updated ?? ""));
@@ -112,15 +115,18 @@ export function readPairings(rows: ChunkRow[]): Map<string, Pairing> {
     const [a, b] = found as [string, string];
     const [sideA, sideB] = [owner.get(a)!, owner.get(b)!];
     if (sideA === sideB && a !== b) continue; // both can't be one disposition's: a mirror match shares its mission
+    // From before the deck Wahapedia has now. A page newer than the card is the newer deck, and wins as official.
+    if ([[sideA, a], [sideB, b]].some(([side, m]) => !onCard(side as Disposition, m!) && (row.last_updated ?? "") <= cards.get(side as Disposition)!.updated)) continue;
+    // A newer page settled this matchup, or gave one of these missions to another.
+    if (out.has(slot(sideA, sideB)) || placed.has(a) || placed.has(b)) continue;
     for (const [side, vs, m] of [[sideA, sideB, a], [sideB, sideA, b]] as const) {
-      if (!out.has(slot(side, vs))) out.set(slot(side, vs), { side, vs, mission: label.get(m)!, row, official: true });
+      out.set(slot(side, vs), { side, vs, mission: label.get(m)!, row, official: true });
+      placed.add(m);
     }
   }
-  const settled = new Set([...out.values()].map((p) => norm(p.mission)));
   for (const { side, vs, mission, row } of summaries) {
-    const card = cards.get(side);
-    if (card && !card.some((m) => norm(m) === norm(mission))) continue; // not in the deck Wahapedia has
-    if (settled.has(norm(mission)) || out.has(slot(side, vs))) continue; // Games Workshop says who it is for
+    if (!onCard(side, mission)) continue; // not in the deck Wahapedia has
+    if (placed.has(norm(mission)) || out.has(slot(side, vs))) continue; // Games Workshop says who it is for
     out.set(slot(side, vs), { side, vs, mission, row, official: false });
   }
   return out;
@@ -141,16 +147,24 @@ export function checkPairings(pairings: Map<string, Pairing>): string[] {
 /** The dispositions a question names. */
 export const namedDispositions = (question: string): Disposition[] => DISPOSITIONS.filter(([, , re]) => re.test(question)).map(([d]) => d);
 
+/** The dispositions whose missions a question names ("When do I play Smoke and Mirrors?"). */
+export function missionOwners(question: string, pairings: Map<string, Pairing>): Disposition[] {
+  const words = question.replace(/[^\p{L}\p{N}'’&-]+/gu, " ");
+  const byMission = new Map([...pairings.values()].map((p) => [norm(p.mission), p.side]));
+  return [...new Set(missionsIn(words, byMission.keys()).map((m) => byMission.get(m)!))];
+}
+
 /**
  * Whether a question is about which mission a disposition plays: it names two dispositions, or one with a word like
- * mission or matchup, or asks about dispositions' missions in general. "disrupt" and "recon" are everyday words too,
- * so one name on its own isn't enough.
+ * mission or matchup, or asks about dispositions' missions or mission pairings in general. "disrupt" and "recon" are
+ * everyday words too, so one name on its own isn't enough. One that names only a mission is found by missionOwners.
  */
 export function isPairingQuestion(question: string): boolean {
   const named = namedDispositions(question).length;
   if (named >= 2) return true;
   const missions = /\b(?:missions?|primary|primaries|match-?\s?ups?|pair(?:ings?|ed|s)?|mirror)\b/i.test(question);
-  return named ? missions || /\bdispositions?\b/i.test(question) : missions && /\bdispositions?\b/i.test(question);
+  if (named) return missions || /\b(?:dispositions?|play(?:s|ing)?\s+as)\b/i.test(question);
+  return missions && (/\bdispositions?\b/i.test(question) || (/\b(?:missions?|primary)\b/i.test(question) && /\bpairings?\b/i.test(question)));
 }
 
 /** The matchups to list: those with a disposition the question names, or all of them, each once. */
