@@ -137,6 +137,21 @@ describe("readPairings", () => {
     expect(readPairings([...summaries, page(43, heading)]).get("disruption|priority-assets")).toMatchObject({ official: true, summary: undefined });
   });
 
+  it("gives a mission two summaries claim to the newest one's opponent only", () => {
+    const rows = [
+      ...summaries.filter((s) => s.doc_id !== "ri::smoke-and-mirrors"),
+      { ...summary("disruption", "reconnaissance", "Locate and Deny"), id: "new", last_updated: "2027-01-01" },
+    ];
+    expect(mission(rows, "disruption", "reconnaissance")).toBe("Locate and Deny");
+    expect(mission(rows, "disruption", "priority-assets")).toBeUndefined();
+  });
+
+  it("flags a mission that only the page and an old summary still have", () => {
+    const newCard = card("disruption", [...DECK.disruption.slice(0, 4), "Cut the Wires"]);
+    const rows = [...summaries, ...cards.filter((c) => c.heading !== newCard.heading), newCard, page(43, "Layout A Extract Relic Locate and Deny Priority Assets Disruption")];
+    expect(checkPairings(rows)).toEqual(["The mission for Disruption vs Priority Assets isn't on Wahapedia's card"]);
+  });
+
   it("flags a summary that disagrees with Games Workshop's page, which still wins", () => {
     const rows = [...summaries, page(43, "Layout A Extract Relic Smoke and Mirrors Priority Assets Disruption")];
     expect(mission(rows, "disruption", "priority-assets")).toBe("Smoke and Mirrors");
@@ -175,6 +190,8 @@ describe("pairingQuestion", () => {
     ["What do I play as Disruption into Necrons?", ["disruption"]],
     ["What missions do the force dispositions play against each other?", []],
     ["What are all the primary mission pairings?", []],
+    ["Show me every mission matchup", []],
+    ["What are the primary missions for each match-up?", []],
     ["When do I play 'Smoke and Mirrors'?", ["disruption"]],
     ["Who is Destroyers Wrath for?", ["purge-the-foe"]],
     ["What matchup is Sabotage for?", ["priority-assets"]],
@@ -246,6 +263,23 @@ describe("retrieve", () => {
     const ctx = await retrieve("What do I play as Disruption into Purge the Foe, and how does it score?", search, store);
     const whole = ctx.sources.filter((s) => s.text.includes("made-up scoring")).map((s) => s.docId);
     expect(whole.sort()).toEqual(["ri::delaying-action", "ri::punishment"]);
+  });
+
+  it("adds how the missions played against a disposition score when it is the one faced", async () => {
+    const { store, search } = setup();
+    search.ruleHits = [];
+    const whole = async (q: string) =>
+      (await retrieve(q, search, store)).sources.filter((s) => s.text.includes("made-up scoring")).map((s) => s.docId).sort();
+    const against = ["ri::destroyer-s-wrath", "ri::inescapable-dominion", "ri::locate-and-deny", "ri::sabotage", "ri::search-and-scour"];
+    expect(await whole("What do I play against Priority Assets, and how does it score?")).toEqual(against);
+    expect(await whole("What missions into PA?")).toEqual(against);
+    expect(await whole("What do Priority Assets play against Necrons?")).toContain("ri::vital-link");
+  });
+
+  it("sends no table when no pairing can be read, so what the search found still counts", async () => {
+    const { store, search } = setup();
+    for (const [id, c] of store.chunks) store.chunks.set(id, { ...c, heading: null, text: c.text.replace("·", "–") });
+    expect((await retrieve("What mission does Disruption play vs Reconnaissance?", search, store)).pairings).toBeUndefined();
   });
 
   it("keeps the whole text of a layout page the search found", async () => {

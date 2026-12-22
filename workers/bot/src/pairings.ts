@@ -145,13 +145,15 @@ export function readPairings(rows: ChunkRow[]): Map<string, Pairing> {
     if (!onCard(side, mission)) continue; // not in the deck Wahapedia has
     if (placed.has(norm(mission)) || out.has(slot(side, vs))) continue; // Games Workshop says who it is for
     out.set(slot(side, vs), { side, vs, mission, row, official: false, summary: row });
+    placed.add(norm(mission));
   }
   return out;
 }
 
 /**
- * What is wrong with the pairings read from the live index: any missing, any mission given to two of them, and any where
- * the newest summary disagrees with Games Workshop's page. The page wins, but one of them may be from an older deck.
+ * What is wrong with the pairings read from the live index: any missing, any mission given to two of them, any where the
+ * newest summary disagrees with Games Workshop's page, and any mission Wahapedia's card doesn't have. The page wins, but
+ * it may be from an older deck.
  */
 export function checkPairings(rows: ChunkRow[]): string[] {
   const pairings = readPairings(rows);
@@ -162,6 +164,8 @@ export function checkPairings(rows: ChunkRow[]): string[] {
     const other = seen.get(norm(p.mission));
     if (other) fails.push(`${name(p)} has the same mission as ${name(other)}`);
     seen.set(norm(p.mission), p);
+    const card = rows.map(fromCard).find((c) => c?.side === p.side && c.missions.length);
+    if (card && !card.missions.some((m) => norm(m) === norm(p.mission))) fails.push(`The mission for ${name(p)} isn't on Wahapedia's card`);
   }
   const summaries = readSummaries(rows);
   for (const p of pairings.values()) {
@@ -220,12 +224,22 @@ export function pairingQuestion(asked: string, pairings: Map<string, Pairing>): 
   const named = [...new Set([...full, ...(shortCounts ? short : []), ...owners])];
   if (/\bdetachments?\b/i.test(asked) && !mission && !facing) return null;
   if (named.length) return named.length > 1 || owners.length || topic || facing ? named : null;
-  return /\bdispositions?\b/i.test(question) && mission || /\b(?:missions?|primary)\b/i.test(question) && /\bpairings?\b/i.test(question) ? [] : null;
+  return /\bdispositions?\b/i.test(question) && mission || /\b(?:missions?|primary|primaries)\b/i.test(question) && /\b(?:pairings?|match-?\s?ups?)\b/i.test(question) ? [] : null;
 }
 
-/** Whether a pairing is what the question asks about: the mission of the one disposition it names, or of two it names against each other. */
-export function askedAbout(p: Pairing, named: Disposition[]): boolean {
-  return named.length === 1 ? p.side === named[0] : p.side !== p.vs && named.includes(p.side) && named.includes(p.vs);
+/** Whether the question names a disposition as the one faced: "What do I play against Priority Assets?" */
+export function facesNamed(question: string): boolean {
+  return NAMED.some(([, full, short]) =>
+    [full, short].some((re) => new RegExp(`\\b(?:against|into|vs\\.?|versus|fac(?:e|es|ing))\\s+(?:(?:an?|the)\\s+)?(?:${re.source})`, re.flags).test(question)));
+}
+
+/**
+ * Whether a pairing is what the question asks about: the missions of the one disposition it names, or those played
+ * against it when it is the one faced, or of two it names against each other.
+ */
+export function askedAbout(p: Pairing, named: Disposition[], faced = false): boolean {
+  if (named.length === 1) return (faced ? p.vs : p.side) === named[0];
+  return p.side !== p.vs && named.includes(p.side) && named.includes(p.vs);
 }
 
 /** One line for each of the 15 matchups, with what `cite` gives after each mission. A pairing no source gives says so. */

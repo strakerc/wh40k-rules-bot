@@ -4,7 +4,7 @@ import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind
 import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
-import { askedAbout, pairingExcerpt, pairingLines, pairingQuestion, readPairings, type Pairing } from "./pairings";
+import { askedAbout, facesNamed, pairingExcerpt, pairingLines, pairingQuestion, readPairings, type Pairing } from "./pairings";
 import { withSectionRules } from "./sections";
 import { closestCoreRules } from "./coreSearch";
 import type { Disposition } from "./matchupNotes";
@@ -458,7 +458,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   const changelog = await changes;
   // The pairings' own chunks too, for the answer to cite.
   const found = new Set(chunks.map((c) => c.id));
-  const cited = (pairings ? pairingSources([...pairings.all.values()], pairings.named) : []).filter((s) => !found.has(s.chunkId));
+  const cited = (pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []).filter((s) => !found.has(s.chunkId));
   const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i))]
     .map((s, i) => ({ ...s, key: `S${i + 1}` }));
   const keyOf = new Map(sources.map((s) => [s.chunkId, s.key]));
@@ -497,8 +497,9 @@ export async function retrieve(question: string, search: Search, store: Store, g
 async function missionPairings(question: string, store: Store) {
   try {
     const all = readPairings(await store.missionRows());
-    const named = pairingQuestion(question, all);
-    return named && { all, named };
+    // None at all means the sources have changed shape; a table of "not known" would overrule what the search finds.
+    const named = all.size ? pairingQuestion(question, all) : null;
+    return named && { all, named, faced: facesNamed(question) };
   } catch (err) {
     console.error(JSON.stringify({ event: "mission_pairings_failed", error: String(err) }));
     return null;
@@ -506,8 +507,8 @@ async function missionPairings(question: string, store: Store) {
 }
 
 /** Each pairing's chunk, cut to what it says about the pairing, and the whole summary of each mission asked about; those first. */
-function pairingSources(pairings: Pairing[], named: Disposition[]): Source[] {
-  const whole = pairings.flatMap((p) => (askedAbout(p, named) && p.summary ? [toSource(p.summary, 0)] : []));
+function pairingSources(pairings: Pairing[], named: Disposition[], faced: boolean): Source[] {
+  const whole = pairings.flatMap((p) => (askedAbout(p, named, faced) && p.summary ? [toSource(p.summary, 0)] : []));
   const out = new Map(whole.map((s) => [s.chunkId, s]));
   for (const p of pairings) if (!out.has(p.row.id)) out.set(p.row.id, { ...toSource(p.row, 0), ...pairingExcerpt(p) });
   return [...out.values()];
