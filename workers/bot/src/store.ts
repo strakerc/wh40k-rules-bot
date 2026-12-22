@@ -109,6 +109,8 @@ export interface Store extends Partial<ChangeStore> {
    * an id from a re-issued document simply isn't found by getChunks.
    */
   coreRuleHeadings(): Promise<{ id: string; heading: string; doc_id: string; doc_version: string }[]>;
+  /** The live chunks that say which Primary Mission each Force Disposition plays against each other (see pairings.ts). */
+  missionRows(): Promise<ChunkRow[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
@@ -254,6 +256,27 @@ function placeholders(n: number): string {
   return Array.from({ length: n }, (_, i) => `?${i + 1}`).join(", ");
 }
 
+/**
+ * See Store.missionRows: Rapid Ingress' primary missions, the Event Companions' layout pages and Wahapedia's Force
+ * Disposition cards. Read for each question, not cached: a few dozen small documents. Those documents
+ * are picked first (CROSS JOIN keeps SQLite to that order), so it never reads the whole chunks table.
+ */
+export async function missionRows(db: D1Database): Promise<ChunkRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT ${CHUNK_COLUMNS}, 0 AS on_update_page
+       FROM documents d CROSS JOIN chunks c ON c.doc_id = d.object_id
+       WHERE d.removed_at IS NULL AND c.doc_version = d.file
+         AND (d.category IN ('rapid-ingress', 'event-companions') OR d.object_id LIKE 'wp::mission::%')
+         AND ((d.category = 'rapid-ingress' AND c.text LIKE '%Primary mission%')
+           OR (d.category = 'event-companions' AND c.heading LIKE '%layout%')
+           OR (d.object_id LIKE 'wp::mission::%' AND c.heading LIKE 'Force Disposition Cards:%'))
+       ORDER BY c.id`,
+    )
+    .all<ChunkRow>();
+  return results;
+}
+
 export function d1Store(db: D1Database): Store {
   return {
     ...d1ChangeStore(db),
@@ -303,6 +326,8 @@ export function d1Store(db: D1Database): Store {
       rows.catch(() => { if (amendmentCache.get(db) === entry) amendmentCache.delete(db); });
       return rows;
     },
+
+    missionRows: () => missionRows(db),
 
     async coreRuleHeadings() {
       const hit = headingCache.get(db);

@@ -43,6 +43,13 @@ export class MemoryStore implements Store {
           && c.category === "core-rules-and-key-downloads")))
       .map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id, doc_version: c.doc_version }));
   }
+  /** Like the SQL: the chunks missionRows picks by category and heading. */
+  async missionRows() {
+    return [...this.chunks.values()].filter((c) =>
+      (c.category === "rapid-ingress" && /primary mission/i.test(c.text))
+      || (c.category === "event-companions" && /layout/i.test(c.heading ?? ""))
+      || (c.doc_id.startsWith("wp::mission::") && /^Force Disposition Cards:/i.test(c.heading ?? "")));
+  }
   async currentFiles(docIds: string[]) {
     return Object.fromEntries(docIds.filter((d) => d in this.files).map((d) => [d, this.files[d]!]));
   }

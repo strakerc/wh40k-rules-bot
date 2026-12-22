@@ -39,6 +39,17 @@ describe("Cloudflare client", () => {
     expect(String(calls[0]!.init.body).split("\n").map((l) => JSON.parse(l).id)).toEqual(["a", "b"]);
   });
 
+  it("deletes vectors a hundred at a time, the most Vectorize takes", async () => {
+    const { cf, calls } = client([ok({}), ok({}), ok({})]);
+    const ids = Array.from({ length: 250 }, (_, i) => `v${i}`);
+    await cf.deleteVectors(ids);
+    const sent = calls.map((c) => JSON.parse(String(c.init.body)).ids as string[]);
+    expect(sent.map((s) => s.length)).toEqual([100, 100, 50]);
+    expect(sent.flat()).toEqual(ids);
+    await cf.deleteVectors([]);
+    expect(calls).toHaveLength(3);
+  });
+
   it("retries server errors and rate limits, then succeeds", async () => {
     const { cf, calls } = client([fail(500, "oops"), new TypeError("socket"), ok([{ results: [] }])]);
     expect(await cf.query("SELECT 1")).toEqual([]);

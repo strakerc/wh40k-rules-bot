@@ -35,6 +35,9 @@ interface Envelope<T> {
   result?: T;
 }
 
+/** Vectorize refuses a delete of more ids than this at once (error 40007). */
+const MAX_DELETE_IDS = 100;
+
 const API = "https://api.cloudflare.com/client/v4";
 
 export class Cloudflare {
@@ -128,12 +131,13 @@ export class Cloudflare {
   }
 
   async deleteVectors(ids: string[]): Promise<void> {
-    if (!ids.length) return;
-    await this.request(
-      "Vectorize delete",
-      `${this.account}/vectorize/v2/indexes/${this.config.vectorizeIndex}/delete_by_ids`,
-      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }) },
-    );
+    for (let i = 0; i < ids.length; i += MAX_DELETE_IDS) {
+      await this.request(
+        "Vectorize delete",
+        `${this.account}/vectorize/v2/indexes/${this.config.vectorizeIndex}/delete_by_ids`,
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: ids.slice(i, i + MAX_DELETE_IDS) }) },
+      );
+    }
   }
 
   async putObject(key: string, data: Uint8Array<ArrayBuffer>, contentType: string): Promise<void> {
