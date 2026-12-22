@@ -152,6 +152,13 @@ describe("readPairings", () => {
     expect(checkPairings(rows)).toEqual(["The mission for Disruption vs Priority Assets isn't on Wahapedia's card"]);
   });
 
+  it("flags a page naming a mission no other source has yet, but not a heading cut short", () => {
+    const cut = page(49, "Force Disposition Mission Force Disposition Mission Layout a Vanguard Operation Search and Scour Priority Assets Reconn…");
+    const rows = [...summaries, ...cards, cut, page(22, "Take and Hold vs Force Disposition Mission Layout a Secure Asset Inescapable Dominion Priorit…"), page(21, "Reconnaissance Layout C")];
+    expect(checkPairings(rows)).toEqual([]);
+    expect(checkPairings([...rows, page(43, "Layout A Extract Relic Cut the Wires Priority Assets Disruption")])).toEqual(["Event Companion page 43 names a mission no other source has"]);
+  });
+
   it("flags a summary that disagrees with Games Workshop's page, which still wins", () => {
     const rows = [...summaries, page(43, "Layout A Extract Relic Smoke and Mirrors Priority Assets Disruption")];
     expect(mission(rows, "disruption", "priority-assets")).toBe("Smoke and Mirrors");
@@ -182,6 +189,8 @@ describe("pairingQuestion", () => {
     ["Disruption Player vs Priority Assets Player", ["disruption", "priority-assets"]],
     ["What do I play as Disruption Necrons?", ["disruption"]],
     ["Disruption Orks vs Priority Assets Necrons", ["disruption", "priority-assets"]],
+    ["Recon vs recon?", ["reconnaissance"]],
+    ["PA into PA", ["priority-assets"]],
     ["T&H vs PtF", ["take-and-hold", "purge-the-foe"]],
     ["What do I play against Priority Assets?", ["priority-assets"]],
     ["What does Take & Hold play against Purge?", ["take-and-hold", "purge-the-foe"]],
@@ -203,6 +212,7 @@ describe("pairingQuestion", () => {
     "Which missions use secret objectives?", "Can I sabotage a terrain feature?", "Does purge soulstones work twice?", "How does Deep Strike work?",
     "Can I use the Unstoppable Force stratagem on a unit that fell back?", "Does Disruption Bombardment work against vehicles?",
     "Which detachments are Disruption and Purge the Foe?", "Which detachments have the Disruption disposition?",
+    "Can I play the Unstoppable Force stratagem in my opponent's turn?", "Can my primary weapon disrupt a psyker?",
   ])("no: %s", (q) => expect(pairingQuestion(q, all)).toBeNull());
 });
 
@@ -273,6 +283,7 @@ describe("retrieve", () => {
     const against = ["ri::destroyer-s-wrath", "ri::inescapable-dominion", "ri::locate-and-deny", "ri::sabotage", "ri::search-and-scour"];
     expect(await whole("What do I play against Priority Assets, and how does it score?")).toEqual(against);
     expect(await whole("What missions into PA?")).toEqual(against);
+    expect(await whole("My opponent is Priority Assets, what mission do I play?")).toEqual(against);
     expect(await whole("What do Priority Assets play against Necrons?")).toContain("ri::vital-link");
   });
 
