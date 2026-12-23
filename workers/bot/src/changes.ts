@@ -220,7 +220,7 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
 
 /**
  * Whether a comparison is of a terrain diagram. The Event Companion's layout pages have only labels and measurements for
- * text ("AB EF GH 4\""), so dozens of their rows would say nothing in an overview and take the armies' room.
+ * text ("AB EF GH 4\""), so dozens of their rows would say little in an overview and take the armies' room.
  */
 function isDiagram(row: ChangeRow): boolean {
   return row.source === "document" && /\blayout\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(`${row.added} ${row.removed}`);
@@ -233,7 +233,8 @@ const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, do
  * The changes to send for a question. About one army (or a unit only one army has): that army's changes, and general
  * ones that name it. Otherwise an overview: core and general changes first, then a little of every army's, taking
  * turns so each army gets a look-in, and general FAQs last. Rows that mention the question's own words ("Stealth",
- * "Guilliman") go first. An overview leaves terrain diagrams out unless the question's words match one's heading.
+ * "Guilliman") go first. In an overview, terrain diagrams only get the room
+ * everything else leaves.
  */
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
   // Told from the text as stored: newestFirst may put a note in front of it.
@@ -272,6 +273,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
       ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true, general: true })),
       ...turns,
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
+      ...rows.filter((r) => diagrams.has(r.id)).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
   }
   const out: Picked[] = [];

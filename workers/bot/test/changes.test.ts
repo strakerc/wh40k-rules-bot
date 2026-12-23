@@ -55,14 +55,16 @@ describe("questionFactions", () => {
 });
 
 describe("pickChanges", () => {
-  it("leaves terrain diagrams out of an overview, unless the question names one", () => {
-    const diagrams = Array.from({ length: 50 }, (_, i) =>
-      row({ id: 7000 + i, ref: "companion", version: `v${i % 2}`, released: `2026-12-0${8 + (i % 2)}`, heading: `Layout A ${i ? "Vital Link" : "Extract Relic"}`, added: '34 AB EF GH CD 7" VS' }));
-    const words = row({ id: 7100, ref: "companion", version: "v1", heading: "Terrain Layouts Layouts Updated", added: "Take and Hold vs Disruption - Layout B" });
+  it("gives terrain diagrams only the room an overview has left, unless the question names one", () => {
+    const diagram = (id: number, name: string) => row({ id, ref: "companion", heading: `Layout A ${name}`, added: '34 AB EF GH CD 7" VS' });
+    const diagrams = [diagram(7000, "Extract Relic"), ...Array.from({ length: 90 }, (_, i) => diagram(7001 + i, "Vital Link"))];
+    const words = row({ id: 7100, ref: "companion", heading: "Terrain Layouts Layouts Updated", added: "Take and Hold vs Disruption - Layout B" });
     const profile = row({ id: 7101, heading: "BOYZ", added: 'M T SV 6" 5 5+' });
-    const rows = [...diagrams, words, profile];
-    expect(pickChanges(rows, new Set(), []).map((p) => p.row.id)).toEqual([7100, 7101]);
-    expect(pickChanges(rows, new Set(), ["extract", "relic"]).map((p) => p.row.id)).toEqual([7000, 7100, 7101]);
+    const army = row({ id: 7102, faction: "orks", heading: "DATASHEETS", added: "Boyz cost 80 points." });
+    const rows = [...diagrams, words, profile, army];
+    expect(pickChanges(rows, new Set(), []).slice(0, 4).map((p) => p.row.id)).toEqual([7100, 7101, 7102, 7000]);
+    expect(pickChanges(rows, new Set(), ["extract", "relic"]).slice(0, 4).map((p) => p.row.id)).toEqual([7000, 7100, 7101, 7102]);
+    expect(pickChanges([diagrams[0]!], new Set(), ["event", "companion"])).toHaveLength(1); // all that changed
   });
 
   const rows = [
