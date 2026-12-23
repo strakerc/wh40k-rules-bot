@@ -218,6 +218,14 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
   });
 }
 
+/**
+ * Whether a comparison is of a terrain diagram. The Event Companion's layout pages have only labels and measurements for
+ * text ("AB EF GH 4\""), so dozens of their rows would say nothing in an overview and take the armies' room.
+ */
+function isDiagram(row: ChangeRow): boolean {
+  return row.source === "document" && /\blayout\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(`${row.added} ${row.removed}`);
+}
+
 /** GW's own update log first, then the PDF comparisons, then the previews: official text before commentary. */
 const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, document: 1, article: 2 };
 
@@ -225,9 +233,11 @@ const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, do
  * The changes to send for a question. About one army (or a unit only one army has): that army's changes, and general
  * ones that name it. Otherwise an overview: core and general changes first, then a little of every army's, taking
  * turns so each army gets a look-in, and general FAQs last. Rows that mention the question's own words ("Stealth",
- * "Guilliman") go first.
+ * "Guilliman") go first. An overview leaves terrain diagrams out unless the question's words match one's heading.
  */
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
+  // Told from the text as stored: newestFirst may put a note in front of it.
+  const diagrams = new Set(rows.filter(isDiagram).map((r) => r.id));
   // Newest first; on the same day, official before commentary.
   rows = newestFirst(rows).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
   const score = mentionScorer(words);
@@ -240,7 +250,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     // Overview: core and general changes, then every army's in turns, each army's most telling change first, and
     // general FAQs last. Stable sorts keep newest-first within a rank.
     const byRank = (a: ChangeRow, b: ChangeRow) => overviewRank(a) - overviewRank(b);
-    const general = rows.filter((r) => !r.faction).sort(byRank);
+    const general = rows.filter((r) => !r.faction && !diagrams.has(r.id)).sort(byRank);
     const byArmy = new Map<string, ChangeRow[]>();
     for (const r of rows) if (r.faction) byArmy.set(r.faction, [...(byArmy.get(r.faction) ?? []), r]);
     // Each army's first turn is its most telling rule change and the start of its points changes (biggest moves
