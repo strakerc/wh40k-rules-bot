@@ -280,15 +280,13 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     armySlots = Math.min(turns.length, MAX_CHANGE_SOURCES * 0.75);
     for (let i = 0; lists.some((l) => l.length > i); i++) for (const l of lists) if (l[i]) turns.push({ row: l[i]!, cap: OVERVIEW_ARMY_CHARS });
     const relevant = rows.filter((r) => score(r) > 0).sort(byScore);
-    const core = general.filter((r) => !isFaq(r))
-      .map((row) => ({ row, cap: row.source === "document" && /\bevent companion\b/i.test(row.title) ? OVERVIEW_ARMY_CHARS : GENERAL_CHARS, whole: true }));
+    const generalCap = (r: ChangeRow) => (r.source === "document" && /\bevent companion\b/i.test(r.title) ? OVERVIEW_ARMY_CHARS : GENERAL_CHARS);
     ordered = [
       ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
       // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
       // The Event Companion's, which say little about the balance of the game, are clipped like an army's.
-      ...core.map((r) => ({ ...r, general: true })),
+      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: generalCap(row), whole: true, general: true })),
       ...turns,
-      ...core, // those the armies' share held back, if there is room after all
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
   }

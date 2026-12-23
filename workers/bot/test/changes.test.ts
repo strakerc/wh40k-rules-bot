@@ -80,7 +80,7 @@ describe("pickChanges", () => {
     }
   });
 
-  it("still gives every army a turn after dozens of short general changes, and those the room that is left", () => {
+  it("still gives every army a turn after dozens of short general changes, and them the slots no army needs", () => {
     const general = Array.from({ length: 90 }, (_, i) => row({ source: "official-log", heading: `RULE ${i}`, added: "A short change." }));
     const armies = Array.from({ length: 30 }, (_, i) => row({ faction: `army-${i}`, heading: "DATASHEETS", added: "Boyz." }));
     const covered = (picked: ReturnType<typeof pickChanges>) => new Set(picked.map((p) => p.row.faction).filter(Boolean)).size;
