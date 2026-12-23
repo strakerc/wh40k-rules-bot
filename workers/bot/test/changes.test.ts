@@ -55,16 +55,31 @@ describe("questionFactions", () => {
 });
 
 describe("pickChanges", () => {
-  it("gives terrain diagrams only the room an overview has left, unless the question names one", () => {
-    const diagram = (id: number, name: string) => row({ id, ref: "companion", heading: `Layout A ${name}`, added: '34 AB EF GH CD 7" VS' });
-    const diagrams = [diagram(7000, "Extract Relic"), ...Array.from({ length: 90 }, (_, i) => diagram(7001 + i, "Vital Link"))];
-    const words = row({ id: 7100, ref: "companion", heading: "Terrain Layouts Layouts Updated", added: "Take and Hold vs Disruption - Layout B" });
-    const profile = row({ id: 7101, heading: "BOYZ", added: 'M T SV 6" 5 5+' });
-    const army = row({ id: 7102, faction: "orks", heading: "DATASHEETS", added: "Boyz cost 80 points." });
-    const rows = [...diagrams, words, profile, army];
-    expect(pickChanges(rows, new Set(), []).slice(0, 4).map((p) => p.row.id)).toEqual([7100, 7101, 7102, 7000]);
-    expect(pickChanges(rows, new Set(), ["extract", "relic"]).slice(0, 4).map((p) => p.row.id)).toEqual([7000, 7100, 7101, 7102]);
-    expect(pickChanges([diagrams[0]!], new Set(), ["event", "companion"])).toHaveLength(1); // all that changed
+  it("lists a document's changed terrain diagrams in one row", () => {
+    const diagram = (heading: string, over: Partial<ChangeRow> = {}) => row({ ref: "companion", heading, added: '34 AB EF GH CD 7" VS', ...over });
+    const rows = [
+      diagram("FORCE DISPOSITION MISSION FORCE DISPOSITION MISSION LAYOUT B VITAL LINK CONSECRATE", { added: "", removed: '35 AB 4" VS', page: null }),
+      diagram("Layout a Vital Link Consecrate"), diagram("Layout C Vital Link Consecrate"), diagram("Layout A Extract Relic Locate and Deny"),
+      row({ ref: "companion", heading: "Terrain Layouts Layouts Updated", added: "Take and Hold vs Disruption - Layout B" }),
+      row({ heading: "BOYZ", added: 'M T SV 6" 5 5+' }), // a profile, not a diagram
+    ];
+    const picked = pickChanges(rows, new Set(), []);
+    expect(picked.map((p) => p.row.heading).sort()).toEqual(["BOYZ", "Terrain Layouts Layouts Updated", "Terrain layout diagrams"]);
+    const source = changeSource(picked.find((p) => p.row.heading === "Terrain layout diagrams")!, "C1");
+    expect(source.text).toBe("Added or reworded: Layout pages that differ from the version before: Vital Link Consecrate; Extract Relic Locate and Deny");
+    expect(pickChanges(rows, new Set(), ["extract", "relic"])[0]!.row.heading).toBe("Terrain layout diagrams");
+  });
+
+  it("gives a comparison only the room its text needs, and still sends it whole", () => {
+    const long = "x".repeat(5_000);
+    for (const [added, removed] of [["New wording.", "Old."], ["New.", "A much longer old wording than the new."], ["", "Gone."], ["Only new.", ""]] as const) {
+      const [p] = pickChanges([row({ heading: "RULE", added, removed })], new Set(), []);
+      expect(p!.chars).toBeLessThan(150);
+      const { text } = changeSource(p!, "C1");
+      if (added) expect(text).toContain(`Added or reworded: ${added}`);
+      if (removed) expect(text).toContain(`Removed: ${removed}`);
+    }
+    expect(pickChanges([row({ heading: "RULE", added: long, removed: long })], new Set(), [])[0]!.chars).toBe(1_000);
   });
 
   const rows = [

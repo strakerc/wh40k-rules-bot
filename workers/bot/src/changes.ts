@@ -220,10 +220,33 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
 
 /**
  * Whether a comparison is of a terrain diagram. The Event Companion's layout pages have only labels and measurements for
- * text ("AB EF GH 4\""), so dozens of their rows would say little in an overview and take the armies' room.
+ * text ("AB EF GH 4\""): what a row says is in its heading, which names the missions the layout is for.
  */
 function isDiagram(row: ChangeRow): boolean {
   return row.source === "document" && /\blayout\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(`${row.added} ${row.removed}`);
+}
+
+/** Each document's changed diagrams as one row that lists them: dozens of rows of labels would fill an overview. */
+function mergeDiagrams(rows: ChangeRow[], diagrams: Set<number>): ChangeRow[] {
+  const byDoc = new Map<string, ChangeRow[]>();
+  for (const r of rows) if (diagrams.has(r.id)) byDoc.set(r.ref, [...(byDoc.get(r.ref) ?? []), r]);
+  const merged = [...byDoc.values()].map((all): ChangeRow => {
+    const names = new Map<string, string>();
+    // The new version's headings first. A matchup's layouts A, B and C are one name.
+    for (const r of [...all].sort((a, b) => Number(!a.added) - Number(!b.added))) {
+      const name = r.heading!.replace(/\b(?:force disposition mission|layout [a-c])\b/gi, " ").replace(/\s+/g, " ").trim();
+      if (name && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+    }
+    const newest = all.reduce((a, b) => (b.released > a.released ? b : a));
+    return { ...newest, heading: "Terrain layout diagrams", page: null, added: `Layout pages that differ from the version before: ${[...names.values()].join("; ")}`, removed: "" };
+  });
+  return [...rows.filter((r) => !diagrams.has(r.id)), ...merged];
+}
+
+/** The room a comparison needs to be sent whole, given how changeSource shares it: removed text gets at most a third. */
+function documentChars(row: ChangeRow): number {
+  const removed = row.removed ? row.removed.length + "Removed: ".length : 0;
+  return row.added ? Math.max(row.removed.length * 3, row.added.length + removed) : row.removed.length;
 }
 
 /** GW's own update log first, then the PDF comparisons, then the previews: official text before commentary. */
@@ -233,14 +256,13 @@ const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, do
  * The changes to send for a question. About one army (or a unit only one army has): that army's changes, and general
  * ones that name it. Otherwise an overview: core and general changes first, then a little of every army's, taking
  * turns so each army gets a look-in, and general FAQs last. Rows that mention the question's own words ("Stealth",
- * "Guilliman") go first. In an overview, terrain diagrams only get the room
- * everything else leaves.
+ * "Guilliman") go first.
  */
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
   // Told from the text as stored: newestFirst may put a note in front of it.
   const diagrams = new Set(rows.filter(isDiagram).map((r) => r.id));
   // Newest first; on the same day, official before commentary.
-  rows = newestFirst(rows).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
+  rows = mergeDiagrams(newestFirst(rows), diagrams).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
   const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
@@ -251,7 +273,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     // Overview: core and general changes, then every army's in turns, each army's most telling change first, and
     // general FAQs last. Stable sorts keep newest-first within a rank.
     const byRank = (a: ChangeRow, b: ChangeRow) => overviewRank(a) - overviewRank(b);
-    const general = rows.filter((r) => !r.faction && !diagrams.has(r.id)).sort(byRank);
+    const general = rows.filter((r) => !r.faction).sort(byRank);
     const byArmy = new Map<string, ChangeRow[]>();
     for (const r of rows) if (r.faction) byArmy.set(r.faction, [...(byArmy.get(r.faction) ?? []), r]);
     // Each army's first turn is its most telling rule change and the start of its points changes (biggest moves
@@ -273,7 +295,6 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
       ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true, general: true })),
       ...turns,
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
-      ...rows.filter((r) => diagrams.has(r.id)).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
   }
   const out: Picked[] = [];
@@ -287,9 +308,8 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     seen.add(row.id);
     const room = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (room < 150) break;
-    // A short change takes only the room it needs, leaving the rest for other armies. (A comparison keeps its room:
-    // changeSource splits it between the added and removed text by share, not by length.)
-    const chars = row.source === "document" ? room : Math.min(room, row.added.length);
+    // A short change takes only the room it needs, leaving the rest for other armies.
+    const chars = Math.min(room, row.source === "document" ? documentChars(row) : row.added.length);
     out.push({ row, chars });
     total += chars;
     if (general) generalTotal += chars;
