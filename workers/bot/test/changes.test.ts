@@ -61,7 +61,7 @@ describe("pickChanges", () => {
       row({ ref: "companion", version: "v2", heading: "Layout a Vital Link Consecrate", added: '34 AB EF GH CD 7" VS' }),
       row({ ref: "companion", version: "v2", heading: "FORCE DISPOSITION MISSION LAYOUT B VITAL LINK", page: null, removed: '35 AB EF 4" VS' }),
       row({ ref: "companion", version: "v2", heading: "Contents", added: "Orks 70", removed: "Orks 68" }),
-      row({ heading: "Contents", added: "The Attacker always picks a side." }), // an unheaded page after the contents
+      row({ heading: "Contents", added: "Each player gains 2CP." }), // an unheaded page after the contents
       row({ ref: "companion", version: "v2", heading: "Terrain Layouts Layouts Updated", added: "Take and Hold vs Disruption - Layout B" }),
       row({ heading: "BOYZ", added: 'M T SV 6" 5 5+' }),
     ];
@@ -86,6 +86,8 @@ describe("pickChanges", () => {
     const covered = (picked: ReturnType<typeof pickChanges>) => new Set(picked.map((p) => p.row.faction).filter(Boolean)).size;
     expect(covered(pickChanges([...general, ...armies], new Set(), []))).toBe(30);
     expect(pickChanges([...general.slice(0, 70), armies[0]!], new Set(), [])).toHaveLength(71);
+    // Army rows the question's words already brought in need no place kept: 80 - 30 are left for core changes.
+    expect(pickChanges([...general, ...armies], new Set(), ["boyz"]).filter((p) => !p.row.faction)).toHaveLength(50);
   });
 
   const rows = [

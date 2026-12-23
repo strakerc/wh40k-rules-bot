@@ -228,7 +228,7 @@ function isFurniture(row: ChangeRow): boolean {
   if (row.source !== "document") return false;
   const text = `${row.added} ${row.removed}`;
   // Rules text on an unheaded page after the contents has their heading too, but in sentences.
-  if (/^contents$/i.test(row.heading?.trim() ?? "")) return !/\p{Ll}[.!?](?:\s|$)/u.test(text);
+  if (/^contents$/i.test(row.heading?.trim() ?? "")) return !/[^\s.][.!?]["')\]]*(?:\s|$)/.test(text);
   return /\blayout [a-c]\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(text);
 }
 
@@ -255,7 +255,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
-  let armySlots = 0; // sources kept for each army's first turn
+  let firstTurns: number[] = []; // each army's first rows, whose places core changes may not take
   let ordered: { row: ChangeRow; cap: number; whole?: boolean; general?: boolean }[];
   if (armies.size) {
     ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS, whole: true }));
@@ -277,7 +277,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
       if (points[0]) turns.push({ row: points[0], cap: OVERVIEW_POINTS_CHARS });
       lists.push([...rest.slice(1), ...points.slice(1)]);
     }
-    armySlots = Math.min(turns.length, MAX_CHANGE_SOURCES * 0.75);
+    firstTurns = turns.map((t) => t.row.id);
     for (let i = 0; lists.some((l) => l.length > i); i++) for (const l of lists) if (l[i]) turns.push({ row: l[i]!, cap: OVERVIEW_ARMY_CHARS });
     const relevant = rows.filter((r) => score(r) > 0).sort(byScore);
     const generalCap = (r: ChangeRow) => (r.source === "document" && /\bevent companion\b/i.test(r.title) ? OVERVIEW_ARMY_CHARS : GENERAL_CHARS);
@@ -297,7 +297,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   for (const { row, cap, whole, general } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
     // Core and general changes take at most half an overview, so every army still gets its turn.
-    if (general && (generalTotal >= MAX_CHANGE_CHARS / 2 || out.length >= MAX_CHANGE_SOURCES - armySlots)) continue;
+    if (general && (generalTotal >= MAX_CHANGE_CHARS / 2 || out.length + firstTurns.filter((id) => !seen.has(id)).length >= MAX_CHANGE_SOURCES)) continue;
     seen.add(row.id);
     const room = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (room < 150) break;
