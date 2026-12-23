@@ -226,7 +226,10 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
  */
 function isFurniture(row: ChangeRow): boolean {
   if (row.source !== "document") return false;
-  return /^contents$/i.test(row.heading?.trim() ?? "") || (/\blayout [a-c]\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(`${row.added} ${row.removed}`));
+  const text = `${row.added} ${row.removed}`;
+  // Rules text on an unheaded page after the contents has their heading too, but in sentences.
+  if (/^contents$/i.test(row.heading?.trim() ?? "")) return !/\p{Ll}[.!?](?:\s|$)/u.test(text);
+  return /\blayout [a-c]\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(text);
 }
 
 /** The room a comparison needs to be sent whole, given how changeSource shares it: removed text gets at most a third. */
@@ -252,6 +255,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
+  let armySlots = 0; // sources kept for each army's first turn
   let ordered: { row: ChangeRow; cap: number; whole?: boolean; general?: boolean }[];
   if (armies.size) {
     ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS, whole: true }));
@@ -273,14 +277,18 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
       if (points[0]) turns.push({ row: points[0], cap: OVERVIEW_POINTS_CHARS });
       lists.push([...rest.slice(1), ...points.slice(1)]);
     }
+    armySlots = Math.min(turns.length, MAX_CHANGE_SOURCES * 0.75);
     for (let i = 0; lists.some((l) => l.length > i); i++) for (const l of lists) if (l[i]) turns.push({ row: l[i]!, cap: OVERVIEW_ARMY_CHARS });
     const relevant = rows.filter((r) => score(r) > 0).sort(byScore);
+    const core = general.filter((r) => !isFaq(r))
+      .map((row) => ({ row, cap: row.source === "document" && /\bevent companion\b/i.test(row.title) ? OVERVIEW_ARMY_CHARS : GENERAL_CHARS, whole: true }));
     ordered = [
       ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
       // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
-      // Our comparisons of general documents (the Event Companion) come after them, clipped like an army's.
-      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: row.source === "document" ? OVERVIEW_ARMY_CHARS : GENERAL_CHARS, whole: true, general: true })),
+      // The Event Companion's, which say little about the balance of the game, are clipped like an army's.
+      ...core.map((r) => ({ ...r, general: true })),
       ...turns,
+      ...core, // those the armies' share held back, if there is room after all
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
   }
@@ -288,11 +296,10 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const seen = new Set<number>();
   let total = 0;
   let generalTotal = 0;
-  let generalCount = 0;
   for (const { row, cap, whole, general } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
     // Core and general changes take at most half an overview, so every army still gets its turn.
-    if (general && (generalTotal >= MAX_CHANGE_CHARS / 2 || generalCount >= MAX_CHANGE_SOURCES / 2)) continue;
+    if (general && (generalTotal >= MAX_CHANGE_CHARS / 2 || out.length >= MAX_CHANGE_SOURCES - armySlots)) continue;
     seen.add(row.id);
     const room = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (room < 150) break;
@@ -300,10 +307,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     const chars = Math.min(room, row.source === "document" ? documentChars(row) : row.added.length);
     out.push({ row, chars });
     total += chars;
-    if (general) {
-      generalTotal += chars;
-      generalCount++;
-    }
+    if (general) generalTotal += chars;
   }
   return out;
 }
