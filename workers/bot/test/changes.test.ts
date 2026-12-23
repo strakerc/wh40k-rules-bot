@@ -55,23 +55,21 @@ describe("questionFactions", () => {
 });
 
 describe("pickChanges", () => {
-  it("lists a document's changed terrain diagrams in one row", () => {
-    const diagram = (heading: string, over: Partial<ChangeRow> = {}) => row({ ref: "companion", heading, added: '34 AB EF GH CD 7" VS', ...over });
+  it("leaves out tables of contents and terrain diagrams, but not other short or layout changes", () => {
     const rows = [
-      diagram("FORCE DISPOSITION MISSION FORCE DISPOSITION MISSION LAYOUT B VITAL LINK CONSECRATE", { added: "", removed: '35 AB 4" VS', page: null }),
-      diagram("Layout a Vital Link Consecrate"), diagram("Layout C Vital Link Consecrate"), diagram("Layout A Extract Relic Locate and Deny"),
-      row({ ref: "companion", heading: "Terrain Layouts Layouts Updated", added: "Take and Hold vs Disruption - Layout B" }),
-      row({ heading: "BOYZ", added: 'M T SV 6" 5 5+' }), // a profile, not a diagram
+      row({ ref: "companion", version: "v1", released: "2026-12-01", heading: "Generating CP", added: "One a round." }),
+      row({ ref: "companion", version: "v2", heading: "Layout a Vital Link Consecrate", added: '34 AB EF GH CD 7" VS' }),
+      row({ ref: "companion", version: "v2", heading: "FORCE DISPOSITION MISSION LAYOUT B VITAL LINK", page: null, removed: '35 AB EF 4" VS' }),
+      row({ ref: "companion", version: "v2", heading: "Contents", added: "Orks 70", removed: "Orks 68" }),
+      row({ ref: "companion", version: "v2", heading: "Terrain Layouts Layouts Updated", added: "Take and Hold vs Disruption - Layout B" }),
+      row({ heading: "BOYZ", added: 'M T SV 6" 5 5+' }),
     ];
     const picked = pickChanges(rows, new Set(), []);
-    expect(picked.map((p) => p.row.heading).sort()).toEqual(["BOYZ", "Terrain Layouts Layouts Updated", "Terrain layout diagrams"]);
-    const source = changeSource(picked.find((p) => p.row.heading === "Terrain layout diagrams")!, "C1");
-    expect(source.text).toBe("Added or reworded: Layout pages that differ from the version before: Vital Link Consecrate; Extract Relic Locate and Deny");
-    expect(pickChanges(rows, new Set(), ["extract", "relic"])[0]!.row.heading).toBe("Terrain layout diagrams");
+    expect(picked.map((p) => p.row.heading)).toEqual(["Terrain Layouts Layouts Updated", "BOYZ", "Generating CP"]);
+    expect(picked[2]!.row.added).toContain("From the 2026-12-01 version"); // still known to be an older version's
   });
 
   it("gives a comparison only the room its text needs, and still sends it whole", () => {
-    const long = "x".repeat(5_000);
     for (const [added, removed] of [["New wording.", "Old."], ["New.", "A much longer old wording than the new."], ["", "Gone."], ["Only new.", ""]] as const) {
       const [p] = pickChanges([row({ heading: "RULE", added, removed })], new Set(), []);
       expect(p!.chars).toBeLessThan(150);
@@ -79,7 +77,12 @@ describe("pickChanges", () => {
       if (added) expect(text).toContain(`Added or reworded: ${added}`);
       if (removed) expect(text).toContain(`Removed: ${removed}`);
     }
-    expect(pickChanges([row({ heading: "RULE", added: long, removed: long })], new Set(), [])[0]!.chars).toBe(1_000);
+  });
+
+  it("still gives every army a turn after dozens of short general comparisons", () => {
+    const general = Array.from({ length: 90 }, (_, i) => row({ heading: `RULE ${i}`, added: "A short change." }));
+    const picked = pickChanges([...general, row({ faction: "orks", heading: "DATASHEETS", added: "Boyz." })], new Set(), []);
+    expect(picked.some((p) => p.row.faction === "orks")).toBe(true);
   });
 
   const rows = [

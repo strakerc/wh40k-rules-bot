@@ -219,28 +219,14 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
 }
 
 /**
- * Whether a comparison is of a terrain diagram. The Event Companion's layout pages have only labels and measurements for
- * text ("AB EF GH 4\""): what a row says is in its heading, which names the missions the layout is for.
+ * Whether a comparison tells nothing about the rules: a table of contents, or a terrain layout page. Those pages are
+ * diagrams, with only labels and measurements for text ("34 AB EF GH 4\""), and a page number that moved or a heading
+ * read differently makes one look changed. The Event Companion lists the layouts it did change in words, on a page of
+ * its own ("Layouts Updated").
  */
-function isDiagram(row: ChangeRow): boolean {
-  return row.source === "document" && /\blayout\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(`${row.added} ${row.removed}`);
-}
-
-/** Each document's changed diagrams as one row that lists them: dozens of rows of labels would fill an overview. */
-function mergeDiagrams(rows: ChangeRow[], diagrams: Set<number>): ChangeRow[] {
-  const byDoc = new Map<string, ChangeRow[]>();
-  for (const r of rows) if (diagrams.has(r.id)) byDoc.set(r.ref, [...(byDoc.get(r.ref) ?? []), r]);
-  const merged = [...byDoc.values()].map((all): ChangeRow => {
-    const names = new Map<string, string>();
-    // The new version's headings first. A matchup's layouts A, B and C are one name.
-    for (const r of [...all].sort((a, b) => Number(!a.added) - Number(!b.added))) {
-      const name = r.heading!.replace(/\b(?:force disposition mission|layout [a-c])\b/gi, " ").replace(/\s+/g, " ").trim();
-      if (name && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
-    }
-    const newest = all.reduce((a, b) => (b.released > a.released ? b : a));
-    return { ...newest, heading: "Terrain layout diagrams", page: null, added: `Layout pages that differ from the version before: ${[...names.values()].join("; ")}`, removed: "" };
-  });
-  return [...rows.filter((r) => !diagrams.has(r.id)), ...merged];
+function isFurniture(row: ChangeRow): boolean {
+  if (row.source !== "document") return false;
+  return /^contents$/i.test(row.heading?.trim() ?? "") || (/\blayout [a-c]\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(`${row.added} ${row.removed}`));
 }
 
 /** The room a comparison needs to be sent whole, given how changeSource shares it: removed text gets at most a third. */
@@ -259,10 +245,10 @@ const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, do
  * "Guilliman") go first.
  */
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
-  // Told from the text as stored: newestFirst may put a note in front of it.
-  const diagrams = new Set(rows.filter(isDiagram).map((r) => r.id));
+  // Told from the text as stored: newestFirst may put a note in front of it, and needs every row to know the versions.
+  const furniture = new Set(rows.filter(isFurniture).map((r) => r.id));
   // Newest first; on the same day, official before commentary.
-  rows = mergeDiagrams(newestFirst(rows), diagrams).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
+  rows = newestFirst(rows).filter((r) => !furniture.has(r.id)).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
   const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
@@ -292,7 +278,8 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     ordered = [
       ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
       // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
-      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true, general: true })),
+      // Our comparisons of general documents (the Event Companion) come after them, clipped like an army's.
+      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: row.source === "document" ? OVERVIEW_ARMY_CHARS : GENERAL_CHARS, whole: true, general: true })),
       ...turns,
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
@@ -301,10 +288,11 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const seen = new Set<number>();
   let total = 0;
   let generalTotal = 0;
+  let generalCount = 0;
   for (const { row, cap, whole, general } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
     // Core and general changes take at most half an overview, so every army still gets its turn.
-    if (general && generalTotal >= MAX_CHANGE_CHARS / 2) continue;
+    if (general && (generalTotal >= MAX_CHANGE_CHARS / 2 || generalCount >= MAX_CHANGE_SOURCES / 2)) continue;
     seen.add(row.id);
     const room = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (room < 150) break;
@@ -312,7 +300,10 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
     const chars = Math.min(room, row.source === "document" ? documentChars(row) : row.added.length);
     out.push({ row, chars });
     total += chars;
-    if (general) generalTotal += chars;
+    if (general) {
+      generalTotal += chars;
+      generalCount++;
+    }
   }
   return out;
 }
