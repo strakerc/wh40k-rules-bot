@@ -55,6 +55,46 @@ describe("questionFactions", () => {
 });
 
 describe("pickChanges", () => {
+  it("leaves out tables of contents and terrain diagrams, but not other short or layout changes", () => {
+    const rows = [
+      row({ ref: "companion", version: "v1", released: "2026-12-01", heading: "Generating CP", added: "One a round." }),
+      row({ ref: "companion", version: "v2", heading: "Layout a Vital Link Consecrate", added: '34 AB EF GH CD 7" VS' }),
+      row({ ref: "companion", version: "v2", heading: "FORCE DISPOSITION MISSION LAYOUT B VITAL LINK", page: null, removed: '35 AB EF 4" VS' }),
+      row({ ref: "companion", version: "v2", heading: "Contents", added: "Orks 70", removed: "Orks 68" }),
+      row({ heading: "Contents", added: "Each player gains 2CP." }), // an unheaded page after the contents
+      row({ ref: "companion", version: "v2", heading: "Terrain Layouts Layouts Updated", added: "Take and Hold vs Disruption - Layout B" }),
+      row({ heading: "BOYZ", added: 'M T SV 6" 5 5+' }),
+    ];
+    const picked = pickChanges(rows, new Set(), []);
+    expect(picked.map((p) => p.row.heading)).toEqual(["Contents", "Terrain Layouts Layouts Updated", "BOYZ", "Generating CP"]);
+    expect(picked[3]!.row.added).toContain("From the 2026-12-01 version"); // still known to be an older version's
+  });
+
+  it("gives a comparison only the room its text needs, and still sends it whole", () => {
+    for (const [added, removed] of [["New wording.", "Old."], ["New.", "A much longer old wording than the new."], ["", "Gone."], ["Only new.", ""]] as const) {
+      const [p] = pickChanges([row({ heading: "RULE", added, removed })], new Set(), []);
+      expect(p!.chars).toBeLessThan(150);
+      const { text } = changeSource(p!, "C1");
+      if (added) expect(text).toContain(`Added or reworded: ${added}`);
+      if (removed) expect(text).toContain(`Removed: ${removed}`);
+    }
+  });
+
+  it("still gives every army a turn after dozens of short general changes, and them the slots no army needs", () => {
+    const general = Array.from({ length: 90 }, (_, i) => row({ source: "official-log", heading: `RULE ${i}`, added: "A short change." }));
+    const armies = Array.from({ length: 30 }, (_, i) => row({ faction: `army-${i}`, heading: "DATASHEETS", added: "Boyz." }));
+    const covered = (picked: ReturnType<typeof pickChanges>) => new Set(picked.map((p) => p.row.faction).filter(Boolean)).size;
+    expect(covered(pickChanges([...general, ...armies], new Set(), []))).toBe(30);
+    expect(pickChanges([...general.slice(0, 70), armies[0]!], new Set(), [])).toHaveLength(71);
+    // Army rows the question's words already brought in need no place kept: 80 - 30 are left for core changes.
+    expect(pickChanges([...general, ...armies], new Set(), ["boyz"]).filter((p) => !p.row.faction)).toHaveLength(50);
+    // Every army has two first rows (errata and points), and the core changes still get in.
+    const all = Array.from({ length: 39 }, (_, i) => ["Errata", "Points"].map((heading) => row({ source: "official-log", faction: `army-${i}`, heading, added: "Boyz." }))).flat();
+    const picked = pickChanges([...general.slice(0, 30), ...all], new Set(), []);
+    expect(picked.filter((p) => !p.row.faction)).toHaveLength(30);
+    expect(covered(picked)).toBe(25);
+  });
+
   const rows = [
     row({ heading: "CORE RULES", added: "Deep Strike now 6 inches." }),
     row({ faction: "orks", heading: "DATASHEETS", added: "Boyz cost 80 points." }),

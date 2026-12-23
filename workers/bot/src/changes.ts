@@ -218,6 +218,26 @@ export function newestFirst(rows: ChangeRow[]): ChangeRow[] {
   });
 }
 
+/**
+ * Whether a comparison tells nothing about the rules: a table of contents, or a terrain layout page. Those pages are
+ * diagrams, with only labels and measurements for text ("34 AB EF GH 4\""), and a page number that moved or a heading
+ * read differently makes one look changed. The Event Companion lists the layouts it did change in words, on a page of
+ * its own ("Layouts Updated").
+ */
+function isFurniture(row: ChangeRow): boolean {
+  if (row.source !== "document") return false;
+  const text = `${row.added} ${row.removed}`;
+  // Rules text on an unheaded page after the contents has their heading too, but in sentences.
+  if (/^contents$/i.test(row.heading?.trim() ?? "")) return !/[^\s.][.!?]["')\]]*(?:\s|$)/.test(text);
+  return /\blayout [a-c]\b/i.test(row.heading ?? "") && !/\p{L}{3}/u.test(text);
+}
+
+/** The room a comparison needs to be sent whole, given how changeSource shares it: removed text gets at most a third. */
+function documentChars(row: ChangeRow): number {
+  const removed = row.removed ? row.removed.length + "Removed: ".length : 0;
+  return row.added ? Math.max(row.removed.length * 3, row.added.length + removed) : row.removed.length;
+}
+
 /** GW's own update log first, then the PDF comparisons, then the previews: official text before commentary. */
 const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, document: 1, article: 2 };
 
@@ -228,11 +248,14 @@ const SOURCE_RANK: Record<ChangeRow["source"], number> = { "official-log": 0, do
  * "Guilliman") go first.
  */
 export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: string[]): Picked[] {
+  // Told from the text as stored: newestFirst may put a note in front of it, and needs every row to know the versions.
+  const furniture = new Set(rows.filter(isFurniture).map((r) => r.id));
   // Newest first; on the same day, official before commentary.
-  rows = newestFirst(rows).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
+  rows = newestFirst(rows).filter((r) => !furniture.has(r.id)).sort((a, b) => (a.released < b.released ? 1 : a.released > b.released ? -1 : SOURCE_RANK[a.source] - SOURCE_RANK[b.source]));
   const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
+  let firstTurns: number[] = []; // each army's first rows, which core changes leave up to half the places for
   let ordered: { row: ChangeRow; cap: number; whole?: boolean; general?: boolean }[];
   if (armies.size) {
     ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS, whole: true }));
@@ -254,12 +277,15 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
       if (points[0]) turns.push({ row: points[0], cap: OVERVIEW_POINTS_CHARS });
       lists.push([...rest.slice(1), ...points.slice(1)]);
     }
+    firstTurns = turns.map((t) => t.row.id);
     for (let i = 0; lists.some((l) => l.length > i); i++) for (const l of lists) if (l[i]) turns.push({ row: l[i]!, cap: OVERVIEW_ARMY_CHARS });
     const relevant = rows.filter((r) => score(r) > 0).sort(byScore);
+    const generalCap = (r: ChangeRow) => (r.source === "document" && /\bevent companion\b/i.test(r.title) ? OVERVIEW_ARMY_CHARS : GENERAL_CHARS);
     ordered = [
       ...relevant.map((row) => ({ row, cap: ARMY_CHARS, whole: true })),
       // Core errata go whole, like a one-army question's: they are what an overview is mostly about.
-      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: GENERAL_CHARS, whole: true, general: true })),
+      // The Event Companion's, which say little about the balance of the game, are clipped like an army's.
+      ...general.filter((r) => !isFaq(r)).map((row) => ({ row, cap: generalCap(row), whole: true, general: true })),
       ...turns,
       ...general.filter(isFaq).map((row) => ({ row, cap: OVERVIEW_ARMY_CHARS })),
     ];
@@ -271,13 +297,12 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   for (const { row, cap, whole, general } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
     // Core and general changes take at most half an overview, so every army still gets its turn.
-    if (general && generalTotal >= MAX_CHANGE_CHARS / 2) continue;
+    if (general && (generalTotal >= MAX_CHANGE_CHARS / 2 || out.length + Math.min(firstTurns.filter((id) => !seen.has(id)).length, MAX_CHANGE_SOURCES / 2) >= MAX_CHANGE_SOURCES)) continue;
     seen.add(row.id);
     const room = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (room < 150) break;
-    // A short change takes only the room it needs, leaving the rest for other armies. (A comparison keeps its room:
-    // changeSource splits it between the added and removed text by share, not by length.)
-    const chars = row.source === "document" ? room : Math.min(room, row.added.length);
+    // A short change takes only the room it needs, leaving the rest for other armies.
+    const chars = Math.min(room, row.source === "document" ? documentChars(row) : row.added.length);
     out.push({ row, chars });
     total += chars;
     if (general) generalTotal += chars;
