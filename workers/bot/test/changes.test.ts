@@ -88,6 +88,11 @@ describe("pickChanges", () => {
     expect(pickChanges([...general.slice(0, 70), armies[0]!], new Set(), [])).toHaveLength(71);
     // Army rows the question's words already brought in need no place kept: 80 - 30 are left for core changes.
     expect(pickChanges([...general, ...armies], new Set(), ["boyz"]).filter((p) => !p.row.faction)).toHaveLength(50);
+    // Every army has two first rows (errata and points), and the core changes still get in.
+    const all = Array.from({ length: 39 }, (_, i) => ["Errata", "Points"].map((heading) => row({ source: "official-log", faction: `army-${i}`, heading, added: "Boyz." }))).flat();
+    const picked = pickChanges([...general.slice(0, 30), ...all], new Set(), []);
+    expect(picked.filter((p) => !p.row.faction)).toHaveLength(30);
+    expect(covered(picked)).toBe(25);
   });
 
   const rows = [

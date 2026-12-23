@@ -255,7 +255,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   const score = mentionScorer(words);
   const byScore = (a: ChangeRow, b: ChangeRow) => score(b) - score(a);
   // whole: an update-log row may be sent whole (one army's changes, or ones the question names); an overview clips it.
-  let firstTurns: number[] = []; // each army's first rows, whose places core changes may not take
+  let firstTurns: number[] = []; // each army's first rows, which core changes leave up to half the places for
   let ordered: { row: ChangeRow; cap: number; whole?: boolean; general?: boolean }[];
   if (armies.size) {
     ordered = rows.filter((r) => namesArmy(r, armies)).sort(byScore).map((row) => ({ row, cap: ARMY_CHARS, whole: true }));
@@ -297,7 +297,7 @@ export function pickChanges(rows: ChangeRow[], armies: Set<string>, words: strin
   for (const { row, cap, whole, general } of ordered) {
     if (seen.has(row.id) || out.length >= MAX_CHANGE_SOURCES || total >= MAX_CHANGE_CHARS) continue;
     // Core and general changes take at most half an overview, so every army still gets its turn.
-    if (general && (generalTotal >= MAX_CHANGE_CHARS / 2 || out.length + firstTurns.filter((id) => !seen.has(id)).length >= MAX_CHANGE_SOURCES)) continue;
+    if (general && (generalTotal >= MAX_CHANGE_CHARS / 2 || out.length + Math.min(firstTurns.filter((id) => !seen.has(id)).length, MAX_CHANGE_SOURCES / 2) >= MAX_CHANGE_SOURCES)) continue;
     seen.add(row.id);
     const room = Math.min(whole && row.source === "official-log" ? Math.max(cap, OFFICIAL_CHARS) : cap, MAX_CHANGE_CHARS - total);
     if (room < 150) break;
