@@ -43,7 +43,7 @@ export type Export = Record<ExportKey, Row[]>;
 export const exportUrl = (file: string) => `${ROOT}/${file}.csv`;
 
 // Sizes that make the chunker treat "###" lines as headings and everything else as body text.
-const SIZE = { h1: 24, h2: 18, h3: 14, body: 10 } as const;
+export const SIZE = { h1: 24, h2: 18, h3: 14, body: 10 } as const;
 
 export interface WahaDoc {
   objectId: string;
@@ -304,11 +304,11 @@ export function buildFactionDocs(
   for (const [fid, f] of factions) {
     const page = armies.get(fid);
     const d = new Doc();
-    // Without what a page's heading adds to the name, such as whose rule it is: "Oaths (Red Hands)".
-    const ruleKey = (name: string) => enhancementKey(name).replace(/\s*\([^()]*\)$/, "");
-    const onPage = new Set((page?.rules ?? []).filter((l) => l.size === SIZE.h3).map((l) => ruleKey(l.text)));
+    // Also without what a page's heading adds to the name, such as whose rule it is: "Oaths (Red Hands)" is "Oaths".
+    const onPage = new Set((page?.rules ?? []).filter((l) => l.size === SIZE.h3).map((l) => enhancementKey(l.text))
+      .flatMap((name) => [name, name.replace(/\s*\([^()]*\)$/, "")]));
     for (const a of page?.whole ? [] : shared.get(fid) ?? []) {
-      if (onPage.has(ruleKey(a.name ?? ""))) continue;
+      if (onPage.has(enhancementKey(a.name ?? ""))) continue;
       d.section(a.name ?? "");
       d.add(...htmlToLines(a.description ?? ""));
     }
@@ -695,8 +695,8 @@ function weaponTable(table: string): string {
   if (!weapons.length) return table;
   // Besides the header rows, a weapon has its name in a row of its own for narrow screens.
   const others = [...table.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)]
-    .filter((r) => !/\b(?:dsWeaponRow|wTable2_long)\b/.test(r[1]!) && !/\bwTable_WEAPON\b/.test(r[2]!)).map((r) => tagsOut(r[2]!));
-  return [...weapons, ...others].filter(Boolean).map((l) => `<br>${escapeHtml(l)}<br>`).join("");
+    .filter((r) => !/\b(?:dsWeaponRow|wTable2_long)\b/.test(r[1]!) && !/\bwTable_WEAPON\b/.test(r[2]!)).flatMap((r) => htmlToLines(r[2]!));
+  return [...weapons, ...others].map((l) => `<br>${escapeHtml(l)}<br>`).join("");
 }
 
 /**

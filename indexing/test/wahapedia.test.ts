@@ -376,7 +376,7 @@ const armyHtml = (first = "Test Stances") => `<h2 id="Books" class="outline_head
   <div class="str11Name">QUICK MOVE<span class="h_number">18.07</span></div><div class="str11Text">Set up.</div>
   <h2 id="Hammer-Host" class="outline_header">Hammer Host</h2><h3 id="Hammer-Blow">Hammer Blow</h3>Not an army rule.
   <h2 id="Drones" class="outline_header">Drones</h2>Place a token.<p class="impact18">ZAP DRONE</p>
-  <table class="wTable"><tbody><tr><td class="wTable_WEAPON"><div class="dsHeader">RANGED WEAPONS</div></td><td>RANGE</td></tr></tbody><tbody class="bkg">${weaponRow("Zapper", '20"')}<tr><td colspan="7">Zap: on a 1, ouch.</td></tr></tbody></table>
+  <table class="wTable"><tbody><tr><td class="wTable_WEAPON"><div class="dsHeader">RANGED WEAPONS</div></td><td>RANGE</td></tr></tbody><tbody class="bkg">${weaponRow("Zapper", '20"')}<tr><td colspan="7">Zap: on a 1, ouch.<br>Twice.</td></tr></tbody></table>
   <div class="tooltip_templates">Tooltip</div>`;
 
 describe("parseArmyRules", () => {
@@ -390,7 +390,7 @@ describe("parseArmyRules", () => {
       "GLOOM (D6 result 2)", "DARK", '2nd battle round: Contagion Range is 6"',
       "### Test Stances: FAQ", "Q: Twice?", "A: No.",
       "### Oaths (Red Hands)", "Vow D6", "D6 result 1 or 2, We go up: Hold a hill.", "QUICK MOVE (18.07)", "Set up.",
-      "### Drones", "Place a token.", "ZAP DRONE", 'Zapper: Range 20", A 6, BS 2+, S 7, AP -3, D 3', "Zap: on a 1, ouch.",
+      "### Drones", "Place a token.", "ZAP DRONE", 'Zapper: Range 20", A 6, BS 2+, S 7, AP -3, D 3', "Zap: on a 1, ouch.", "Twice.",
     ]);
   });
 
@@ -585,7 +585,7 @@ describe("syncWahapedia", () => {
     delete old.manifest.armyPages;
     await writeFile(join(late, "manifest.json"), JSON.stringify(old.manifest));
     const missed = await syncWahapedia(late, { fetch: fakeSite(bigExport(), undefined, pageDown).get, sleep, now: () => new Date("2026-11-28T04:00:00Z") });
-    expect(missed.manifest.armyPages).toEqual([]);
+    expect(missed.manifest.armyPages).toEqual({});
     expect(await readFile(docPath(late, missed.manifest.docs["wp::army::XX"]!.path), "utf8")).toContain("### Oath of Testing");
     const nextDay = await syncWahapedia(late, { fetch: fakeSite(bigExport(), undefined, page(armyHtml())).get, sleep, now: () => new Date("2026-11-29T04:00:00Z") });
     expect(nextDay.report.changed).toEqual(["Wahapedia: Test Marines - Army rules"]);
@@ -597,6 +597,18 @@ describe("syncWahapedia", () => {
     const odd = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-01 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-01T04:00:00Z") });
     expect(odd.report.warnings.join(" ")).toMatch(/no army rules found on .*test-marines/);
     expect(await readFile(path, "utf8")).toBe(text);
+    // Nor does a page with only the first rule, which is read again the next day.
+    const start = '<h2 id="Army-Rules" class="outline_header">Army Rules</h2><h3 id="Stances">Test Stances</h3>Pick<br>one<br>stance.';
+    const half = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-05 00:00:00", page(start)).get, sleep, now: () => new Date("2026-12-05T04:00:00Z") });
+    expect(half.report.warnings.join(" ")).toMatch(/far fewer army rules found/);
+    expect(half.manifest.exportUpdate).toBeNull();
+    expect(await readFile(path, "utf8")).toBe(text);
+
+    // After a month without a readable page, the export's rules are used, as they may have been corrected since.
+    const month = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-29 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-29T04:00:00Z") });
+    expect(month.report.warnings.join(" ")).toMatch(/using the export's/);
+    expect(await readFile(path, "utf8")).toContain("### Oath of Testing\nRe-roll");
+    expect(await readFile(path, "utf8")).not.toContain("Test Stances");
   });
 
   it("keeps the weapons read before for enhancements the faction page no longer shows", async () => {
