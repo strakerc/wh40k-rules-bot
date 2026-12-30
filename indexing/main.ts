@@ -9,7 +9,7 @@ import { checkCommunity, communitySummary, restCommunityStore } from "./communit
 import { changelogSummary, updateChangelog } from "./changelog";
 import { articlesSummary, checkUpdateArticles } from "./updateArticles";
 import { checkUpdateLog, logSummary } from "./updateLog";
-import { checkCoreRules, coreRulesLoader, coreRulesSummary, type CoreRules, type Undo } from "./coreRulesPage";
+import { checkCoreRules, coreRulesLoader, coreRulesSummary, forgetPrevious, type CoreRules, type Undo } from "./coreRulesPage";
 import { ONLINE_CORE_RULES_DOC } from "../workers/shared/coreRules";
 import { checkOfficialPoints, pointsSummary } from "./officialPoints";
 import { dailyCapFrom, restLedger, utcDay } from "./embeddingBudget";
@@ -83,11 +83,19 @@ try {
 const ledger = restLedger(cf);
 let coreRules: CoreRules | null = null;
 const forceCore = force === "all" || force === ONLINE_CORE_RULES_DOC;
+const chunks = restDeps(cf, () => Promise.reject(new Error("opens nothing")));
+const remove = async (ids: string[]) => {
+  for (let i = 0; i < ids.length; i += 500) {
+    const batch = ids.slice(i, i + 500);
+    await chunks.deleteVectors(batch); // vectors first: their rows are how they are found
+    await chunks.deleteChunks(batch);
+  }
+};
 let undoCore: Undo | undefined;
 let core = "";
 try {
   const left = dailyCap - (await ledger.used(utcDay(new Date())).catch(() => dailyCap)); // unknown: as if none were left
-  const checked = await checkCoreRules(query, { room: Math.min(budget, left), most: Math.min(USUAL_BUDGET, dailyCap), force: forceCore });
+  const checked = await checkCoreRules(query, { room: Math.min(budget, left), most: Math.min(USUAL_BUDGET, dailyCap), force: forceCore, remove });
   coreRules = checked.rules;
   if (checked.report.waiting && forceCore) warn("Not enough embeddings left to rebuild the online Core Rules; run FORCE again once there are");
   undoCore = checked.undo;
@@ -106,10 +114,15 @@ const open: Parameters<typeof restDeps>[1] = async (doc) =>
   : doc.category === FP_CATEGORY && !keptWhole(doc.title) ? updatesAndFaqPages(await openPdf(doc))
   : openPdf(doc);
 
-const deps = restDeps(cf, open);
 let report: Awaited<ReturnType<typeof runIndexing>>;
 try {
-  report = await runIndexing(deps, restJobStore(cf, { category: WP_CATEGORY, only: false, ...(coreRules ? {} : { except: ONLINE_CORE_RULES_DOC }) }), {
+  report = await runIndexing({
+    ...restDeps(cf, open),
+    async otherVersionIds(id, keep) {
+      if (id === ONLINE_CORE_RULES_DOC) await forgetPrevious(query);
+      return chunks.otherVersionIds(id, keep);
+    },
+  }, restJobStore(cf, { category: WP_CATEGORY, only: false, ...(coreRules ? {} : { except: ONLINE_CORE_RULES_DOC }) }), {
     chunkBudget: budget,
     dailyCap: { ledger, cap: dailyCap },
     force,
@@ -119,14 +132,7 @@ try {
 } finally {
   // A new version of the Core Rules that couldn't be finished: the one before goes back in use until the next run.
   try {
-    const remove = async (ids: string[]) => {
-      for (let i = 0; i < ids.length; i += 500) {
-        const batch = ids.slice(i, i + 500);
-        await deps.deleteVectors(batch); // vectors first: their rows are how they are found
-        await deps.deleteChunks(batch);
-      }
-    };
-    if (await undoCore?.(remove)) {
+    if (await undoCore?.()) {
       warn(`The online Core Rules could not be indexed in full; the version before stays in use, and ${forceCore ? "FORCE has to be run again" : "the next run tries again"}`);
     }
   } catch (err) {

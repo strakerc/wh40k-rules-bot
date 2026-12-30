@@ -12,7 +12,7 @@ import { MAX_ATTEMPTS } from "../workers/ingest/src/indexer";
 import type { Line, PageText, PdfHandle } from "../workers/ingest/src/extract";
 import type { IndexDoc } from "../workers/ingest/src/indexer";
 import { ONLINE_CORE_RULES_DOC, coreRulesFile } from "../workers/shared/coreRules";
-import { titleCase } from "../workers/shared/heading";
+import { cleanPdfText, titleCase } from "../workers/shared/heading";
 import { MAX_RESPONSE_BYTES, USER_AGENT, cappedText, robotsAllows } from "./community";
 import { decode } from "./rapidIngress";
 import { SITE } from "./updateLog";
@@ -58,6 +58,8 @@ const ENTRY = /^\d{2}\.\d{2}\.\d{2}(?:\s|$)/;
 /** A line that is only a bold, all-capitals title ("SELECT ENHANCEMENTS"): a step or part of the section it is in. */
 const PART_TITLE = /^[^a-z]*[A-Z]{3}[^a-z]*$/;
 const PART = /^(?:faqs?|errata)$/i;
+/** A line that ends a sentence, or is a list's own: a bold title can follow it. */
+const ENDED = /^$|^•|[.!?)*"'”’]$/;
 
 /** Most characters the chunker takes for a heading (chunk.ts isHeading). */
 const MAX_HEADING = 90;
@@ -174,6 +176,7 @@ export function parseCoreRules(html: string): CoreRules | null {
   let heading: string | null = null; // written out once text follows it
   let section = ""; // the heading in force: a numbered one, a chapter's name or an unnumbered rule's
   let parent = ""; // the section an appendix entry belongs to: "05.02 Wound Rolls" for 05.02.01
+  let universal = false; // in the universal updates' chapter
   let faq = false;
   let quoted = false; // in an FAQ or errata part: a bold title there belongs to the wording it quotes
   const starts = new Set<Line>(); // the first line of each FAQ and erratum
@@ -184,6 +187,7 @@ export function parseCoreRules(html: string): CoreRules | null {
     heading = fitHeading(h, part);
   };
   const add = (t: string) => {
+    if (title !== null && /^[a-z]/.test(t)) keepTitle(); // the sentence goes on: "INFANTRY / unit."
     if (heading) {
       // A stratagem's cost goes in its heading, as the PDF prints it: "15.08 Fire Overwatch 1CP".
       const cost = heading === parent ? /^COST: (\d+) ?CP$/.exec(t)?.[1] : undefined;
@@ -208,8 +212,8 @@ export function parseCoreRules(html: string): CoreRules | null {
       const t = raw.slice(2).trim();
       if (!t) continue;
       answer = false;
-      // One of several bold lines in a row, or one that a colon leads up to, is a list's: "Pick: / CAVALRY / MONSTER".
-      const listed = title !== null || inList || (heading === null && !!lines.at(-1)?.text.endsWith(":"));
+      // One of several bold lines in a row, or one the text before leads up to, is part of that text: "Pick: / CAVALRY / MONSTER".
+      const listed = title !== null || inList || (heading === null && !ENDED.test(cleanPdfText(lines.at(-1)?.text ?? "")));
       keepTitle();
       if (level === "1") {
         const chapter = /^(\d{1,2})\.\s+(.+)$/.exec(t);
@@ -218,6 +222,7 @@ export function parseCoreRules(html: string): CoreRules | null {
         lines = [];
         pages.push({ page: chapter ? Number(chapter[1]) : pages.at(-1)!.page + 1, lines });
         section = parent = chapter ? chapter[2]! : t;
+        universal = /^universal rules updates/i.test(section);
         faq = quoted = false;
         setHeading(section);
         continue;
@@ -240,8 +245,11 @@ export function parseCoreRules(html: string): CoreRules | null {
       } else {
         const h = sectionHeading(t, parent);
         faq = quoted = false;
-        if (NUMBERED.test(h)) {
-          sections++;
+        if (NUMBERED.test(h)) sections++;
+        if (universal) {
+          // The universal updates' rules keep that name, which says what they are.
+          section = parent = `Universal Rules Updates: ${h}`;
+        } else if (NUMBERED.test(h)) {
           section = h;
           if (!ENTRY.test(h)) parent = h;
         } else if (NUMBERED.test(parent)) {
@@ -249,8 +257,7 @@ export function parseCoreRules(html: string): CoreRules | null {
           setHeading(parent, t); // a part of the numbered section it is in
           continue;
         } else {
-          // The universal updates' rules keep that name, which says what they are; a chapter's name is repeated over its opening.
-          section = parent = /^universal rules updates/i.test(parent) ? `Universal Rules Updates: ${t}` : t;
+          section = parent = t; // a chapter's name is repeated over its opening
         }
         const [name, rule] = /^(Universal Rules Updates): (.+)$/.exec(section)?.slice(1) ?? [section];
         setHeading(name!, rule);
@@ -304,8 +311,10 @@ export interface CoreRulesReport {
 }
 
 type Fetch = typeof fetch;
-/** True when it put the version before back. `remove` deletes chunks and their vectors. */
-export type Undo = (remove: (ids: string[]) => Promise<void>) => Promise<boolean>;
+/** True when it put the version before back. */
+export type Undo = () => Promise<boolean>;
+/** Deletes chunks and their vectors. */
+type Remove = (ids: string[]) => Promise<void>;
 
 /** Reads the page, politely and only from the rules site. Null when robots.txt says no. */
 export async function fetchCoreRules(f: Fetch = fetch): Promise<CoreRules | null> {
@@ -325,6 +334,11 @@ export async function fetchCoreRules(f: Fetch = fetch): Promise<CoreRules | null
   return rules;
 }
 
+/** For when the version before is about to be deleted, its vectors first: from then on it can't be put back. */
+export async function forgetPrevious(query: Query): Promise<void> {
+  await query("DELETE FROM document_versions WHERE object_id = ?1", [ONLINE_CORE_RULES_DOC]);
+}
+
 interface Finished {
   file: string;
   last_updated: string | null;
@@ -333,9 +347,11 @@ interface Finished {
 }
 const CHUNKS = "chunks:";
 
-/** Puts a finished version back in use, noting which text failed how often. False when some of its chunks are gone. */
-async function putBack(query: Query, v: Finished, chunks: number, failed: { attempts: number; file: string }, now: string): Promise<boolean> {
-  // They are deleted just before a newer version is done: with any gone, going on with the new one is all there is.
+/**
+ * Puts a finished version back in use, noting which text failed how often, and clears away what was indexed of that text.
+ * False when some of the version's chunks are gone: then going on with the new one is all there is.
+ */
+async function putBack(query: Query, v: Finished, chunks: number, failed: { attempts: number; file: string }, now: string, remove: Remove): Promise<boolean> {
   const [left] = await query<{ n: number }>("SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, v.file]);
   if (!chunks || (left?.n ?? 0) < chunks) return false;
   await query("UPDATE documents SET file = ?1, last_updated = ?2, sha256 = ?3, fetched_at = ?4 WHERE object_id = ?5",
@@ -345,11 +361,15 @@ async function putBack(query: Query, v: Finished, chunks: number, failed: { atte
      ON CONFLICT (object_id) DO UPDATE SET file = excluded.file, status = 'done', chunks = excluded.chunks, attempts = excluded.attempts,
        error = excluded.error, updated_at = excluded.updated_at`,
     [ONLINE_CORE_RULES_DOC, v.file, chunks, now, failed.attempts, failed.file]);
+  if (failed.file !== v.file) {
+    const rows = await query<{ id: string }>("SELECT id FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, failed.file]);
+    if (rows.length) await remove(rows.map((r) => r.id));
+  }
   return true;
 }
 
 /** Puts back the version a killed run took out of use, if the one that was to replace it isn't done. Being killed counts as a failure. */
-async function recover(query: Query, now: string): Promise<void> {
+async function recover(query: Query, now: string, remove: Remove): Promise<void> {
   const [v] = await query<Finished & { r2_key: string; next: string }>(
     `SELECT v.file, v.last_updated, v.sha256, v.fetched_at, v.r2_key, d.file AS next FROM document_versions v JOIN documents d ON d.object_id = v.object_id
      WHERE v.object_id = ?1 AND d.removed_at IS NULL
@@ -357,7 +377,7 @@ async function recover(query: Query, now: string): Promise<void> {
      ORDER BY v.id DESC LIMIT 1`, [ONLINE_CORE_RULES_DOC]);
   if (!v?.r2_key.startsWith(CHUNKS)) return;
   const [chunks, failures] = v.r2_key.slice(CHUNKS.length).split(":").map(Number);
-  await putBack(query, v, chunks || 0, { attempts: (failures || 0) + 1, file: v.next }, now);
+  await putBack(query, v, chunks || 0, { attempts: (failures || 0) + 1, file: v.next }, now, remove);
 }
 
 /** How many chunks the indexer will make of it. */
@@ -382,9 +402,10 @@ export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, ve
  *
  * `rules` is null when there is nothing for this run to index: the run must then leave the document alone (JobScope.except).
  */
-export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number; force?: boolean } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null; undo?: Undo }> {
+export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number; force?: boolean; remove?: Remove } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null; undo?: Undo }> {
   const now = (opts.now ?? new Date()).toISOString();
-  await recover(query, now); // before the page is read: the version we have is wanted most when it can't be
+  const remove = opts.remove ?? (async () => {});
+  await recover(query, now, remove); // before the page is read: the version we have is wanted most when it can't be
   const rules = await fetchCoreRules(opts.fetch);
   if (!rules) return { report: { version: null, sections: 0, changed: false, skipped: "robots.txt disallows the page" }, rules: null };
   const file = versionFor(rules);
@@ -410,18 +431,15 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
     : prev.file === file ? prev.last_updated
     : prev.last_updated >= released ? now.slice(0, 10) : released;
   const undo = prev && replaces && prev.chunks !== null && size <= most
-    ? async (remove: (ids: string[]) => Promise<void>) => {
+    ? async () => {
       const [job] = await query<{ status: string }>("SELECT status FROM index_jobs WHERE object_id = ?1 AND file = ?2", [ONLINE_CORE_RULES_DOC, file]);
       if (job?.status === "done") return false;
-      if (!(await putBack(query, prev, prev.chunks!, { attempts: failures + (job?.status === "failed" ? 1 : 0), file }, now))) return false;
-      if (file !== prev.file) {
-        const rows = await query<{ id: string }>("SELECT id FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, file]);
-        if (rows.length) await remove(rows.map((r) => r.id));
-      }
-      return true;
+      const [kept] = await query("SELECT 1 FROM document_versions WHERE object_id = ?1 AND file = ?2", [ONLINE_CORE_RULES_DOC, prev.file]);
+      if (!kept) return false; // see forgetPrevious
+      return putBack(query, prev, prev.chunks!, { attempts: failures + (job?.status === "failed" ? 1 : 0), file }, now, remove);
     }
     : undefined;
-  await query("DELETE FROM document_versions WHERE object_id = ?1", [ONLINE_CORE_RULES_DOC]);
+  await forgetPrevious(query);
   if (prev && undo) {
     // There is no PDF to archive, so the key's place holds how many chunks the version has, and how often the new text has failed.
     await query("INSERT INTO document_versions (object_id, file, last_updated, r2_key, sha256, fetched_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
