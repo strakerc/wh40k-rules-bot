@@ -205,7 +205,7 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
  */
 async function readFactionPages(
   exp: Export, page: (url: string) => Promise<string>, report: SyncReport, last: Manifest["enhancementWeapons"] = {},
-  lastArmy: (factionId: string) => Promise<Line[] | null>,
+  lastArmy: (factionId: string) => Promise<Omit<ArmyPage, "whole"> | null>,
 ): Promise<{ weapons: Map<string, Map<string, string[]>>; armies: Map<string, ArmyPage>; retry: boolean }> {
   const weapons = new Map<string, Map<string, string[]>>();
   const armies = new Map<string, ArmyPage>();
@@ -231,9 +231,11 @@ async function readFactionPages(
     if (rules) armies.set(factionId, { rules });
     else {
       const before = await lastArmy(factionId);
-      if (before) armies.set(factionId, { rules: before, whole: true });
+      if (before) armies.set(factionId, { ...before, whole: true });
       if (html === null) retry = true;
-      else if (before) report.warnings.push(`Wahapedia: no army rules found on ${url} (has the page changed?); keeping the ones read before`);
+      else if (before || exp.abilities.some((a) => a.faction_id === factionId)) {
+        report.warnings.push(`Wahapedia: no army rules found on ${url} (has the page changed?); ${before ? "keeping the ones read before" : "using the export's"}`);
+      }
     }
   }
   const missing = weaponEnhancements(exp)
@@ -274,7 +276,8 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       for (const [key, file] of Object.entries(EXPORT_FILES) as [ExportKey, string][]) exp[key] = parseCsv(await page(exportUrl(file)));
       const { weapons, armies, retry } = await readFactionPages(exp, page, report, m.enhancementWeapons, async (id) => {
         const doc = m.armyPages?.includes(id) ? m.docs[armyDocId(id)] : undefined;
-        return doc ? readFile(docPath(dataDir, doc.path), "utf8").then(fromMarkdown, () => null) : null;
+        const rules = doc && (await readFile(docPath(dataDir, doc.path), "utf8").then(fromMarkdown, () => null));
+        return rules ? { rules, errataDate: doc.errataDate } : null;
       });
       const docs = buildFactionDocs(exp, weapons, armies);
       const before = Object.keys(m.docs).filter(isFaction).length;

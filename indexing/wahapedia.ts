@@ -241,9 +241,13 @@ export function enhancementWeapons(html: string, whole: ReadonlySet<string> = ne
   return out;
 }
 
-/** A faction's army rules: `whole` when they are the document as it was last written, for a page that can't be read. */
+/**
+ * A faction's army rules: `whole` when they are the document as it was last written, for a page that can't be read, with
+ * the errata date it had then.
+ */
 export interface ArmyPage {
   rules: Line[];
+  errataDate?: string | null;
   whole?: boolean;
 }
 export const armyDocId = (factionId: string) => `wp::army::${factionId}`;
@@ -310,7 +314,7 @@ export function buildFactionDocs(
     }
     const lines = [...(page?.rules ?? []), ...d.lines];
     if (!lines.length) continue;
-    docs.push({ objectId: armyDocId(fid), title: `Wahapedia: ${f.name} - Army rules`, url: factionUrl(fid), path: `${factionSlug(fid)}/army-rules.md`, lines, errataDate: factionErrata.get(fid) ?? null });
+    docs.push({ objectId: armyDocId(fid), title: `Wahapedia: ${f.name} - Army rules`, url: factionUrl(fid), path: `${factionSlug(fid)}/army-rules.md`, lines, errataDate: (page?.whole ? page.errataDate : factionErrata.get(fid)) ?? null });
   }
 
   // Detachments.
@@ -659,6 +663,8 @@ const ARMY_SECTIONS = /<h2\b(?=[^>]*\sid="(?:Army-Rules|Drones)")[^>]*>/gi;
 const PAGE_SECTION = /<h2\b[^>]*\bclass="[^"]*\boutline_header\b[^"]*"[^>]*>/gi;
 /** Most body lines a faction's army rules should come to (about 150 at most); far more means the page layout changed. */
 const MAX_ARMY_BODY_LINES = 500;
+/** Even the shortest have five; fewer means the page no longer holds the rules themselves. */
+const MIN_ARMY_BODY_LINES = 3;
 
 /** Rules the page prints as a picture, by the picture's file name. */
 const PICTURES: Record<string, string> = {
@@ -683,6 +689,16 @@ function diceWords(dice: string): string {
   return dice.split(/<div\b[^>]*\bcruORw\b[^>]*>/).map(one).filter(Boolean).join(" or ");
 }
 
+/** A weapon table as lines: its weapons, then any other row's text (a rule printed in the table). Not a weapon table: as it is. */
+function weaponTable(table: string): string {
+  const weapons = weaponLines(table);
+  if (!weapons.length) return table;
+  // Besides the header rows, a weapon has its name in a row of its own for narrow screens.
+  const others = [...table.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)]
+    .filter((r) => !/\b(?:dsWeaponRow|wTable2_long)\b/.test(r[1]!) && !/\bwTable_WEAPON\b/.test(r[2]!)).map((r) => tagsOut(r[2]!));
+  return [...weapons, ...others].filter(Boolean).map((l) => `<br>${escapeHtml(l)}<br>`).join("");
+}
+
 /**
  * Reads the army rules from a faction's page. The export leaves some out altogether (Martial Ka'tah) and loses whatever
  * the page shows as a picture, dice or a table: the Contagion Range of each battle round, the dice a Blessing of Khorne
@@ -690,7 +706,9 @@ function diceWords(dice: string): string {
  * when the page has no army rules section, or far more in it than there should be.
  */
 export function parseArmyRules(html: string): Line[] | null {
-  const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
+  const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "")
+    // Ads and navigation, whose own headings would end a section early.
+    .replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");
   let body = "";
   for (const h of page.matchAll(ARMY_SECTIONS)) {
     let rest = page.slice(h.index);
@@ -698,11 +716,11 @@ export function parseArmyRules(html: string): Line[] | null {
     if (next) rest = rest.slice(0, next.index);
     const end = rest.search(CONTENT_END);
     if (end >= 0) rest = rest.slice(0, end);
-    body += rest.replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");
+    body += rest;
   }
   if (!/<h2\b[^>]*\sid="Army-Rules"/i.test(body)) return null;
   body = body
-    .replace(/<table\b[^>]*\bclass="wTable"[^>]*>[\s\S]*?<\/table>/gi, (t) => weaponLines(t).map((l) => `<br>${escapeHtml(l)}<br>`).join("") || t)
+    .replace(/<table\b[^>]*\bclass="wTable"[^>]*>[\s\S]*?<\/table>/gi, weaponTable)
     .replace(/<div class="cruWEwrap">((?:\s*<div class="cru\w+">\s*<\/div>)+)\s*<\/div>/gi, (_, dice: string) => `<br>Requires ${diceWords(dice)}<br>`)
     .replace(/<div class="cruD6wrap">((?:\s*<div class="cruD\d">\s*<\/div>)+)\s*<\/div>/gi, (_, dice: string) =>
       ` (D6 result ${[...dice.matchAll(/cruD(\d)/g)].map((m) => m[1]).join(" or ")})`)
@@ -743,7 +761,7 @@ export function parseArmyRules(html: string): Line[] | null {
   }
   const lines = joinFaq(d.lines);
   const bodyLines = lines.filter((l) => l.size === SIZE.body).length;
-  return bodyLines && bodyLines <= MAX_ARMY_BODY_LINES ? lines : null;
+  return bodyLines >= MIN_ARMY_BODY_LINES && bodyLines <= MAX_ARMY_BODY_LINES ? lines : null;
 }
 
 /** The Rules Appendix page on Wahapedia. */

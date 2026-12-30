@@ -369,14 +369,14 @@ const armyHtml = (first = "Test Stances") => `<h2 id="Books" class="outline_head
   <p class="impact18">HIGH STANCE</p><div class="cruWEwrap"><div class="cruD4w"></div><div class="cruD4w"></div><div class="cruPlusw"></div><div class="cruORw"></div><div class="cruD1w"></div><div class="cruD1w"></div><div class="cruD1w"></div><div class="cruPlusw"></div></div>+1 to jump.
   <p class="impact18">LOW STANCE</p><div class="cruWEwrap"><div class="cruD6w"></div><div class="cruD6w"></div></div>+1 to duck.
   <div class="stratName_CS">GLOOM<div class="cruD6wrap"><div class="cruD2"></div></div></div><div class="stratName_CS">DARK<div class="cruD6wrap">N/A</div></div>
-  <img src="/wh40k10ed/img/ContagionRange2.png"><img src="/x/ArrowRight.png">
+  <!--noindex--><h2 class="outline_header">Ad</h2><!--/noindex--><img src="/wh40k10ed/img/ContagionRange2.png"><img src="/x/ArrowRight.png">
   <div class="faqErrataSpoiler"><h3>FAQ</h3><span class="FaqErrataToggleText">Show</span><table><tr><td class="faq_Q">Q:</td><td>Twice?</td></tr><tr><td class="faq_A">A:</td><td>No.</td></tr></table></div>
   <h3 id="Oaths" class="padHeader"><img src="/x/img/RedHands_logo3.png">Oaths</h3>
   <table><tr><td><b>Vow</b></td><td><b>D6</b></td></tr><tr><td><p class="ShowFluff legend2">We go up...</p>Hold a hill.</td><td><b><img src="/x/d1.png">&nbsp;<img src="/x/d2.png"></b></td></tr></table>
   <div class="str11Name">QUICK MOVE<span class="h_number">18.07</span></div><div class="str11Text">Set up.</div>
   <h2 id="Hammer-Host" class="outline_header">Hammer Host</h2><h3 id="Hammer-Blow">Hammer Blow</h3>Not an army rule.
   <h2 id="Drones" class="outline_header">Drones</h2>Place a token.<p class="impact18">ZAP DRONE</p>
-  <table class="wTable"><tbody><tr><td class="wTable_WEAPON"><div class="dsHeader">RANGED WEAPONS</div></td><td>RANGE</td></tr></tbody><tbody class="bkg">${weaponRow("Zapper", '20"')}</tbody></table>
+  <table class="wTable"><tbody><tr><td class="wTable_WEAPON"><div class="dsHeader">RANGED WEAPONS</div></td><td>RANGE</td></tr></tbody><tbody class="bkg">${weaponRow("Zapper", '20"')}<tr><td colspan="7">Zap: on a 1, ouch.</td></tr></tbody></table>
   <div class="tooltip_templates">Tooltip</div>`;
 
 describe("parseArmyRules", () => {
@@ -390,7 +390,7 @@ describe("parseArmyRules", () => {
       "GLOOM (D6 result 2)", "DARK", '2nd battle round: Contagion Range is 6"',
       "### Test Stances: FAQ", "Q: Twice?", "A: No.",
       "### Oaths (Red Hands)", "Vow D6", "D6 result 1 or 2, We go up: Hold a hill.", "QUICK MOVE (18.07)", "Set up.",
-      "### Drones", "Place a token.", "ZAP DRONE", 'Zapper: Range 20", A 6, BS 2+, S 7, AP -3, D 3',
+      "### Drones", "Place a token.", "ZAP DRONE", 'Zapper: Range 20", A 6, BS 2+, S 7, AP -3, D 3', "Zap: on a 1, ouch.",
     ]);
   });
 
@@ -398,6 +398,7 @@ describe("parseArmyRules", () => {
     expect(parseArmyRules("<h2 id=\"Hammer-Host\" class=\"outline_header\">Hammer Host</h2>Text")).toBeNull();
     expect(parseArmyRules('<h2 id="Army-Rules" class="outline_header">Army Rules</h2>')).toBeNull();
     expect(parseArmyRules(armyHtml().replace('id="Army-Rules"', 'id="Rules"'))).toBeNull(); // the drones alone aren't army rules
+    expect(parseArmyRules('<h2 id="Army-Rules" class="outline_header">Army Rules</h2>Loading')).toBeNull();
     expect(parseArmyRules(armyHtml().replace("Pick one stance.", "Line.<br>".repeat(600)))).toBeNull();
   });
 
@@ -419,6 +420,8 @@ describe("parseArmyRules", () => {
     expect(army({ rules: chapter })).not.toContain("Re-roll hit rolls");
     const other = parseArmyRules(armyHtml())!;
     expect(army({ rules: other })).toMatch(/### Test Stances[\s\S]*### Oath of Testing\nRe-roll hit rolls/);
+    const kept = buildFactionDocs(exportOf(), new Map(), new Map([["XX", { rules: other, whole: true, errataDate: "2026-01-01" }]]));
+    expect(kept.find((d) => d.objectId === "wp::army::XX")!.errataDate).toBe("2026-01-01");
     expect(army({ rules: other, whole: true })).not.toContain("Oath of Testing");
   });
 });
@@ -441,7 +444,7 @@ function fakeSite(f: Record<string, string>, update = "2026-11-23 01:43:36", pag
     [`${R}/the-rules/mission-deck-2026-27/`]: missionHtml,
     [`${R}/the-rules/core-rules/`]: coreHtml,
     [`${R}/the-rules/rules-appendix/`]: appendixHtml,
-    [`${R}/factions/test-marines/`]: '<h2 id="Army-Rules" class="outline_header">Army Rules</h2><h3 id="Oath">Oath of Testing</h3>Re-roll hit rolls against one target.',
+    [`${R}/factions/test-marines/`]: '<h2 id="Army-Rules" class="outline_header">Army Rules</h2><h3 id="Oath">Oath of Testing</h3>Re-roll hit rolls against one target.<br>Pick it each turn.<br>One only.',
     [`${R}/factions/other-folk/`]: "<p>No army rules</p>",
     ...pages,
     ...Object.fromEntries(Object.entries(f).map(([k, v]) => [`${R}/${k}.csv`, v])),
@@ -534,7 +537,10 @@ describe("syncWahapedia", () => {
     const md = await readFile(docPath(dir, res.manifest.docs["wp::det::D1"]!.path), "utf8");
     expect(md).toContain("### Enhancement: Big Sword (30 pts)\nCaptain model only. This model has the following weapon:\nBig Sword: Melee, A 6, WS 2+, S 7, AP -3, D 3\n");
     expect(md).toContain("### Enhancement: Lost Blade (20 pts)\nThis model has the following weapon:\n");
-    expect(res.report.warnings).toEqual(["Wahapedia: no weapon profile found for the enhancements Lost Blade"]);
+    expect(res.report.warnings).toEqual([
+      `Wahapedia: no army rules found on ${R}/factions/test-marines/ (has the page changed?); using the export's`,
+      "Wahapedia: no weapon profile found for the enhancements Lost Blade",
+    ]);
 
     // A faction page that can't be read is a warning; the export is still written, with the weapons read last time.
     const down = await syncWahapedia(dir, { fetch: fakeSite(withWeapons, "2026-11-29 00:00:00", pageDown).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
