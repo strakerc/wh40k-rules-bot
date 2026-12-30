@@ -1,0 +1,130 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { bodySize, chunkPages } from "../../workers/ingest/src/chunk";
+import { ONLINE_CORE_RULES_DOC } from "../../workers/shared/coreRules";
+import { updateChangelog } from "../changelog";
+import { checkCoreRules, coreRulesLoader, CORE_RULES_URL, parseCoreRules, problemWith, versionFor } from "../coreRulesPage";
+import { sqliteCf } from "./sqlite";
+
+const MIGRATIONS = join(import.meta.dirname, "../../migrations");
+
+// Made-up rules in the page's markup: no Games Workshop text in this repo.
+const button = `<button type="button"><svg><path d="M0"></path></svg></button>`;
+const chapter = (id: string, title: string, body: string) => `<div><div id="${id}" class="anchor"><h1 class="x">${title}</h1>${button}</div>${body}</div>`;
+const section = (id: string, title: string, body: string) => `<div><div id="${id}" class="anchor"><h2 class="x">${id} - <!-- -->${title}</h2>${button}</div><div class="pb-2">${body}</div></div>`;
+const entry = (id: string, title: string, body: string) => `<div><div id="${id}"><h3>${id}${title ? ` - ${title}` : ""}</h3>${button}</div><div>${body}</div></div>`;
+const part = (name: string, ...items: [string, string][]) =>
+  `<div><h3>${name}</h3>${items.map(([q, a]) => `<div><span><div id="k_1"><i>${q}</i></div></span><span>${a}</span></div>`).join("")}</div>`;
+const page = (body: string) => `<html><body><nav><h1>9. Menu</h1></nav><main class="m"><h2 class="v">v1.7</h2><h1>CORE RULES</h1><nav><ul><li>Contents</li></ul></nav>${body}</main><footer>Terms</footer></body></html>`;
+
+const small = page(
+  chapter("05", "05. Rolling", `<h2>Rolling</h2><div>How to roll.</div>` +
+    section("05.02", "Snack Rolls", `Roll for each snack:<table><tbody><tr><td>Unmodified 1</td><td>FAILS</td></tr><tr><td>Snack is <b>BIGGER</b> &amp; tastier</td><td>3+</td></tr></tbody></table>` +
+      entry("05.02.01", "Several Snacks", `Use the <b>biggest</b>.<ul><li>If shared, use yours.</li></ul>`)) +
+    part("FAQs", ["Is a <b>crumb</b> a snack?", "No."], ["Is soup?", "It depends:\nsee Snacks (05.01)."])) +
+  chapter("15", "15. Tricks", section("15.08", "Biscuit Watch", `<table role="presentation"><caption>Flavour text.</caption><tbody><tr><td><span>COST:</span> <span>1 CP</span></td></tr><tr><td><span>WHEN:<!-- --> </span>Teatime.</td></tr></tbody></table>`)) +
+  chapter("24", "24. Abilities", section("24.18", "[IGNORES CRUMBS]", "Crumbs have no effect.") + part("Errata", ["24.18 [IGNORES CRUMBS] Update", "Change to: Crumbs have no effect."]) +
+    section("24.37", "[TORRENT]", "Pours.") + entry("24.37.01", "", "Pours twice.")) +
+  chapter("25", "25. Packing", section("25.03", "Select Basket Size", `Pick one.<div><table><thead><tr><td>BASKET</td><td>Points Total</td><td>Limit*</td></tr></thead><tbody><tr><td>SMALL</td><td>10</td><td>2</td></tr></tbody></table></div>`) +
+    section("25.04", "Fill Your Basket", `Now fill it.\n<b>SELECT SNACKS</b>\n\nChoose <b>FRUIT</b> first.`)) +
+  chapter("26", "Universal Rules Updates", `<div><h2>Sharing</h2><div>Sharing costs 1 less.</div></div>`),
+);
+
+const chunksOf = (html: string) => {
+  const r = parseCoreRules(html)!;
+  return chunkPages(ONLINE_CORE_RULES_DOC, "v", r.pages, bodySize(r.pages), null).chunks;
+};
+
+describe("parseCoreRules", () => {
+  it("gives each rule its section number, its entries, FAQs and errata, one page per chapter", () => {
+    expect(parseCoreRules(small)!.version).toBe("v1.7");
+    expect(chunksOf(small).map((c) => [c.page, c.heading])).toEqual([
+      [5, "Rolling"], [5, "05.02 Snack Rolls"], [5, "05.02.01 Several Snacks"], [5, "05.02 Snack Rolls: FAQs"],
+      [15, "15.08 Biscuit Watch 1CP"],
+      [24, "24.18 [Ignores Crumbs]"], [24, "24.18 [Ignores Crumbs]: Errata"], [24, "24.37 [Torrent]"], [24, "24.37.01 [Torrent]"],
+      [25, "25.03 Select Basket Size"], [25, "25.04 Fill Your Basket"], [25, "25.04 Fill Your Basket: Select Snacks"],
+      [26, "Universal Rules Updates: Sharing"],
+    ]);
+  });
+
+  it("writes tables, lists, FAQs and keywords as lines that read on their own", () => {
+    const text = Object.fromEntries(chunksOf(small).map((c) => [c.heading, c.text]));
+    expect(text["05.02 Snack Rolls"]).toBe("Roll for each snack:\nUnmodified 1: FAILS\nSnack is BIGGER & tastier: 3+");
+    expect(text["05.02.01 Several Snacks"]).toBe("Use the biggest.\n• If shared, use yours.");
+    expect(text["05.02 Snack Rolls: FAQs"]).toBe("Q: Is a crumb a snack?\nA: No.\nQ: Is soup?\nA: It depends:\nsee Snacks (05.01).");
+    expect(text["15.08 Biscuit Watch 1CP"]).toBe("COST: 1 CP\nWHEN: Teatime.");
+    expect(text["25.03 Select Basket Size"]).toBe("Pick one.\nSMALL: Points Total: 10; Limit*: 2");
+    expect(text["25.04 Fill Your Basket: Select Snacks"]).toBe("Choose FRUIT first.");
+  });
+
+  it("doesn't take a page without chapters, or with too few, for the Core Rules", () => {
+    expect(parseCoreRules("<html><h1>Not found</h1></html>")).toBeNull();
+    expect(parseCoreRules(page("<p>Down for maintenance</p>"))).toBeNull();
+    expect(problemWith(parseCoreRules(small)!)).toMatch(/only 5 chapters/);
+  });
+});
+
+/** A made-up page as big as the real one. */
+const whole = (word = "snack", version = "v1.7") => page(
+  Array.from({ length: 25 }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return chapter(n, `${n}. Chapter ${word}`, Array.from({ length: 7 }, (_, j) => section(`${n}.0${j + 1}`, `Rule ${j}`, `${word} `.repeat(150))).join(""));
+  }).join(""),
+).replace("v1.7", version);
+
+describe("checkCoreRules", () => {
+  function db() {
+    const cf = sqliteCf();
+    for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) cf.db.exec(readFileSync(join(MIGRATIONS, f), "utf8"));
+    return cf;
+  }
+  const site = (body: string, robots = "User-Agent: *\nAllow: /\n", status = 200) =>
+    (async (url: string | URL | Request) => String(url).endsWith("/robots.txt") ? new Response(robots) : new Response(body, { status })) as typeof fetch;
+  const row = (cf: ReturnType<typeof db>) => cf.db.prepare("SELECT title, category, file, url, last_updated, removed_at FROM documents WHERE object_id = ?").get(ONLINE_CORE_RULES_DOC) as Record<string, string> | undefined;
+
+  it("records the page as a document, dated by GW's update log, with a new version only when its text changes", async () => {
+    const cf = db();
+    cf.db.exec("INSERT INTO update_log_versions (version, released, hash, fetched_at) VALUES ('v1.7', '2026-12-09', 'h', 'now')");
+    const first = await checkCoreRules(cf.query, { fetch: site(whole()), now: new Date("2026-12-30T00:00:00Z") });
+    expect(first.report).toMatchObject({ version: "v1.7", sections: 175, changed: true });
+    const saved = row(cf)!;
+    expect(saved).toMatchObject({ title: "Core Rules", category: "core-rules-and-key-downloads", url: CORE_RULES_URL, last_updated: "2026-12-09", file: versionFor(first.rules!) });
+    expect((await checkCoreRules(cf.query, { fetch: site(whole()) })).report.changed).toBe(false);
+    // A version the update log isn't read for yet is dated the day it was seen, and keeps that date.
+    const next = { fetch: site(whole("biscuit", "v1.8")), now: new Date("2027-01-20T00:00:00Z") };
+    expect((await checkCoreRules(cf.query, next)).report.changed).toBe(true);
+    expect(row(cf)).toMatchObject({ last_updated: "2027-01-20" });
+    expect(row(cf)!.file).not.toBe(saved.file);
+    await checkCoreRules(cf.query, { ...next, now: new Date("2027-01-25T00:00:00Z") });
+    expect(row(cf)).toMatchObject({ last_updated: "2027-01-20" });
+  });
+
+  it("keeps the copy it has when the page is missing, cut short or not allowed, and never quotes it in the error", async () => {
+    const cf = db();
+    await checkCoreRules(cf.query, { fetch: site(whole()) });
+    const { file } = row(cf)!;
+    await expect(checkCoreRules(cf.query, { fetch: site("gone", undefined, 404) })).rejects.toThrow("HTTP 404");
+    await expect(checkCoreRules(cf.query, { fetch: site(small) })).rejects.toThrow(/^(?!.*(?:crumb|Biscuit)).*only 5 chapters/);
+    const blocked = await checkCoreRules(cf.query, { fetch: site(whole("cake"), "User-Agent: *\nDisallow: /en/core-rules\n") });
+    expect(blocked.report.skipped).toMatch(/robots/);
+    expect(row(cf)!.file).toBe(file);
+  });
+
+  it("opens the version on record for the indexer, reading the page again when this run's check failed", async () => {
+    const rules = parseCoreRules(whole())!;
+    const pdf = await coreRulesLoader(null, site(whole()))({ file: versionFor(rules) });
+    expect(pdf.numPages).toBe(25);
+    expect((await pdf.page(25)).page).toBe(25);
+    await expect(coreRulesLoader(rules)({ file: "gw-core-rules-old" })).rejects.toThrow("changed since");
+  });
+
+  it("isn't reported as changes by the changelog", async () => {
+    const cf = db();
+    await checkCoreRules(cf.query, { fetch: site(whole()) });
+    const file = row(cf)!.file!;
+    cf.db.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES ('c:1:0', ?, 1, '01.01 X', 'text', ?)").run(ONLINE_CORE_RULES_DOC, file);
+    cf.db.prepare("INSERT INTO index_jobs (object_id, file, status, updated_at) VALUES (?, ?, 'done', 'now')").run(ONLINE_CORE_RULES_DOC, file);
+    expect(await updateChangelog(cf.query)).toMatchObject({ archived: 0, newDocuments: [] });
+  });
+});

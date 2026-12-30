@@ -10,6 +10,7 @@
 //
 // The Actions logs are public: log titles and counts only, never rules text.
 
+import { ONLINE_CORE_RULES_DOC } from "../workers/shared/coreRules";
 import { FACTIONS, type Faction } from "../workers/bot/src/glossaryData";
 import { resolveFactionByName } from "../workers/bot/src/glossary";
 
@@ -22,6 +23,11 @@ type Query = <Row>(sql: string, params?: unknown[]) => Promise<Row[]>;
 export const TRACKING_START = "2026-12-09";
 /** Categories whose documents are not compared: community text and terrain maps. */
 export const SKIPPED_CATEGORIES = ["wahapedia", "rapid-ingress", "terrain-area-footprints"];
+/**
+ * The online Core Rules aren't compared either: GW's update log lists every change to them, and a first copy of the
+ * whole text isn't a change.
+ */
+export const SKIPPED_DOCS = [ONLINE_CORE_RULES_DOC];
 /** Each row's added and removed text is cut to this, so one rewritten codex can't fill the table. */
 export const MAX_CHANGE_CHARS = 4_000;
 /** Versions compared per run: a first run after many updates finishes over several runs. */
@@ -244,11 +250,12 @@ export async function updateChangelog(query: Query, opts: { now?: Date; log?: (l
   const log = opts.log ?? (() => {});
   // Our own constants, written into the SQL so both statements below can share it; checked, never rewritten.
   for (const c of SKIPPED_CATEGORIES) if (!/^[a-z0-9_-]+$/.test(c)) throw new Error(`Unexpected category name ${c}`);
+  for (const d of SKIPPED_DOCS) if (!/^[a-z0-9:_-]+$/.test(d)) throw new Error(`Unexpected document id ${d}`);
   const skipped = SKIPPED_CATEGORIES.map((c) => `'${c}'`).join(", ");
   // Only versions whose indexing finished: a half-indexed version would look like it had lost most of its text.
   const live = `SELECT d.object_id, d.file FROM documents d
      JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done'
-     WHERE d.category NOT IN (${skipped})`;
+     WHERE d.category NOT IN (${skipped}) AND d.object_id NOT IN (${SKIPPED_DOCS.map((d) => `'${d}'`).join(", ")})`;
   // A live version re-indexed by hand (FORCE) may be chunked differently now. Its archive follows the chunks, so the
   // next version is compared with the text as it is now chunked: chunks that are gone leave the archive, and changed
   // ones are rewritten. A version with no chunks at all keeps its archive whole: that is what the archive is for.

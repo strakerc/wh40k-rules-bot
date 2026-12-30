@@ -1,6 +1,7 @@
 // Data access for the bot. Reads the ingest Worker's tables (documents, chunks) and owns bot_* tables.
 
 import { d1ChangeStore, type ChangeStore } from "./changes";
+import { ONLINE_CORE_RULES_DOC } from "../../shared/coreRules";
 
 export interface ChunkRow {
   id: string;
@@ -140,6 +141,20 @@ export const APP_ONLY_CORE_RULES_DOC = "wp::rules::core-rules-app-only";
  */
 export const RULES_APPENDIX_DOC = "wp::rules::rules-appendix";
 
+/**
+ * Games Workshop's online Core Rules (indexing/coreRulesPage.ts) hold the whole current text: the PDF's rules with their
+ * errata merged in, section 25, the Rules Appendix's entries and the Universal Rules Updates. Once they are indexed, the
+ * older copies are left out everywhere, so no answer rules from wording an erratum replaced: the Core Rules and Universal
+ * Rules Updates PDFs (unless GW has reissued one since), and Wahapedia's two Core Rules documents. While the online copy
+ * isn't there or is being re-indexed, they are used as before. For a statement where the document is `d`.
+ */
+export const NOT_SUPERSEDED = `NOT (
+  (d.object_id IN ('${APP_ONLY_CORE_RULES_DOC}', '${RULES_APPENDIX_DOC}')
+    OR (d.category = 'core-rules-and-key-downloads' AND d.object_id LIKE 'entry::%' AND d.title IN ('Core Rules', 'Universal Rules Updates')))
+  AND EXISTS (SELECT 1 FROM documents o JOIN index_jobs oj ON oj.object_id = o.object_id AND oj.file = o.file AND oj.status = 'done'
+    WHERE o.object_id = '${ONLINE_CORE_RULES_DOC}' AND o.removed_at IS NULL
+      AND (d.object_id NOT LIKE 'entry::%' OR COALESCE(o.last_updated, '') >= COALESCE(d.last_updated, ''))))`;
+
 const CHUNK_COLUMNS = `c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category,
   d.last_updated`;
 
@@ -214,7 +229,7 @@ async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
     .prepare(
       `SELECT ${CHUNK_COLUMNS}
        FROM chunks c JOIN documents d ON d.object_id = c.doc_id
-       WHERE d.removed_at IS NULL AND c.doc_version = d.file
+       WHERE d.removed_at IS NULL AND c.doc_version = d.file AND ${NOT_SUPERSEDED}
          AND d.category NOT IN ('rapid-ingress', 'wahapedia', 'event-companions', 'legends')
          AND (${AMENDMENT_PREFILTER_SQL})
        ORDER BY d.last_updated DESC, c.id
@@ -225,14 +240,14 @@ async function scanAmendments(db: D1Database): Promise<ChunkRow[]> {
 }
 
 /**
- * Whether every document in the cached rows is still live at the same file. Reads the documents table (one row per
+ * Whether every document in the cached rows is still live at the same file, and not superseded since. Reads the documents table (one row per
  * download, so small) rather than binding one parameter per document: D1 caps a statement at 100 parameters.
  */
 async function stillLive(db: D1Database, rows: Pick<ChunkRow, "doc_id" | "doc_version">[]): Promise<boolean> {
   const docs = new Map(rows.map((r) => [r.doc_id, r.doc_version]));
   if (!docs.size) return true;
   const { results } = await db
-    .prepare("SELECT object_id, file FROM documents WHERE removed_at IS NULL")
+    .prepare(`SELECT d.object_id, d.file FROM documents d WHERE d.removed_at IS NULL AND ${NOT_SUPERSEDED}`)
     .all<{ object_id: string; file: string }>();
   const live = new Map(results.map((r) => [r.object_id, r.file]));
   return [...docs].every(([id, file]) => live.get(id) === file);
@@ -286,7 +301,7 @@ export function d1Store(db: D1Database): Store {
         .prepare(
           `SELECT ${CHUNK_COLUMNS}
            FROM chunks c JOIN documents d ON d.object_id = c.doc_id
-           WHERE c.id IN (${placeholders(ids.length)}) AND d.removed_at IS NULL AND c.doc_version = d.file`,
+           WHERE c.id IN (${placeholders(ids.length)}) AND d.removed_at IS NULL AND c.doc_version = d.file AND ${NOT_SUPERSEDED}`,
         )
         .bind(...ids)
         .all<Omit<ChunkRow, "on_update_page">>();
@@ -302,7 +317,7 @@ export function d1Store(db: D1Database): Store {
         .prepare(
           `SELECT ${CHUNK_COLUMNS}
            FROM chunks c JOIN documents d ON d.object_id = c.doc_id
-           WHERE (${ranges}) AND d.removed_at IS NULL AND c.doc_version = d.file`,
+           WHERE (${ranges}) AND d.removed_at IS NULL AND c.doc_version = d.file AND ${NOT_SUPERSEDED}`,
         )
         .bind(...prefixes.flatMap((p) => [p, `${p.slice(0, -1)};`]))
         .all<Omit<ChunkRow, "on_update_page">>();
@@ -344,7 +359,7 @@ export function d1Store(db: D1Database): Store {
       const rows = db
         .prepare(
           `SELECT c.id, c.heading, c.doc_id, c.doc_version FROM chunks c JOIN documents d ON d.object_id = c.doc_id
-           WHERE d.removed_at IS NULL AND c.doc_version = d.file AND c.heading IS NOT NULL
+           WHERE d.removed_at IS NULL AND c.doc_version = d.file AND c.heading IS NOT NULL AND ${NOT_SUPERSEDED}
              AND ((d.category = 'core-rules-and-key-downloads' AND d.title LIKE 'Core Rules%'
                    AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
                    AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%')
@@ -362,6 +377,7 @@ export function d1Store(db: D1Database): Store {
       // without section 25 or the Rules Appendix is kept only briefly.
       rows.then((r) => {
         const appOnly = [APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC];
+        if (r.some((x) => x.doc_id === ONLINE_CORE_RULES_DOC)) return; // the whole Core Rules in one document
         if (!r.some((x) => !appOnly.includes(x.doc_id))) { if (headingCache.get(db) === entry) headingCache.delete(db); }
         else if (!appOnly.every((d) => r.some((x) => x.doc_id === d))) entry.ttl = PARTIAL_HEADINGS_MS;
       },

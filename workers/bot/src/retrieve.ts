@@ -3,6 +3,7 @@
 import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind } from "./authority";
 import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
+import { ONLINE_CORE_RULES_DOC } from "../../shared/coreRules";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
 import { askedAbout, facesNamed, pairingExcerpt, pairingLines, pairingQuestion, readPairings, type Pairing } from "./pairings";
 import { withSectionRules } from "./sections";
@@ -29,10 +30,10 @@ export interface Source {
   docId: string;
   docTitle: string;
   docVersion: string;
-  page: number;
+  page: number; // 0 for a text that has no pages
   heading: string | null;
   text: string;
-  url: string; // official PDF link opened at the page, or the summary's or Wahapedia's web page
+  url: string; // official PDF link opened at the page, the online Core Rules at the section, or the summary's or Wahapedia's web page
   /** A community summary (Rapid Ingress), not Games Workshop text: it has no pages and official text beats it. */
   unofficial?: boolean;
   /** What kind of rules text this is: core rules, faction rules, a rules update or FAQ, and so on. */
@@ -81,7 +82,17 @@ export const RULES_TOP_K = 10;
  * Hits fetched from Vectorize. Past RULES_TOP_K only rules updates and FAQs are kept: an update is often worded
  * unlike the question ("Change to: …"), so it ranks lower than the rule it changes.
  */
-export const RULES_QUERY_K = 30;
+export const RULES_LIVE_K = 30;
+/**
+ * Hits asked of Vectorize, of which the best RULES_LIVE_K still in use are kept: the index also holds the vectors of the
+ * older Core Rules copies the online ones replaced (store.ts NOT_SUPERSEDED), which would take places from live rules.
+ */
+export const RULES_QUERY_K = 50;
+/**
+ * The most FAQs and errata of the online Core Rules among those. Nearly every section there has some, and they'd leave
+ * no room for the army's own updates.
+ */
+export const MAX_CORE_AMENDMENTS = 2;
 /** Rules updates and FAQs added on top of RULES_TOP_K, from lower vector hits and from searching for rule names. */
 export const MAX_EXTRA_AMENDMENTS = 6;
 /**
@@ -270,6 +281,10 @@ export function sectionRefs(text: string): string[] {
   return [...new Set(out)];
 }
 
+/** A chunk of section 25 (Muster Armies): in its own document from Wahapedia, or in the online Core Rules. */
+export const isMusterChunk = (c: Pick<ChunkRow, "doc_id" | "heading">) =>
+  c.doc_id === APP_ONLY_CORE_RULES_DOC || (c.doc_id === ONLINE_CORE_RULES_DOC && /^25\.\d{2}\b/.test(cleanHeading(c.heading) ?? ""));
+
 type HeadingRef = { id: string; heading: string; doc_id: string };
 type OwnSection = { doc_id: string; ids: string[]; heading: string; tooLong?: boolean };
 
@@ -313,10 +328,12 @@ function ownSections(headings: HeadingRef[]): Map<string, OwnSection[]> {
 export function linkedSectionIds(
   c: Pick<ChunkRow, "doc_id" | "heading" | "text">, headings: HeadingRef[], have: ReadonlySet<string>, sameDocOnly = false,
 ): LinkedSection[] {
-  if (c.doc_id !== APP_ONLY_CORE_RULES_DOC) return [];
+  if (!isMusterChunk(c)) return [];
   const own = ownSections(headings);
   const out: LinkedSection[] = [];
   const add = (n: string, parent: boolean) => {
+    // The online Core Rules hold every section in one document: there, section 25's own part of it is what comes first.
+    if (sameDocOnly && c.doc_id === ONLINE_CORE_RULES_DOC && !n.startsWith("25.")) return;
     const list = own.get(n);
     // The section a subsection is part of is in its own document; a reference may point into the PDF.
     const section = list?.find((x) => x.doc_id === c.doc_id) ?? (sameDocOnly || parent ? undefined : list?.[0]);
@@ -518,23 +535,31 @@ function hasChangelog(store: Store): store is Store & ChangeStore {
   return typeof store.ruleChanges === "function" && typeof store.changelogStatus === "function";
 }
 
+/** The online Core Rules at a chunk's section ("…/core-rules#24.18"), or at its chapter when its heading has no number. */
+export function sectionUrl(c: Pick<ChunkRow, "url" | "heading" | "page">): string {
+  const number = /^\d{2}\.\d{2}(?:\.\d{2})?(?=\s|$)/.exec(cleanHeading(c.heading) ?? "")?.[0] ?? String(c.page).padStart(2, "0");
+  return `${c.url.split("#")[0]}#${number}`;
+}
+
 function toSource(c: ChunkRow, i: number): Source {
   const kind = classifyChunk(c);
   const unofficial = kind === "unofficial-summary";
   // Summaries and Wahapedia are web pages: link the page itself, not a PDF page anchor.
   const webPage = unofficial || kind === "community-reference";
+  // The online Core Rules too, but each section there has an anchor. Its chunks' "pages" are chapters, not pages to cite.
+  const online = c.doc_id === ONLINE_CORE_RULES_DOC;
   return {
     key: `S${i + 1}`,
     chunkId: c.id,
     docId: c.doc_id,
     docTitle: c.title,
     docVersion: c.doc_version,
-    page: c.page,
+    page: online ? 0 : c.page,
     // Chunks indexed before headings were cleaned at indexing time still hold the PDF's raw characters. Cleaning here
     // fixes those, but only re-indexing gives an unnumbered subsection its section's number.
     heading: cleanHeading(c.heading),
     text: c.text,
-    url: webPage ? c.url : pageUrl(c.url, c.page),
+    url: online ? sectionUrl(c) : webPage ? c.url : pageUrl(c.url, c.page),
     ...(unofficial ? { unofficial: true } : {}),
     kind,
     updated: c.last_updated ?? null,
@@ -542,6 +567,14 @@ function toSource(c: ChunkRow, i: number): Source {
 }
 
 const isAmendment = (c: ChunkRow) => AMENDMENT_KINDS.has(classifyChunk(c));
+/** An FAQ or erratum of one section of the online Core Rules: "24.18 [Ignores Cover]: Errata". */
+const isCoreAmendment = (c: ChunkRow) => c.doc_id === ONLINE_CORE_RULES_DOC && isAmendment(c) && sectionNumber(cleanHeading(c.heading)) !== null;
+
+/** The candidates in order, without the core amendments past MAX_CORE_AMENDMENTS, of which `had` are in already. */
+function capCoreAmendments(candidates: ChunkRow[], had = 0): ChunkRow[] {
+  let n = had;
+  return candidates.filter((c) => !isCoreAmendment(c) || n++ < MAX_CORE_AMENDMENTS);
+}
 
 /**
  * The closest RULES_TOP_K chunks (and the Core Rules sections the question names), the sections the found section 25
@@ -554,7 +587,7 @@ export async function rulesWithAmendments(
   headings: { id: string; heading: string; doc_id: string }[] = [], core: ChunkRow[] = [],
 ): Promise<ChunkRow[]> {
   const order = new Map(hits.map((h, i) => [h.id, i]));
-  const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!).slice(0, RULES_LIVE_K);
   const closest = all.slice(0, RULES_TOP_K);
   // Rules the question names, and the Core Rules closest to it among themselves (closestCoreRules), count as found too:
   // their neighbours, sections and updates are looked up like the rest.
@@ -565,7 +598,7 @@ export async function rulesWithAmendments(
   const seen = new Set(base.map((c) => c.id));
   // The sections the found section 25 rules point at, such as the battle size table.
   const linked = await linkedSections(top, headings, seen, store);
-  const extra = all.slice(RULES_TOP_K).filter((c) => !seen.has(c.id) && isAmendment(c)).slice(0, MAX_EXTRA_AMENDMENTS);
+  const extra = capCoreAmendments(all.slice(RULES_TOP_K).filter((c) => !seen.has(c.id) && isAmendment(c))).slice(0, MAX_EXTRA_AMENDMENTS);
   extra.forEach((c) => seen.add(c.id));
 
   const room = MAX_EXTRA_AMENDMENTS - extra.length;
@@ -574,7 +607,7 @@ export async function rulesWithAmendments(
   // Section 25's linked sections too (an update to the battle size table), but not the PDF rules they point at.
   // The Core Rules added by their own search go last, so their names never push out the others'.
   const guessed = new Set(core.filter((c) => !closest.some((x) => x.id === c.id) && !named.some((x) => x.id === c.id)).map((c) => c.id));
-  const official = [...top.filter((c) => !guessed.has(c.id)), ...sectionRules, ...linked.filter((c) => c.doc_id === APP_ONLY_CORE_RULES_DOC),
+  const official = [...top.filter((c) => !guessed.has(c.id)), ...sectionRules, ...linked.filter(isMusterChunk),
     ...top.filter((c) => guessed.has(c.id))].filter((c) => classifyChunk(c) !== "unofficial-summary");
   // ruleTerms keeps only the first few names, so the rules the question names get their own places after them. The Core
   // Rules added by their own search get no places of their own: they are a guess.
@@ -588,8 +621,12 @@ export async function rulesWithAmendments(
     const baseDocs = new Set(official.map((c) => c.doc_id));
     // Mostly by how many of the rule's names it mentions; then the rule's own document (a faction's own updates),
     // then the Core Rules' and universal updates. One more name matched outweighs both bonuses together.
+    // The online Core Rules' FAQs get neither: some of the Core Rules are among the sources of every question.
     const score = (c: ChunkRow) =>
-      termMatches(c, terms) * 4 + (baseDocs.has(c.doc_id) ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0);
+      termMatches(c, terms) * 4 + (isCoreAmendment(c) ? 0 : (baseDocs.has(c.doc_id) ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0));
+    // And only those of the sections found: one that only mentions a rule's name is about another section.
+    const sections = new Set([...top, ...sectionRules, ...linked].flatMap((c) => sectionNumber(entrySection(c.heading)) ?? []));
+    const about = (c: ChunkRow) => !isCoreAmendment(c) || sections.has(sectionNumber(cleanHeading(c.heading))!);
     let candidates: ChunkRow[] = [];
     try {
       candidates = await store.amendmentCandidates();
@@ -597,16 +634,19 @@ export async function rulesWithAmendments(
       // Extra context only: answer from the closest chunks rather than not at all.
       console.error("amendment lookup failed", err);
     }
-    const found = candidates
-      .filter((c) => !seen.has(c.id) && termMatches(c, terms) > 0 && isAmendment(c))
+    const found = capCoreAmendments(candidates
+      .filter((c) => !seen.has(c.id) && termMatches(c, terms) > 0 && isAmendment(c) && about(c))
       .map((c, i) => ({ c, i, s: score(c) }))
       .sort((a, b) => b.s - a.s || a.i - b.i) // ties keep the store's order: newest documents first
-      .slice(0, room)
-      .map((x) => x.c);
+      .map((x) => x.c), extra.filter(isCoreAmendment).length)
+      .slice(0, room);
     extra.push(...found);
   }
   return [...base, ...linked, ...extra];
 }
+
+/** A heading with an appendix entry's number cut to its section's: "05.02.01 Multiple Toughness…" is part of 05.02. */
+const entrySection = (heading: string | null) => cleanHeading(heading)?.replace(/^(\d{2}\.\d{2})\.\d{2}(?=\s|$)/, "$1") ?? null;
 
 interface Neighbour {
   id: string;

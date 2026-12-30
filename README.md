@@ -56,6 +56,10 @@ The changes come from four places, all written by the rules indexing workflow af
 
 As with every other source, no GW text goes into this repo or its logs: only titles and counts are logged.
 
+## Core Rules (GW's rules website)
+
+The Core Rules PDF on the downloads page is still the first printing: GW puts errata into its [online Core Rules](https://40k-rules.warhammer-community.com/en/core-rules) instead. `indexing/coreRulesPage.ts` reads that page once per indexing run and indexes it as one document (`gw::core-rules`), again only when its text changes. It holds the current text with errata merged in, section 25 (Muster Armies), the Rules Appendix's entries, each section's FAQs and the Universal Rules Updates. Once it is indexed, the bot leaves out the older copies of the same rules (`NOT_SUPERSEDED` in `workers/bot/src/store.ts`): the two PDFs, unless GW reissues one later, and Wahapedia's app-only sections. If the page can't be read or looks incomplete, the copy already indexed stays. Answers cite it by section ("Core Rules, 24.18 Ignores Cover"), linked to that section.
+
 ## Missions (Rapid Ingress)
 
 Games Workshop's mission deck isn't among the free downloads, so missions, matchups, layouts and secondaries come from the summaries at [Rapid Ingress](https://rapidingress.com/40k-missions) (not affiliated with GW; its pages say they are a summary, not the card text). The indexing workflow reads the missions page and each card page at most once a day, one request a second, as robots.txt allows. Each card becomes a `documents` row with category `rapid-ingress` (id `ri::<slug>`, `url` the card page) and is re-indexed only when its text changes. Answers cite it as "Rapid Ingress summary" with the link, and the bot should prefer official rules where both apply. The ingest Worker ignores these rows when it compares the GW feed.

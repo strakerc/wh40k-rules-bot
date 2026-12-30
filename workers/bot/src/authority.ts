@@ -82,7 +82,8 @@ const MAX_TERMS = 10;
 export function ruleTerms(headings: (string | null)[]): string[] {
   const terms: string[] = [];
   const add = (t: string) => {
-    const clean = t.replace(/\s+/g, " ").trim();
+    // "[Ignores Cover]" is also written without its brackets. A one-word ability keeps them: "assault" is an everyday word.
+    const clean = t.replace(/\s+/g, " ").trim().replace(/^\[([^[\]]+\s[^[\]]+)\]$/, "$1");
     const key = clean.toLowerCase();
     if (clean.length < 4 || clean.length > 60 || GENERIC_HEADINGS.has(key)) return;
     if (!terms.some((x) => x.toLowerCase() === key)) terms.push(clean);
