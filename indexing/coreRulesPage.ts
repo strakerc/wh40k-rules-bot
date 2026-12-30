@@ -7,12 +7,12 @@
 // goes to D1 only: never into this repo, its logs or an error message.
 
 import { createHash } from "node:crypto";
+import { bodySize, chunkPages } from "../workers/ingest/src/chunk";
 import type { Line, PageText, PdfHandle } from "../workers/ingest/src/extract";
 import type { IndexDoc } from "../workers/ingest/src/indexer";
 import { ONLINE_CORE_RULES_DOC } from "../workers/shared/coreRules";
 import { titleCase } from "../workers/shared/heading";
 import { MAX_RESPONSE_BYTES, USER_AGENT, cappedText, robotsAllows } from "./community";
-import type { JobStore } from "./deps";
 import { decode } from "./rapidIngress";
 import { SITE } from "./updateLog";
 
@@ -217,6 +217,8 @@ export interface CoreRulesReport {
   version: string | null;
   sections: number;
   changed: boolean;
+  /** Its text is new, but today's embeddings can't hold all of it: the copy we have stays until a run that can. */
+  waiting?: boolean;
   skipped?: string;
 }
 
@@ -240,37 +242,43 @@ export async function fetchCoreRules(f: Fetch = fetch): Promise<CoreRules | null
   return rules;
 }
 
+/** How many chunks the indexer will make of it. */
+export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, versionFor(r), r.pages, bodySize(r.pages), null).chunks.length;
+
 /**
- * Checks the page and records it as a document, for the indexer to pick up when its text is new. Its date is the day
- * GW released the rules version it shows (from the update log), or the day we first saw the text when that isn't known.
+ * Checks the page and records it as a document, for the indexer to pick up when its text is new. Recording a new version
+ * takes the one before out of use, so with one in place it waits for a run with `room` (chunks left to embed) for all of
+ * it. Its date is the day GW released the rules version it shows (from the update log), or the day we first saw the text
+ * when that isn't known, or when we already had a text of that version: GW corrects the page without a new number too.
+ *
+ * `rules` is null when there is nothing for this run to index: the run must then leave the document alone (JobScope.except).
  */
-export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null }> {
+export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null }> {
   const rules = await fetchCoreRules(opts.fetch);
   if (!rules) return { report: { version: null, sections: 0, changed: false, skipped: "robots.txt disallows the page" }, rules: null };
   const now = (opts.now ?? new Date()).toISOString();
   const file = versionFor(rules);
   const [prev] = await query<{ file: string; last_updated: string | null; removed_at: string | null }>(
     "SELECT file, last_updated, removed_at FROM documents WHERE object_id = ?1", [ONLINE_CORE_RULES_DOC]);
+  const changed = !prev || prev.file !== file || prev.removed_at !== null;
+  if (prev && !prev.removed_at && prev.file !== file && chunkCount(rules) > (opts.room ?? Infinity)) {
+    return { report: { version: rules.version, sections: rules.sections, changed, waiting: true }, rules: null };
+  }
   const [release] = rules.version
     ? await query<{ released: string }>("SELECT released FROM update_log_versions WHERE version = ?1", [rules.version])
     : [];
-  const seen = prev?.file === file && prev.last_updated ? prev.last_updated : now.slice(0, 10);
+  const released = release?.released ?? now.slice(0, 10);
+  const updated = !prev?.last_updated ? released
+    : prev.file === file ? prev.last_updated
+    : prev.last_updated >= released ? now.slice(0, 10) : released;
   await query(
     `INSERT INTO documents (object_id, title, slug, category, file, url, file_size, created_at, last_updated, r2_key, sha256, fetched_at, removed_at)
      VALUES (?1, ?2, 'core-rules-online', ?3, ?4, ?5, NULL, ?6, ?6, '', ?7, ?8, NULL)
      ON CONFLICT (object_id) DO UPDATE SET title = excluded.title, slug = excluded.slug, category = excluded.category, file = excluded.file,
        url = excluded.url, last_updated = excluded.last_updated, sha256 = excluded.sha256, fetched_at = excluded.fetched_at, removed_at = NULL`,
-    [ONLINE_CORE_RULES_DOC, TITLE, CATEGORY, file, CORE_RULES_URL, release?.released ?? seen, rules.hash, now],
+    [ONLINE_CORE_RULES_DOC, TITLE, CATEGORY, file, CORE_RULES_URL, updated, rules.hash, now],
   );
-  return { report: { version: rules.version, sections: rules.sections, changed: !prev || prev.file !== file || prev.removed_at !== null }, rules };
-}
-
-/**
- * Leaves the document out of a run that couldn't read the page. Trying it anyway would count failed attempts, and after a
- * few of those a version is given up on for good, though the page itself is fine again.
- */
-export function withoutCoreRules(jobs: JobStore): JobStore {
-  return { ...jobs, planRows: async () => (await jobs.planRows()).filter((r) => r.objectId !== ONLINE_CORE_RULES_DOC) };
+  return { report: { version: rules.version, sections: rules.sections, changed }, rules };
 }
 
 /** Opens the document for the indexer: the copy this run read, and only if it is the version on record. */
@@ -289,5 +297,5 @@ export function coreRulesLoader(rules: CoreRules | null): (doc: Pick<IndexDoc, "
 
 export function coreRulesSummary(r: CoreRulesReport): string {
   if (r.skipped) return `- Online Core Rules: skipped (${r.skipped})\n`;
-  return `- Online Core Rules: ${r.version ?? "no version shown"}, ${r.sections} sections, ${r.changed ? "new or changed" : "unchanged"}\n`;
+  return `- Online Core Rules: ${r.version ?? "no version shown"}, ${r.sections} sections, ${r.waiting ? "changed, waiting for a run with enough embeddings left" : r.changed ? "new or changed" : "unchanged"}\n`;
 }

@@ -9,10 +9,10 @@ import { checkCommunity, communitySummary, restCommunityStore } from "./communit
 import { changelogSummary, updateChangelog } from "./changelog";
 import { articlesSummary, checkUpdateArticles } from "./updateArticles";
 import { checkUpdateLog, logSummary } from "./updateLog";
-import { checkCoreRules, coreRulesLoader, coreRulesSummary, withoutCoreRules, type CoreRules } from "./coreRulesPage";
+import { checkCoreRules, coreRulesLoader, coreRulesSummary, type CoreRules } from "./coreRulesPage";
 import { ONLINE_CORE_RULES_DOC } from "../workers/shared/coreRules";
 import { checkOfficialPoints, pointsSummary } from "./officialPoints";
-import { dailyCapFrom, restLedger } from "./embeddingBudget";
+import { dailyCapFrom, restLedger, utcDay } from "./embeddingBudget";
 import { runIndexing, summary } from "./run";
 import { CATEGORY as WP_CATEGORY } from "./wahapedia";
 
@@ -72,10 +72,12 @@ else try {
 }
 const query = <Row>(sql: string, params?: unknown[]) => cf.query<Row>(sql, params);
 // Games Workshop's online Core Rules, which have the errata the PDF lacks. A failure keeps the copy indexed before.
+const ledger = restLedger(cf);
 let coreRules: CoreRules | null = null;
 let core = "";
 try {
-  const checked = await checkCoreRules(query);
+  const left = dailyCap - (await ledger.used(utcDay(new Date())).catch(() => dailyCap)); // unknown: as if none were left
+  const checked = await checkCoreRules(query, { room: Math.min(budget, left) });
   coreRules = checked.rules;
   core = coreRulesSummary(checked.report);
 } catch (err) {
@@ -91,10 +93,9 @@ const open: Parameters<typeof restDeps>[1] = async (doc) =>
   : doc.category === FP_CATEGORY && !keptWhole(doc.title) ? updatesAndFaqPages(await openPdf(doc))
   : openPdf(doc);
 
-const jobs = restJobStore(cf, { category: WP_CATEGORY, only: false });
-const report = await runIndexing(restDeps(cf, open), coreRules ? jobs : withoutCoreRules(jobs), {
+const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category: WP_CATEGORY, only: false, ...(coreRules ? {} : { except: ONLINE_CORE_RULES_DOC }) }), {
   chunkBudget: budget,
-  dailyCap: { ledger: restLedger(cf), cap: dailyCap },
+  dailyCap: { ledger, cap: dailyCap },
   force,
   log: (line) => console.log(oneLine(line)),
 });

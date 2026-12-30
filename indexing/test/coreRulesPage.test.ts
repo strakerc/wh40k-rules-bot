@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest";
 import { bodySize, chunkPages } from "../../workers/ingest/src/chunk";
 import { ONLINE_CORE_RULES_DOC } from "../../workers/shared/coreRules";
 import { updateChangelog } from "../changelog";
-import type { JobStore } from "../deps";
-import { checkCoreRules, coreRulesLoader, CORE_RULES_URL, parseCoreRules, problemWith, versionFor, withoutCoreRules } from "../coreRulesPage";
+import { restJobStore } from "../deps";
+import type { Cloudflare } from "../cloudflare";
+import { checkCoreRules, coreRulesLoader, CORE_RULES_URL, parseCoreRules, problemWith, versionFor } from "../coreRulesPage";
 import { sqliteCf } from "./sqlite";
 
 const MIGRATIONS = join(import.meta.dirname, "../../migrations");
@@ -69,9 +70,9 @@ describe("parseCoreRules", () => {
 
   it("keeps a heading short enough for the chunker, and a quoted title inside its erratum", () => {
     const long = "A Very Long Rule Title That Goes On And On For Quite A While Until It Is Nearly Ninety Letters";
-    const got = chunksOf(page(chapter("01", "01. A", section("01.01", long, `first\n<b>PACKING THE BIGGEST BASKET OF THEM ALL BEFORE LUNCH</b>\nsecond`) +
+    const got = chunksOf(page(chapter("01", "01. A", section("01.01", long, `${"first ".repeat(60)}\n<b>PACKING THE BIGGEST BASKET OF THEM ALL BEFORE LUNCH</b>\nsecond`) +
       entry("01.01.01", "Entry", "third") + part("Errata", ["01.01", "Change to:\n<b>NEW TITLE</b>\nNew wording."]))));
-    expect(got.map((c) => c.text)).toEqual(["first", "second", "third", "01.01\nChange to:\nNEW TITLE\nNew wording."]);
+    expect(got.map((c) => c.text)).toEqual(["first ".repeat(60).trim(), "second", "third", "01.01\nChange to:\nNEW TITLE\nNew wording."]);
     expect(got.every((c) => c.heading!.length <= 90)).toBe(true);
     expect(got[1]!.heading).toMatch(/^01\.01 A Very.*…: Packing the Biggest Basket of Them All Before Lunch$/);
     expect(got[3]!.heading).toMatch(/^01\.01 A Very.*…: Errata$/);
@@ -119,6 +120,27 @@ describe("checkCoreRules", () => {
     expect(row(cf)).toMatchObject({ last_updated: "2027-01-20" });
   });
 
+  it("dates a correction made without a new version number the day it was seen", async () => {
+    const cf = db();
+    cf.db.exec("INSERT INTO update_log_versions (version, released, hash, fetched_at) VALUES ('v1.7', '2026-12-09', 'h', 'now')");
+    await checkCoreRules(cf.query, { fetch: site(whole()) });
+    await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), now: new Date("2027-01-10T00:00:00Z") });
+    await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), now: new Date("2027-01-11T00:00:00Z") });
+    expect(row(cf)).toMatchObject({ last_updated: "2027-01-10" });
+  });
+
+  it("keeps the copy in use until a run can embed all of the new one", async () => {
+    const cf = db();
+    expect((await checkCoreRules(cf.query, { fetch: site(whole()), room: 0 })).rules).not.toBeNull(); // nothing to keep yet
+    const { file } = row(cf)!;
+    const waiting = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), room: 10 });
+    expect(waiting).toMatchObject({ report: { waiting: true }, rules: null });
+    expect(row(cf)!.file).toBe(file);
+    expect((await checkCoreRules(cf.query, { fetch: site(whole()), room: 0 })).rules).not.toBeNull(); // unchanged: carries on
+    expect((await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), room: 850 })).report.waiting).toBeUndefined();
+    expect(row(cf)!.file).not.toBe(file);
+  });
+
   it("keeps the copy it has when the page is missing, cut short or not allowed, and never quotes it in the error", async () => {
     const cf = db();
     await checkCoreRules(cf.query, { fetch: site(whole()) });
@@ -136,9 +158,14 @@ describe("checkCoreRules", () => {
     expect(pdf.numPages).toBe(25);
     expect((await pdf.page(25)).page).toBe(25);
     await expect(coreRulesLoader(rules)({ file: "gw-core-rules-old" })).rejects.toThrow("changed since");
-    const rows = [{ objectId: ONLINE_CORE_RULES_DOC }, { objectId: "entry::x::english" }];
-    const jobs = withoutCoreRules({ planRows: async () => rows } as unknown as JobStore);
-    expect(await jobs.planRows()).toEqual([rows[1]]);
+    const cf = db();
+    await checkCoreRules(cf.query, { fetch: site(whole()) });
+    cf.db.prepare("INSERT INTO index_jobs (object_id, file, status, updated_at) VALUES (?, 'f', 'done', 'now')").run(ONLINE_CORE_RULES_DOC);
+    const jobs = restJobStore(cf as unknown as Cloudflare, { category: "wahapedia", only: false, except: ONLINE_CORE_RULES_DOC });
+    await jobs.forget("all");
+    await jobs.forget(ONLINE_CORE_RULES_DOC);
+    expect(await jobs.planRows()).toEqual([]);
+    expect(cf.db.prepare("SELECT status FROM index_jobs").all()).toHaveLength(1);
   });
 
   it("isn't reported as changes by the changelog", async () => {
