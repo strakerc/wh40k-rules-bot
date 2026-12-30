@@ -82,11 +82,13 @@ try {
 // Games Workshop's online Core Rules, which have the errata the PDF lacks. A failure keeps the copy indexed before.
 const ledger = restLedger(cf);
 let coreRules: CoreRules | null = null;
+let undoCore: (() => Promise<boolean>) | undefined;
 let core = "";
 try {
   const left = dailyCap - (await ledger.used(utcDay(new Date())).catch(() => dailyCap)); // unknown: as if none were left
   const checked = await checkCoreRules(query, { room: Math.min(budget, left), most: Math.min(USUAL_BUDGET, dailyCap) });
   coreRules = checked.rules;
+  undoCore = checked.undo;
   core = coreRulesSummary(checked.report);
 } catch (err) {
   warn(`Online Core Rules check failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -108,6 +110,13 @@ const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category
   first: ONLINE_CORE_RULES_DOC,
   log: (line) => console.log(oneLine(line)),
 });
+
+// A new version of the Core Rules that couldn't be finished: the one before goes back in use until the next run.
+try {
+  if (await undoCore?.()) warn("The new online Core Rules could not be indexed in full; the version before stays in use and the next run tries again");
+} catch (err) {
+  warn(`Could not put the Core Rules' version before back: ${err instanceof Error ? err.message : String(err)}`);
+}
 
 // The changelog after indexing, so a version finished this run is compared this run. Text only: no embeddings, so no
 // draw on the daily cap. A failure here never fails the run; the next run carries on.

@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { DEFAULT_CHUNK_OPTIONS, bodySize, chunkPages } from "../workers/ingest/src/chunk";
 import type { Line, PageText, PdfHandle } from "../workers/ingest/src/extract";
 import type { IndexDoc } from "../workers/ingest/src/indexer";
-import { ONLINE_CORE_RULES_DOC } from "../workers/shared/coreRules";
+import { ONLINE_CORE_RULES_DOC, coreRulesFile } from "../workers/shared/coreRules";
 import { titleCase } from "../workers/shared/heading";
 import { MAX_RESPONSE_BYTES, USER_AGENT, cappedText, robotsAllows } from "./community";
 import { decode } from "./rapidIngress";
@@ -243,7 +243,7 @@ export function problemWith(r: CoreRules): string | null {
   return null;
 }
 
-export const versionFor = (r: CoreRules) => `gw-core-rules-${r.hash.slice(0, 16)}`;
+export const versionFor = (r: CoreRules) => coreRulesFile(r.version, r.hash);
 
 export interface CoreRulesReport {
   version: string | null;
@@ -284,17 +284,23 @@ export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, ve
  * Its date is the day GW released the rules version it shows (from the update log), or the day we first saw the text
  * when that isn't known, or when we already had a text of that version: GW corrects the page without a new number too.
  *
+ * `undo` puts the version before back in use, for when the run couldn't finish the new one: the next run starts it again.
+ * There is none when there was no finished version, or when the new one is too big for a single run to finish.
+ *
  * `rules` is null when there is nothing for this run to index: the run must then leave the document alone (JobScope.except).
  */
-export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null }> {
+export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null; undo?: () => Promise<boolean> }> {
   const rules = await fetchCoreRules(opts.fetch);
   if (!rules) return { report: { version: null, sections: 0, changed: false, skipped: "robots.txt disallows the page" }, rules: null };
   const now = (opts.now ?? new Date()).toISOString();
   const file = versionFor(rules);
-  const [prev] = await query<{ file: string; last_updated: string | null; removed_at: string | null }>(
-    "SELECT file, last_updated, removed_at FROM documents WHERE object_id = ?1", [ONLINE_CORE_RULES_DOC]);
+  const [prev] = await query<{ file: string; last_updated: string | null; removed_at: string | null; sha256: string; fetched_at: string; chunks: number | null }>(
+    `SELECT d.file, d.last_updated, d.removed_at, d.sha256, d.fetched_at, j.chunks FROM documents d
+     LEFT JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done' WHERE d.object_id = ?1`, [ONLINE_CORE_RULES_DOC]);
   const changed = !prev || prev.file !== file || prev.removed_at !== null;
-  if (prev && !prev.removed_at && prev.file !== file && Math.min(chunkCount(rules), opts.most ?? Infinity) > (opts.room ?? Infinity)) {
+  const size = chunkCount(rules);
+  const most = opts.most ?? Infinity;
+  if (prev && !prev.removed_at && prev.file !== file && Math.min(size, most) > (opts.room ?? Infinity)) {
     return { report: { version: rules.version, sections: rules.sections, changed, waiting: true }, rules: null };
   }
   const [release] = rules.version
@@ -304,6 +310,20 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
   const updated = !prev?.last_updated ? released
     : prev.file === file ? prev.last_updated
     : prev.last_updated >= released ? now.slice(0, 10) : released;
+  const undo = prev && !prev.removed_at && prev.file !== file && prev.chunks !== null && size <= most
+    ? async () => {
+      const [job] = await query<{ status: string }>("SELECT status FROM index_jobs WHERE object_id = ?1 AND file = ?2", [ONLINE_CORE_RULES_DOC, file]);
+      if (job?.status === "done") return false;
+      // Its chunks are still there: they are only deleted once a newer version is done.
+      await query("UPDATE documents SET file = ?1, last_updated = ?2, sha256 = ?3, fetched_at = ?4 WHERE object_id = ?5 AND file = ?6",
+        [prev.file, prev.last_updated, prev.sha256, prev.fetched_at, ONLINE_CORE_RULES_DOC, file]);
+      await query(
+        `INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?1, ?2, 'done', ?3, ?4)
+         ON CONFLICT (object_id) DO UPDATE SET file = excluded.file, status = 'done', chunks = excluded.chunks, attempts = 0, error = NULL, updated_at = excluded.updated_at`,
+        [ONLINE_CORE_RULES_DOC, prev.file, prev.chunks, now]);
+      return true;
+    }
+    : undefined;
   await query(
     `INSERT INTO documents (object_id, title, slug, category, file, url, file_size, created_at, last_updated, r2_key, sha256, fetched_at, removed_at)
      VALUES (?1, ?2, 'core-rules-online', ?3, ?4, ?5, NULL, ?6, ?6, '', ?7, ?8, NULL)
@@ -311,7 +331,7 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
        url = excluded.url, last_updated = excluded.last_updated, sha256 = excluded.sha256, fetched_at = excluded.fetched_at, removed_at = NULL`,
     [ONLINE_CORE_RULES_DOC, TITLE, CATEGORY, file, CORE_RULES_URL, updated, rules.hash, now],
   );
-  return { report: { version: rules.version, sections: rules.sections, changed }, rules };
+  return { report: { version: rules.version, sections: rules.sections, changed }, rules, ...(undo ? { undo } : {}) };
 }
 
 /** Opens the document for the indexer: the copy this run read, and only if it is the version on record. */

@@ -137,6 +137,33 @@ describe("checkCoreRules", () => {
     expect(row(cf)).toMatchObject({ last_updated: "2027-01-10" });
   });
 
+  it("puts the version before back when the new one couldn't be finished", async () => {
+    const cf = db();
+    await checkCoreRules(cf.query, { fetch: site(whole()) });
+    const old = row(cf)!;
+    const done = (file: string) => cf.db.prepare(`INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?1, ?2, 'done', 400, 'now')
+      ON CONFLICT (object_id) DO UPDATE SET file = ?2, status = 'done'`).run(ONLINE_CORE_RULES_DOC, file);
+    // Never finished: nothing to go back to.
+    expect((await checkCoreRules(cf.query, { fetch: site(whole("cake")) })).undo).toBeUndefined();
+    await checkCoreRules(cf.query, { fetch: site(whole()) });
+    done(old.file as string);
+    expect((await checkCoreRules(cf.query, { fetch: site(whole()) })).undo).toBeUndefined(); // unchanged
+
+    const next = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
+    const file = row(cf)!.file as string;
+    cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'failed', attempts = 1").run(file);
+    expect(await next.undo!()).toBe(true);
+    expect(row(cf)!.file).toBe(old.file);
+    expect(cf.db.prepare("SELECT file, status, attempts, chunks FROM index_jobs").get()).toMatchObject({ file: old.file, status: "done", attempts: 0, chunks: 400 });
+
+    const again = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
+    done(file);
+    expect(await again.undo!()).toBe(false);
+    expect(row(cf)!.file).toBe(file);
+    // Too big for one run: it goes on where it stopped instead.
+    expect((await checkCoreRules(cf.query, { fetch: site(whole("cake")), room: 10, most: 10 })).undo).toBeUndefined();
+  });
+
   it("goes ahead with a page bigger than any run can hold, rather than wait for ever", async () => {
     const cf = db();
     await checkCoreRules(cf.query, { fetch: site(whole()) });

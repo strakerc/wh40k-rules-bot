@@ -145,7 +145,8 @@ export const RULES_APPENDIX_DOC = "wp::rules::rules-appendix";
  * Games Workshop's online Core Rules (indexing/coreRulesPage.ts) hold the whole current text: the PDF's rules with their
  * errata merged in, section 25, the Rules Appendix's entries and the Universal Rules Updates. Once they are indexed, the
  * older copies are left out everywhere, so no answer rules from wording an erratum replaced: the Core Rules and Universal
- * Rules Updates PDFs (unless GW has reissued one since), and Wahapedia's two Core Rules documents. While the online copy
+ * Rules Updates PDFs (unless GW has reissued one since), and Wahapedia's two Core Rules documents (unless their text
+ * changed after GW's page was last read, as when it can't be read any more). While the online copy
  * isn't there or is being re-indexed, they are used as before, and so is the updates PDF if the online copy has no
  * Universal Rules Updates. For a statement where the document is `d`.
  */
@@ -154,7 +155,7 @@ export const NOT_SUPERSEDED = `NOT (
     OR (d.category = 'core-rules-and-key-downloads' AND d.object_id LIKE 'entry::%' AND d.title IN ('Core Rules', 'Universal Rules Updates')))
   AND EXISTS (SELECT 1 FROM documents o JOIN index_jobs oj ON oj.object_id = o.object_id AND oj.file = o.file AND oj.status = 'done'
     WHERE o.object_id = '${ONLINE_CORE_RULES_DOC}' AND o.removed_at IS NULL
-      AND (d.object_id NOT LIKE 'entry::%' OR COALESCE(o.last_updated, '') >= COALESCE(d.last_updated, ''))
+      AND CASE WHEN d.object_id LIKE 'entry::%' THEN COALESCE(o.last_updated, '') >= COALESCE(d.last_updated, '') ELSE o.fetched_at >= d.fetched_at END
       AND (d.title != 'Universal Rules Updates' OR EXISTS (SELECT 1 FROM chunks oc
         WHERE oc.doc_id = o.object_id AND oc.doc_version = o.file AND oc.heading LIKE 'Universal Rules Updates%'))))`;
 

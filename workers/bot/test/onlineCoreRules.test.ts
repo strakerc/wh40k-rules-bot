@@ -1,10 +1,10 @@
 // GW's online Core Rules replace the older copies of the same rules (the PDFs, Wahapedia's app-only sections) once they
 // are indexed, so an answer never rules from wording an erratum replaced.
 import { describe, expect, it } from "vitest";
-import { ONLINE_CORE_RULES_DOC as DOC } from "../../shared/coreRules";
+import { coreRulesFile, ONLINE_CORE_RULES_DOC as DOC } from "../../shared/coreRules";
 import { classifyChunk } from "../src/authority";
 import { referenceLine } from "../src/render";
-import { linkedSectionIds, MAX_CORE_AMENDMENTS, retrieve, sectionUrl } from "../src/retrieve";
+import { isOutdated, linkedSectionIds, MAX_CORE_AMENDMENTS, retrieve, sectionUrl } from "../src/retrieve";
 import { APP_ONLY_CORE_RULES_DOC, d1Store, RULES_APPENDIX_DOC } from "../src/store";
 import { sqliteD1 } from "./d1-sqlite";
 import { chunk, FakeSearch, MemoryStore } from "./fakes";
@@ -60,6 +60,15 @@ describe("the older copies", () => {
     job("done");
     raw.exec("DELETE FROM chunks WHERE heading LIKE 'Universal Rules Updates%'");
     expect(await got()).toEqual([UPDATES, PACK, DOC].sort());
+  });
+
+  it("come back when Wahapedia's text changed after GW's page was last read", async () => {
+    const { raw, job, got } = setup();
+    job("done");
+    raw.prepare("UPDATE documents SET fetched_at = '2026-12-30T06:45:00Z'").run();
+    raw.prepare("UPDATE documents SET fetched_at = '2027-02-01T04:20:00Z' WHERE object_id = ?").run(APP_ONLY_CORE_RULES_DOC);
+    expect(await got()).toContain(APP_ONLY_CORE_RULES_DOC);
+    expect(await got()).not.toContain(RULES_APPENDIX_DOC);
   });
 
   it("don't list the online FAQs, errata and universal updates as rules to look up", async () => {
@@ -121,6 +130,13 @@ describe("answers from the online Core Rules", () => {
     expect(got).toContain(pack.id);
     expect(got).not.toContain(other.id);
     expect(got.filter((id) => [errata, ...faqs].some((c) => c.id === id))).toHaveLength(MAX_CORE_AMENDMENTS);
+  });
+
+  it("count as changed for a member's note only with a new version number", () => {
+    const note = { doc_versions: JSON.stringify({ [DOC]: coreRulesFile("v1.7", "a".repeat(64)) }) };
+    expect(isOutdated(note, { [DOC]: coreRulesFile("v1.7", "b".repeat(64)) })).toBe(false);
+    expect(isOutdated(note, { [DOC]: coreRulesFile("v1.8", "a".repeat(64)) })).toBe(true);
+    expect(isOutdated(note, {})).toBe(true);
   });
 
   it("follow section 25's own references first, then those to other rules, and no other section's", () => {

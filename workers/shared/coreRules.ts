@@ -4,3 +4,9 @@
 
 /** The online Core Rules' document id. Not an "entry::" id, so the ingest Worker's feed comparison ignores it. */
 export const ONLINE_CORE_RULES_DOC = "gw::core-rules";
+
+/** The version on record for a text of the online Core Rules: GW's own version number, then a hash of the text. */
+export const coreRulesFile = (version: string | null, hash: string) => `gw-core-rules-${version ?? "unnumbered"}-${hash.slice(0, 16)}`;
+
+/** That version without the hash: GW's version number alone, which a typo fixed on the page doesn't change. Any other document's version is returned as it is. */
+export const rulesEdition = (file: string) => file.replace(/^(gw-core-rules-.+)-[0-9a-f]{16}$/, "$1");

@@ -3,7 +3,7 @@
 import { AMENDMENT_KINDS, classifyChunk, ruleTerms, termMatches, type SourceKind } from "./authority";
 import { Glossary, type TermHit } from "./glossary";
 import { loreFor, loreUrl } from "./lore";
-import { ONLINE_CORE_RULES_DOC } from "../../shared/coreRules";
+import { ONLINE_CORE_RULES_DOC, rulesEdition } from "../../shared/coreRules";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
 import { askedAbout, facesNamed, pairingExcerpt, pairingLines, pairingQuestion, readPairings, type Pairing } from "./pairings";
 import { withSectionRules } from "./sections";
@@ -436,10 +436,13 @@ export function pageUrl(url: string, page: number): string {
   return `${url.split("#")[0]}#page=${page}`;
 }
 
-/** `current` holds live documents only, so a cited document that was removed also counts as outdated. */
+/**
+ * `current` holds live documents only, so a cited document that was removed also counts as outdated. The online Core Rules
+ * only count as changed with GW's version number: they are one document, and any typo fixed there changes its text.
+ */
 export function isOutdated(c: Pick<CorrectionRow, "doc_versions">, current: Record<string, string>): boolean {
   const then = JSON.parse(c.doc_versions || "{}") as Record<string, string>;
-  return Object.entries(then).some(([docId, file]) => current[docId] !== file);
+  return Object.entries(then).some(([docId, file]) => current[docId] === undefined || rulesEdition(current[docId]) !== rulesEdition(file));
 }
 
 export async function retrieve(question: string, search: Search, store: Store, glossary: Glossary = Glossary.builtin): Promise<Context> {
@@ -571,7 +574,7 @@ function toSource(c: ChunkRow, i: number): Source {
 
 const isAmendment = (c: ChunkRow) => AMENDMENT_KINDS.has(classifyChunk(c));
 /** An FAQ or erratum of one section of the online Core Rules: "24.18 [Ignores Cover]: Errata". */
-const isCoreAmendment = (c: ChunkRow) => c.doc_id === ONLINE_CORE_RULES_DOC && isAmendment(c) && sectionNumber(cleanHeading(c.heading)) !== null;
+const isCoreAmendment = (c: ChunkRow) => c.doc_id === ONLINE_CORE_RULES_DOC && isAmendment(c) && !/^universal rules updates/i.test(c.heading ?? "");
 
 /** The candidates in order, without the core amendments past MAX_CORE_AMENDMENTS, of which `had` are in already. */
 function capCoreAmendments(candidates: ChunkRow[], had = 0): ChunkRow[] {
@@ -628,7 +631,10 @@ export async function rulesWithAmendments(
       termMatches(c, terms) * 4 + (isCoreAmendment(c) ? 0 : (baseDocs.has(c.doc_id) && c.doc_id !== ONLINE_CORE_RULES_DOC ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0));
     // And only those of the sections found: one that only mentions a rule's name is about another section.
     const sections = new Set([...top, ...sectionRules, ...linked].flatMap((c) => sectionNumber(entrySection(c.heading)) ?? []));
-    const about = (c: ChunkRow) => !isCoreAmendment(c) || sections.has(sectionNumber(cleanHeading(c.heading))!);
+    const about = (c: ChunkRow) => {
+      const n = isCoreAmendment(c) ? sectionNumber(cleanHeading(c.heading)) : null;
+      return n === null || sections.has(n); // one under a chapter's own name has no number, and counts by the rule it names
+    };
     let candidates: ChunkRow[] = [];
     try {
       candidates = await store.amendmentCandidates();
