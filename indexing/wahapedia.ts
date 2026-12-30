@@ -2,8 +2,8 @@
 // Wahapedia (wahapedia.ru, Warhammer 40,000 11th edition).
 //
 // Faction content comes from Wahapedia's own data export (a set of "|"-separated CSV files the
-// site publishes for tools like this one), so a refresh is about twenty requests, not a crawl of
-// 1,300 pages. The mission deck isn't in the export, so that one page is read as HTML.
+// site publishes for tools like this one) and each faction's own page, so a refresh is about fifty
+// requests, not a crawl of 1,300 pages. The mission deck isn't in the export, so that page is read as HTML.
 //
 // Everything here is pure: it turns the export and the page into documents made of heading and
 // body lines, and documents into Markdown and back. The network, the private data repository and
@@ -167,21 +167,38 @@ export const givesWeapon = (e: Row) => GIVES_WEAPON.test((e.description ?? "").t
 /** An enhancement's name as a key: case, curly quotes and spacing don't count. */
 export const enhancementKey = (name: string) => tagsOut(name).replace(/[‘’`´]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
 
-/**
- * The factions whose pages hold the weapons the export leaves out, with each page's address: only factions with such
- * an enhancement, and only a page on Wahapedia's 11th edition faction pages.
- */
-export function weaponPages(exp: Pick<Export, "factions" | "enhancements" | "detachments">): { factionId: string; url: string }[] {
-  const links = new Map(exp.factions.map((f) => [f.id ?? "", f.link ?? ""]));
-  const ids = new Set(weaponEnhancements(exp).map((e) => e.faction_id ?? ""));
-  const page = new RegExp(`^${ROOT.replace(/\./g, "\\.")}/factions/[a-z0-9-]+/?$`);
-  return [...ids].filter((id) => page.test(links.get(id) ?? "")).map((id) => ({ factionId: id, url: links.get(id)!.replace(/\/?$/, "/") }));
-}
+/** An enhancement the export has no text for at all: its page has it, as it is the weapon's box (TL-4Ø9). */
+const hasNoText = (e: Row) => !htmlToLines(e.description ?? "").length;
 
-/** The enhancements of the detachments we index that give a weapon. */
+/** The enhancements of the detachments we index whose weapon has to be read from the faction's page. */
 export function weaponEnhancements(exp: Pick<Export, "enhancements" | "detachments">): Row[] {
   const live = new Set(exp.detachments.filter((d) => !SKIPPED_TYPES.test(d.type ?? "")).map((d) => d.id));
-  return exp.enhancements.filter((e) => live.has(e.detachment_id) && givesWeapon(e));
+  return exp.enhancements.filter((e) => live.has(e.detachment_id) && (givesWeapon(e) || hasNoText(e)));
+}
+
+/** The weapons in one of the pages' weapon tables, as lines in the datasheets' style. */
+function weaponLines(table: string): string[] {
+  const lines: string[] = [];
+  // One table can hold a RANGED WEAPONS and a MELEE WEAPONS header row, each above its own weapons.
+  let melee = false;
+  for (const row of table.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)) {
+    if (!/\bclass="dsWeaponRow"/i.test(row[1]!)) {
+      if (/MELEE WEAPONS/i.test(row[2]!)) melee = true;
+      else if (/RANGED WEAPONS/i.test(row[2]!)) melee = false;
+      continue;
+    }
+    const cells = [...row[2]!.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => c[1]!);
+    if (cells.length !== 7) continue;
+    const name = tagsOut(/<b\b[^>]*\bdsWeaponName\b[^>]*>([\s\S]*?)<\/b>/i.exec(cells[0]!)?.[1] ?? "");
+    const abilities = [...cells[0]!.matchAll(/<span\b[^>]*\bkwbw\b[^>]*>([\s\S]*?)<\/span>(?=\s*(?:<span\b[^>]*\bkwbw\b|<\/span>\s*$))/gi)]
+      .map((a) => tagsOut(a[1]!)).filter(Boolean);
+    const [range, a, skill, str, ap, dmg] = cells.slice(1).map((c) => tagsOut(c));
+    if (!name) continue;
+    const isMelee = melee || /^melee$/i.test(range ?? "");
+    const stats = [isMelee ? "Melee" : `Range ${range}`, `A ${a}`, `${isMelee ? "WS" : "BS"} ${skill}`, `S ${str}`, `AP ${ap}`, `D ${dmg}`].join(", ");
+    lines.push(`${name}: ${stats}${abilities.length ? ` [${abilities.join(", ")}]` : ""}`);
+  }
+  return lines;
 }
 
 /** Most weapon profiles one enhancement gives; more means we are reading something other than its table. */
@@ -190,10 +207,11 @@ const MAX_ENHANCEMENT_WEAPONS = 4;
 /**
  * The weapons each enhancement on a faction page gives, by enhancement name (see enhancementKey), as lines in the
  * datasheets' style ("Big Sword: Melee, A 6, WS 2+, S 7, AP -3, D 3 [Lethal Hits]"), followed by any rule printed
- * under the table for one of its abilities. An enhancement named twice on the page with different weapons is left out
+ * under the table for one of its abilities. For the enhancements in `whole` (by key), which the export has no text for,
+ * the text above the table comes first. An enhancement named twice on the page with different weapons is left out
  * rather than guessed at.
  */
-export function enhancementWeapons(html: string): Map<string, string[]> {
+export function enhancementWeapons(html: string, whole: ReadonlySet<string> = new Set()): Map<string, string[]> {
   const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
   const out = new Map<string, string[]>();
   const clash = new Set<string>();
@@ -209,32 +227,12 @@ export function enhancementWeapons(html: string): Map<string, string[]> {
     const key = enhancementKey(m[1]!.replace(/<span\b[^>]*\bEnhUpgrade\b[\s\S]*$/i, ""));
     const tables = [...block.matchAll(/<table\b[^>]*\bclass="wTable"[^>]*>[\s\S]*?<\/table>/gi)];
     if (!key || !tables.length) continue;
-    const lines: string[] = [];
-    for (const t of tables) {
-      // One table can hold a RANGED WEAPONS and a MELEE WEAPONS header row, each above its own weapons.
-      let melee = false;
-      for (const row of t[0].matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)) {
-        if (!/\bclass="dsWeaponRow"/i.test(row[1]!)) {
-          if (/MELEE WEAPONS/i.test(row[2]!)) melee = true;
-          else if (/RANGED WEAPONS/i.test(row[2]!)) melee = false;
-          continue;
-        }
-        const cells = [...row[2]!.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => c[1]!);
-        if (cells.length !== 7) continue;
-        const name = tagsOut(/<b\b[^>]*\bdsWeaponName\b[^>]*>([\s\S]*?)<\/b>/i.exec(cells[0]!)?.[1] ?? "");
-        const abilities = [...cells[0]!.matchAll(/<span\b[^>]*\bkwbw\b[^>]*>([\s\S]*?)<\/span>(?=\s*(?:<span\b[^>]*\bkwbw\b|<\/span>\s*$))/gi)]
-          .map((a) => tagsOut(a[1]!)).filter(Boolean);
-        const [range, a, skill, str, ap, dmg] = cells.slice(1).map((c) => tagsOut(c));
-        if (!name) continue;
-        const isMelee = melee || /^melee$/i.test(range ?? "");
-        const stats = [isMelee ? "Melee" : `Range ${range}`, `A ${a}`, `${isMelee ? "WS" : "BS"} ${skill}`, `S ${str}`, `AP ${ap}`, `D ${dmg}`].join(", ");
-        lines.push(`${name}: ${stats}${abilities.length ? ` [${abilities.join(", ")}]` : ""}`);
-      }
-    }
+    const lines = tables.flatMap((t) => weaponLines(t[0]));
     if (!lines.length || lines.length > MAX_ENHANCEMENT_WEAPONS) continue;
     // A rule printed under the table, such as what a weapon's own ability does.
     const last = tables[tables.length - 1]!;
     lines.push(...htmlToLines(block.slice(last.index! + last[0].length)));
+    if (whole.has(key)) lines.unshift(...htmlToLines(block.slice(block.indexOf("</ul>") + 5, tables[0]!.index)));
     const prev = out.get(key);
     if (prev && prev.join("\n") !== lines.join("\n")) clash.add(key);
     else out.set(key, lines);
@@ -243,17 +241,58 @@ export function enhancementWeapons(html: string): Map<string, string[]> {
   return out;
 }
 
+/**
+ * A faction's army rules: `whole` when they are the document as it was last written, for a page that can't be read, with
+ * the errata date it had then. Once they are `old` too, the export's text is used for every rule it has.
+ */
+export interface ArmyPage {
+  rules: Line[];
+  errataDate?: string | null;
+  whole?: boolean;
+  old?: boolean;
+}
+/**
+ * The names an army rule's heading can stand for, as keys: also without what the page adds to a name ("Oaths (Red Hands)"
+ * is "Oaths"), and either part of "Oaths: Vows".
+ */
+const ruleNames = (heading: string) => [heading, ...heading.split(": ")].map(enhancementKey)
+  .flatMap((name) => [name, name.replace(/(?:\s*\([^()]*\))+$/, "")]);
+
+/** Army rules without the sections named, by key. */
+function withoutRules(rules: Line[], names: ReadonlySet<string>): Line[] {
+  let drop = false;
+  return rules.filter((l) => {
+    if (l.size === SIZE.h3) drop = ruleNames(l.text).some((n) => names.has(n));
+    return !drop;
+  });
+}
+export const armyDocId = (factionId: string) => `wp::army::${factionId}`;
+
+/** Every faction's own page, by faction id: only a page on Wahapedia's 11th edition faction pages, null for any other link. */
+export function factionPages(exp: Pick<Export, "factions">): { factionId: string; url: string | null }[] {
+  const page = new RegExp(`^${ROOT.replace(/\./g, "\\.")}/factions/[a-z0-9-]+/?$`);
+  return exp.factions.filter((f) => f.id && f.name).map((f) => ({ factionId: f.id!, url: page.test(f.link ?? "") ? f.link!.replace(/\/?$/, "/") : null }));
+}
+
 /** Battle formats we don't index: their detachments and stratagems only apply in that format. */
 const SKIPPED_TYPES = /^boarding actions/i;
-/** Warhammer Legends datasheets aren't used in matched play; leave them out to save embedding budget. */
-const SKIPPED_SOURCES = /legends/i;
+/**
+ * Warhammer Legends datasheets, most of which are left out to save embedding budget: only those of the armies whose
+ * Legends are in the official app are read, and each says that it is one.
+ */
+const LEGENDS = /legends/i;
+const READ_LEGENDS = /^(?:Space Marines|Orks|Adeptus Custodes) \(Warhammer Legends\)$/i;
+const skippedSource = (name: string) => LEGENDS.test(name) && !READ_LEGENDS.test(name);
 
 /**
  * Builds the faction documents from the export: one with each faction's army rules, one per
  * detachment (its rules, enhancements and stratagems) and one per datasheet. `weapons` holds, by faction id, the
- * weapons the enhancements on that faction's page give (see enhancementWeapons), which the export leaves out.
+ * weapons the enhancements on that faction's page give (see enhancementWeapons), which the export leaves out, and
+ * `armies` its army rules as that page has them (see parseArmyRules).
  */
-export function buildFactionDocs(exp: Export, weapons: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map()): WahaDoc[] {
+export function buildFactionDocs(
+  exp: Export, weapons: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(), armies: ReadonlyMap<string, ArmyPage> = new Map(),
+): WahaDoc[] {
   const factions = new Map(exp.factions.filter((f) => f.id && f.name).map((f) => [f.id!, f]));
   const sources = new Map(exp.sources.map((s) => [s.id!, s]));
   // A faction's own book (its codex or faction pack entry) says which errata Wahapedia has applied.
@@ -274,18 +313,26 @@ export function buildFactionDocs(exp: Export, weapons: ReadonlyMap<string, Reado
   };
   const docs: WahaDoc[] = [];
 
-  // Army rules: the faction abilities (Oath of Moment, Waaagh! and the like).
+  // Army rules: those on the faction's page, then the faction abilities of the export the page doesn't have (Dark Pacts for
+  // units shared with another army). The export alone leaves out some rules, and everything drawn as a picture or a table.
   const abilities = new Map(exp.abilities.map((a) => [a.id!, a]));
-  for (const [fid, rows] of group(exp.abilities, "faction_id")) {
-    const f = factions.get(fid);
-    if (!f) continue;
+  const shared = group(exp.abilities, "faction_id");
+  for (const [fid, f] of factions) {
+    const page = armies.get(fid);
     const d = new Doc();
-    for (const a of rows) {
+    const rows = shared.get(fid) ?? [];
+    const rules = page?.old
+      ? withoutRules(page.rules, new Set(rows.filter((a) => htmlToLines(a.description ?? "").length).map((a) => enhancementKey(a.name ?? ""))))
+      : page?.rules ?? [];
+    const onPage = new Set(rules.filter((l) => l.size === SIZE.h3).flatMap((l) => ruleNames(l.text)));
+    for (const a of page?.whole && !page.old ? [] : rows) {
+      if (onPage.has(enhancementKey(a.name ?? ""))) continue;
       d.section(a.name ?? "");
       d.add(...htmlToLines(a.description ?? ""));
     }
-    if (!d.lines.length) continue;
-    docs.push({ objectId: `wp::army::${fid}`, title: `Wahapedia: ${f.name} - Army rules`, url: factionUrl(fid), path: `${factionSlug(fid)}/army-rules.md`, lines: d.lines, errataDate: factionErrata.get(fid) ?? null });
+    const lines = [...rules, ...d.lines];
+    if (!lines.length) continue;
+    docs.push({ objectId: armyDocId(fid), title: `Wahapedia: ${f.name} - Army rules`, url: factionUrl(fid), path: `${factionSlug(fid)}/army-rules.md`, lines, errataDate: (page?.whole && !page.old ? page.errataDate : factionErrata.get(fid)) ?? null });
   }
 
   // Detachments.
@@ -309,7 +356,11 @@ export function buildFactionDocs(exp: Export, weapons: ReadonlyMap<string, Reado
       const cost = e.cost ? ` (${e.cost} pts)` : "";
       d.section(`${e.upgrade === "true" ? "Upgrade" : "Enhancement"}: ${e.name}${cost}`);
       d.add(...htmlToLines(e.support_leader ?? ""), ...htmlToLines(e.description ?? ""));
-      if (givesWeapon(e)) d.add(...(weapons.get(e.faction_id ?? "")?.get(enhancementKey(e.name ?? "")) ?? []));
+      if (givesWeapon(e) || hasNoText(e)) {
+        // Not the text above the table again, read for another enhancement of the same name (see enhancementWeapons).
+        const text = htmlToLines(e.description ?? "");
+        d.add(...(weapons.get(e.faction_id ?? "")?.get(enhancementKey(e.name ?? "")) ?? []).filter((l) => !text.includes(l)));
+      }
     }
     for (const s of stratagems.get(det.id) ?? []) {
       if (SKIPPED_TYPES.test(s.type ?? "")) continue;
@@ -340,7 +391,7 @@ export function buildFactionDocs(exp: Export, weapons: ReadonlyMap<string, Reado
   for (const ds of exp.datasheets) {
     const f = factions.get(ds.faction_id ?? "");
     const source = sources.get(ds.source_id ?? "");
-    if (!f || !ds.id || !ds.name || ds.virtual === "true" || SKIPPED_SOURCES.test(source?.name ?? "")) continue;
+    if (!f || !ds.id || !ds.name || ds.virtual === "true" || skippedSource(source?.name ?? "")) continue;
     const d = new Doc();
     const id = ds.id;
 
@@ -355,6 +406,11 @@ export function buildFactionDocs(exp: Export, weapons: ReadonlyMap<string, Reado
       kw.filter((k) => (k.is_faction_keyword === "true") === faction).map((k) => (k.model ? `${k.keyword} (${k.model})` : k.keyword)).join(", ");
     d.add(kwList(false) && `Keywords: ${kwList(false)}`, kwList(true) && `Faction keywords: ${kwList(true)}`);
     if (ds.role) d.add(`Battlefield role: ${ds.role}`);
+    if (LEGENDS.test(source?.name ?? "")) d.add("This is a Warhammer Legends datasheet.");
+    // The Titans' army rules let each datasheet stand for its Chaos version, which Wahapedia has no page for.
+    if (shared.get(ds.faction_id!)?.some((a) => /^titanicus traitoris$/i.test(a.name ?? ""))) {
+      d.add(`Also the datasheet of the Chaos ${ds.name}: a TITANICUS TRAITORIS model, with CHAOS in place of every IMPERIUM keyword (army rule: Titanicus Traitoris).`);
+    }
 
     d.section("Wargear");
     for (const w of [...(wargear.get(id) ?? [])].sort(byLine)) {
@@ -395,7 +451,7 @@ export function buildFactionDocs(exp: Export, weapons: ReadonlyMap<string, Reado
     if (!d.lines.length) continue;
     docs.push({
       objectId: `wp::unit::${id}`,
-      title: `Wahapedia: ${f.name} - ${ds.name}`,
+      title: `Wahapedia: ${f.name} - ${ds.name}${LEGENDS.test(source?.name ?? "") ? " (Warhammer Legends)" : ""}`,
       url: ds.link?.startsWith(`${ROOT}/`) ? ds.link : factionUrl(ds.faction_id!),
       path: `${factionSlug(ds.faction_id!)}/units/${slugify(ds.name)}-${slugify(id)}.md`,
       lines: d.lines,
@@ -621,6 +677,117 @@ function markRulesBody(body: string, mark: (level: string, attrs: string, inner:
     .replace(/<li\b[^>]*>/gi, "\n• ")
     .replace(/<\/?(p|li|ul|ol|div|section|article|header|dl|dt|dd|tr|table|tbody|h[1-6])\b[^>]*>/gi, "\n")
     .split("\n");
+}
+
+/** The sections of a faction's page that hold its army rules, by their anchor: "Drones" is the T'au's wargear rules. */
+const ARMY_SECTIONS = /<h2\b(?=[^>]*\sid="(?:Army-Rules|Drones)")[^>]*>/gi;
+/** Any section of a faction's page: the army rules, each detachment, and so on. */
+const PAGE_SECTION = /<h2\b[^>]*\bclass="[^"]*\boutline_header\b[^"]*"[^>]*>/gi;
+/** Most body lines a faction's army rules should come to (about 150 at most); far more means the page layout changed. */
+const MAX_ARMY_BODY_LINES = 500;
+/** Even the shortest have five; fewer means the page no longer holds the rules themselves. */
+const MIN_ARMY_BODY_LINES = 3;
+
+/** Rules the page prints as a picture, by the picture's file name. */
+const PICTURES: Record<string, string> = {
+  "ContagionRange1.png": '1st battle round: Contagion Range is 3"',
+  "ContagionRange2.png": '2nd battle round: Contagion Range is 6"',
+  "ContagionRange3.png": '3rd battle round onwards: Contagion Range is 9"',
+  "plusts.png": "+ one more D6", // Channel the Warp, in the Psychic test sequence
+};
+
+/** A table row of two cells: an option and, as pictures, the D6 results that pick it. */
+const OPTION_ROW = /<tr\b[^>]*>\s*<td\b[^>]*>((?:(?!<\/?td\b)[\s\S])*)<\/td>\s*<td\b[^>]*>((?:(?!<\/?td\b)[\s\S])*?\/d[1-6]\.png"(?:(?!<\/?td\b)[\s\S])*)<\/td>\s*<\/tr>/gi;
+
+/** Dice drawn side by side as words: two of a kind is "a double 4+", three "any triple" (every number is 1 or more). */
+function diceWords(dice: string): string {
+  const one = (part: string) => {
+    const n = [...part.matchAll(/cruD(\d)w/g)].map((m) => m[1]!);
+    const kind = ({ 2: "double", 3: "triple" } as Record<number, string>)[n.length];
+    const plus = /cruPlusw/.test(part) ? "+" : "";
+    if (!kind || new Set(n).size > 1) return n.map((v) => v + plus).join(", ");
+    return n[0] === "1" && plus ? `any ${kind}` : `a ${kind} ${n[0]}${plus}`;
+  };
+  return dice.split(/<div\b[^>]*\bcruORw\b[^>]*>/).map(one).filter(Boolean).join(" or ");
+}
+
+/** Whether a page came through to its end. */
+export const isWholePage = (html: string) => /<\/html>/i.test(html);
+
+/** A weapon table as lines: its weapons, then any other row's text (a rule printed in the table). Not a weapon table: as it is. */
+function weaponTable(table: string): string {
+  const weapons = weaponLines(table);
+  if (!weapons.length) return table;
+  // Besides the header rows, a weapon has its name in a row of its own for narrow screens.
+  const others = [...table.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)]
+    .filter((r) => !/\b(?:dsWeaponRow|wTable2_long)\b/.test(r[1]!) && !/\bwTable_WEAPON\b/.test(r[2]!)).flatMap((r) => htmlToLines(r[2]!));
+  return [...weapons, ...others].map((l) => `<br>${escapeHtml(l)}<br>`).join("");
+}
+
+/**
+ * Reads the army rules from a faction's page. The export leaves some out altogether (Martial Ka'tah) and loses whatever
+ * the page shows as a picture, dice or a table: the Contagion Range of each battle round, the dice a Blessing of Khorne
+ * needs, a drone's weapon. A rule only one Chapter or subfaction has says whose it is, as the page's logo does. Null
+ * when the page is cut off, has no army rules section, or has far more or less in it than there should be.
+ */
+export function parseArmyRules(html: string): Line[] | null {
+  if (!isWholePage(html)) return null;
+  const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "")
+    // Ads and navigation, whose own headings would end a section early.
+    .replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");
+  let body = "";
+  for (const h of page.matchAll(ARMY_SECTIONS)) {
+    let rest = page.slice(h.index);
+    const next = [...rest.matchAll(PAGE_SECTION)].find((m) => m.index > 0);
+    if (next) rest = rest.slice(0, next.index);
+    const end = rest.search(CONTENT_END);
+    if (end >= 0) rest = rest.slice(0, end);
+    body += rest;
+  }
+  if (!/<h2\b[^>]*\sid="Army-Rules"/i.test(body)) return null;
+  body = body
+    .replace(/<table\b[^>]*\bclass="wTable"[^>]*>[\s\S]*?<\/table>/gi, weaponTable)
+    .replace(/<div class="cruWEwrap">((?:\s*<div class="cru\w+">\s*<\/div>)+)\s*<\/div>/gi, (_, dice: string) => `<br>Requires ${diceWords(dice)}<br>`)
+    .replace(/<div class="cruD6wrap">((?:\s*<div class="cruD\d">\s*<\/div>)+)\s*<\/div>/gi, (_, dice: string) =>
+      ` (D6 result ${[...dice.matchAll(/cruD(\d)/g)].map((m) => m[1]).join(" or ")})`)
+    .replace(/<div class="cruD6wrap">\s*N\/A\s*<\/div>/gi, "")
+    // A table of options with the dice that pick each in its last cell: the dice go first, with the option's name.
+    .replace(OPTION_ROW, (row, option: string, dice: string) => {
+      const n = [...dice.matchAll(/\/d([1-6])\.png"/g)].map((m) => m[1]);
+      if (tagsOut(dice)) return row;
+      const name = tagsOut(/<p\b[^>]*\bShowFluff\b[^>]*>([\s\S]*?)<\/p>/i.exec(option)?.[1] ?? "").replace(/(?:\.{3}|…)$/, "");
+      return `<tr><td>D6 result ${n.join(" or ")}${name && `, ${escapeHtml(name)}`}: ${option}</td></tr>`;
+    })
+    .replace(/(WARP CHARGE)<\/div>\s*<div\b[^>]*>\s*<div\b[^>]*>/gi, "$1 ")
+    .replace(/<span class="h_number">([^<]*)<\/span>/gi, " ($1)")
+    .replace(/<img\b[^>]*\bsrc="[^"]*?([^"/]+)"[^>]*>/gi, (_, file: string) => {
+      const logo = /^(\w+)_logo\d*\.png$/.exec(file);
+      if (logo) return `<\u0002${logo[1]}>`; // read with its heading, and no more than a tag anywhere else
+      const picture = Object.hasOwn(PICTURES, file) ? PICTURES[file] : undefined;
+      return picture ? `<br>${escapeHtml(picture)}<br>` : /^d[1-6]\.png$/.test(file) ? ` ${file[1]} ` : "";
+    });
+  const marked = markRulesBody(body, (level, attrs, inner) => {
+    const whose = [...inner.matchAll(/<\u0002(\w+)>/g)].map((m) => m[1]!.replace(/([a-z])([A-Z])/g, "$1 $2")).join(", ");
+    const name = tagsOut(inner.replace(/<\u0002\w+>/g, "")) + (whose ? ` (${whose})` : "");
+    return /\sid="/.test(attrs) || level === "2" ? `S${name}` : `I${name}`;
+  });
+
+  const d = new Doc();
+  let section: string | null = null;
+  for (const raw of marked) {
+    if (raw.startsWith("\u0001")) {
+      const t = raw.slice(2).trim();
+      if (t && raw[1] === "S") d.section((section = t));
+      else if (t && section) d.section(`${section}: ${t}`);
+      continue;
+    }
+    if (section === null) continue;
+    const t = tagsOut(raw).replace(/^([QA]):\s*$/, "$1:");
+    if (t && t !== "•") d.add(t);
+  }
+  const lines = joinFaq(d.lines);
+  const bodyLines = lines.filter((l) => l.size === SIZE.body).length;
+  return bodyLines >= MIN_ARMY_BODY_LINES && bodyLines <= MAX_ARMY_BODY_LINES ? lines : null;
 }
 
 /** The Rules Appendix page on Wahapedia. */

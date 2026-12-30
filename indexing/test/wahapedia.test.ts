@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { bodySize, chunkPages } from "../../workers/ingest/src/chunk";
 import {
-  CORE_RULES_URL, EXPORT_FILES, RULES_APPENDIX_URL, buildFactionDocs, coreRulesPage, enhancementWeapons, errataIso, fromMarkdown, htmlToLines,
-  missionPages, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage, rulesAppendixPage, slugify, toMarkdown, versionFor, weaponPages,
+  CORE_RULES_URL, EXPORT_FILES, RULES_APPENDIX_URL, buildFactionDocs, coreRulesPage, enhancementWeapons, errataIso, factionPages, fromMarkdown, htmlToLines,
+  missionPages, parseArmyRules, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage, rulesAppendixPage, slugify, toMarkdown, versionFor, weaponEnhancements,
   type Export,
 } from "../wahapedia";
 import { docLoader, docPath, reconcile, syncWahapedia, type Manifest, type WahaStore } from "../wahapediaSync";
@@ -106,6 +106,16 @@ describe("buildFactionDocs", () => {
     expect([...byId.keys()].sort()).toEqual(["wp::army::XX", "wp::det::D1", "wp::unit::U1", "wp::unit::U2"]);
     expect(byId.get("wp::det::D1")).toMatchObject({ title: "Wahapedia: Test Marines - Hammer Host", url: `${R}/factions/test-marines`, errataDate: "2026-10-14" });
     expect(byId.get("wp::unit::U1")!.url).toBe(`${R}/factions/test-marines/Test-Squad`);
+  });
+
+  it("reads the Legends datasheets of the armies whose Legends are in the app, and says so", () => {
+    const legends = buildFactionDocs(exportOf({ ...files, Source: files.Source!.replace("Test Marines (Warhammer Legends)", "Space Marines (Warhammer Legends)") }));
+    expect(toMarkdown(legends.find((d) => d.objectId === "wp::unit::U3")!)).toMatch(/ - Old Squad \(Warhammer Legends\) [\s\S]*This is a Warhammer Legends datasheet\./);
+  });
+
+  it("says which datasheets stand for their Chaos version too", () => {
+    const docs = buildFactionDocs(exportOf({ ...files, Abilities: files.Abilities!.replace("Oath of Testing", "Titanicus Traitoris") }));
+    expect(toMarkdown(docs.find((d) => d.objectId === "wp::unit::U1")!)).toContain("Also the datasheet of the Chaos Test Squad: a TITANICUS TRAITORIS model");
   });
 
   it("writes the detachment's rule, enhancements and stratagems under their own headings", () => {
@@ -331,19 +341,101 @@ describe("enhancementWeapons", () => {
     expect(enhancementWeapons(page).has("big sword")).toBe(false);
   });
 
-  it("finds the pages to read: only factions with such an enhancement, only on Wahapedia's faction pages", () => {
+  it("reads the text above the table too for an enhancement the export has no text for", () => {
+    const page = enhancementBox("Odd Orb", weaponRow("Odd Orb", '24"'));
+    expect(enhancementWeapons(page, new Set(["odd orb"])).get("odd orb")).toEqual([
+      "Captain model only. This model has the following weapon:", 'Odd Orb: Range 24", A 6, BS 2+, S 7, AP -3, D 3',
+    ]);
+  });
+
+  it("finds the enhancements and the pages to read: only detachments we index, only Wahapedia's faction pages", () => {
     const exp = {
       factions: parseCsv(csv("id|name|link", [["XX", "Test Marines", `${R}/factions/test-marines`], ["YY", "Other", "https://evil.example/factions/x"], ["ZZ", "None", `${R}/factions/none`]])),
       detachments: parseCsv(csv("id|faction_id|name|type", [["D1", "XX", "Host", ""], ["D2", "YY", "Odd", ""], ["D3", "ZZ", "Ship", "Boarding Actions"]])),
       enhancements: parseCsv(csv("faction_id|name|detachment_id|description", [
         ["XX", "Big Sword", "D1", "<p>This model has the following weapon:</p>"], ["YY", "Orb", "D2", "This model has the following weapon:"],
-        ["ZZ", "Boarding Axe", "D3", "This model has the following weapon:"], ["XX", "Helm", "D1", "A 4+ save."],
+        ["ZZ", "Boarding Axe", "D3", "This model has the following weapon:"], ["XX", "Helm", "D1", "A 4+ save."], ["XX", "Odd Orb", "D1", ""],
       ])),
     };
-    expect(weaponPages(exp)).toEqual([{ factionId: "XX", url: `${R}/factions/test-marines/` }]);
+    expect(weaponEnhancements(exp).map((e) => e.name)).toEqual(["Big Sword", "Orb", "Odd Orb"]);
+    expect(factionPages(exp)).toEqual([{ factionId: "XX", url: `${R}/factions/test-marines/` }, { factionId: "YY", url: null }, { factionId: "ZZ", url: `${R}/factions/none/` }]);
   });
 });
 
+// A faction page in Wahapedia's layout, with made-up rules.
+const armyHtml = (first = "Test Stances") => `<h2 id="Books" class="outline_header">Books</h2><p>Not a rule</p>
+  <h2 id="Army-Rules" class="outline_header">Army Rules</h2>
+  <h3 id="Stances" class="dsColorGradXX padHeader">${first}</h3><p class="ShowFluff legend2">Fluff.</p>Pick one stance.
+  <p class="impact18">HIGH STANCE</p><div class="cruWEwrap"><div class="cruD4w"></div><div class="cruD4w"></div><div class="cruPlusw"></div><div class="cruORw"></div><div class="cruD1w"></div><div class="cruD1w"></div><div class="cruD1w"></div><div class="cruPlusw"></div></div>+1 to jump.
+  <p class="impact18">LOW STANCE</p><div class="cruWEwrap"><div class="cruD6w"></div><div class="cruD6w"></div></div>+1 to duck.
+  <div class="stratName_CS">GLOOM<div class="cruD6wrap"><div class="cruD2"></div></div></div><div class="stratName_CS">DARK<div class="cruD6wrap">N/A</div></div>
+  <!--noindex--><h2 class="outline_header">Ad</h2><!--/noindex--><img src="/wh40k10ed/img/ContagionRange2.png"><img src="/x/ArrowRight.png">
+  <div class="faqErrataSpoiler"><h3>FAQ</h3><span class="FaqErrataToggleText">Show</span><table><tr><td class="faq_Q">Q:</td><td>Twice?</td></tr><tr><td class="faq_A">A:</td><td>No.</td></tr></table></div>
+  <h3 id="Oaths" class="padHeader"><img src="/x/img/RedHands_logo3.png"><img src="/x/img/BlueFists_logo3.png">Oaths</h3>
+  <table><tr><td><b>Vow</b></td><td><b>D6</b></td></tr><tr><td><p class="ShowFluff legend2">We go up...</p>Hold a hill.</td><td><b><img src="/x/d1.png">&nbsp;<img src="/x/d2.png"></b></td></tr></table>
+  <div class="str11Name">QUICK MOVE<span class="h_number">18.07</span></div><div class="str11Text">Set up.</div>
+  <h2 id="Hammer-Host" class="outline_header">Hammer Host</h2><h3 id="Hammer-Blow">Hammer Blow</h3>Not an army rule.
+  <h2 id="Drones" class="outline_header">Drones</h2>Place a token.<p class="impact18">ZAP DRONE</p>
+  <table class="wTable"><tbody><tr><td class="wTable_WEAPON"><div class="dsHeader">RANGED WEAPONS</div></td><td>RANGE</td></tr></tbody><tbody class="bkg">${weaponRow("Zapper", '20"')}<tr><td colspan="7">Zap: on a 1, ouch.<br>Twice.</td></tr></tbody></table>
+  <div class="tooltip_templates">Tooltip</div></body></html>`;
+
+describe("parseArmyRules", () => {
+  const md = (html: string) => (parseArmyRules(html) ?? []).map((l) => (l.size === 14 ? `### ${l.text}` : l.text));
+
+  it("reads each army rule under its name, with pictures and dice as words", () => {
+    expect(md(armyHtml())).toEqual([
+      "### Test Stances", "Pick one stance.",
+      "HIGH STANCE", "Requires a double 4+ or any triple", "+1 to jump.",
+      "LOW STANCE", "Requires a double 6", "+1 to duck.",
+      "GLOOM (D6 result 2)", "DARK", '2nd battle round: Contagion Range is 6"',
+      "### Test Stances: FAQ", "Q: Twice?", "A: No.",
+      "### Oaths (Red Hands, Blue Fists)", "Vow D6", "D6 result 1 or 2, We go up: Hold a hill.", "QUICK MOVE (18.07)", "Set up.",
+      "### Drones", "Place a token.", "ZAP DRONE", 'Zapper: Range 20", A 6, BS 2+, S 7, AP -3, D 3', "Zap: on a 1, ouch.", "Twice.",
+    ]);
+  });
+
+  it("gives nothing when the section is gone, empty, or far longer than army rules are", () => {
+    expect(parseArmyRules("<h2 id=\"Hammer-Host\" class=\"outline_header\">Hammer Host</h2>Text</html>")).toBeNull();
+    expect(parseArmyRules('<h2 id="Army-Rules" class="outline_header">Army Rules</h2></html>')).toBeNull();
+    expect(parseArmyRules(armyHtml().replace("</html>", ""))).toBeNull(); // cut off
+    expect(parseArmyRules(armyHtml().replace('id="Army-Rules"', 'id="Rules"'))).toBeNull(); // the drones alone aren't army rules
+    expect(parseArmyRules('<h2 id="Army-Rules" class="outline_header">Army Rules</h2>Loading</html>')).toBeNull();
+    expect(parseArmyRules(armyHtml().replace("Pick one stance.", "Line.<br>".repeat(600)))).toBeNull();
+  });
+
+  it("keeps text right under the title, single dice, and tables that aren't weapons or have their dice first", () => {
+    const html = '<h2 id="Army-Rules" class="outline_header">Army Rules</h2>If your army is red:<h3 id="Rolls">Rolls</h3>' +
+      '<div class="cruWEwrap"><div class="cruD4w"></div><div class="cruPlusw"></div></div>' +
+      '<table class="wTable"><tr><td>D6</td><td>Effect</td></tr><tr><td><img src="/x/d1.png"></td><td>Bad things</td></tr></table>' +
+      '<table><tr><td><img src="/x/d1.png"></td><td>Trip</td><td><img src="/x/d2.png"></td><td>Fall</td></tr></table></html>';
+    expect(md(html)).toEqual(["### Army Rules", "If your army is red:", "### Rolls", "Requires 4+", "1: Effect Bad things", "1", "Trip", "2", "Fall"]);
+  });
+
+  it("puts the page's rules first, then the export's rules the page doesn't have", () => {
+    const rules = parseArmyRules(armyHtml("Oath of Testing"))!;
+    const army = (page?: { rules: typeof rules; whole?: boolean; old?: boolean }) =>
+      toMarkdown(buildFactionDocs(exportOf(), new Map(), page ? new Map([["XX", page]]) : new Map()).find((d) => d.objectId === "wp::army::XX")!);
+    expect(army()).toContain("### Oath of Testing\nRe-roll hit rolls");
+    expect(army({ rules })).toContain("### Oath of Testing\nPick one stance.");
+    expect(army({ rules })).not.toContain("Re-roll hit rolls");
+    const chapter = parseArmyRules(armyHtml("Oath of Testing (Red Hands)"))!;
+    expect(army({ rules: chapter })).not.toContain("Re-roll hit rolls");
+    const other = parseArmyRules(armyHtml())!;
+    expect(army({ rules: other })).toMatch(/### Test Stances[\s\S]*### Oath of Testing\nRe-roll hit rolls/);
+    const kept = buildFactionDocs(exportOf(), new Map(), new Map([["XX", { rules: other, whole: true, errataDate: "2026-01-01" }]]));
+    expect(kept.find((d) => d.objectId === "wp::army::XX")!.errataDate).toBe("2026-01-01");
+    // Once old, the export's text replaces the rules it has, and the rest stay.
+    const mixed = [...rules, ...other];
+    const old = army({ rules: mixed, whole: true, old: true });
+    expect(old).toContain("### Oath of Testing\nRe-roll hit rolls");
+    expect(old).toContain("### Test Stances\nPick one stance.");
+    expect(old.match(/Pick one stance\./g)).toHaveLength(1);
+    expect(army({ rules: other, whole: true })).not.toContain("Oath of Testing");
+  });
+});
+
+// A site whose Test Marines page can't be read.
+const pageDown = { [`${R}/factions/test-marines/`]: undefined };
 // Enough faction documents to pass the "export looks complete" check.
 const bigExport = () => {
   const rows = Array.from({ length: 220 }, (_, i) => [`U${i}`, `Unit ${i}`, "XX", "1", "", "", "", "", "false", "false", "", "", "", "", `${R}/factions/test-marines/Unit-${i}`]);
@@ -352,14 +444,16 @@ const bigExport = () => {
   return { ...files, Datasheets: csv(header, rows), Datasheets_models: csv("datasheet_id|line|name|M|T|Sv|inv_sv|inv_sv_descr|W|Ld|OC|base_size|base_size_descr", models) };
 };
 
-function fakeSite(f: Record<string, string>, update = "2026-11-23 01:43:36", pages: Record<string, string> = {}) {
+function fakeSite(f: Record<string, string>, update = "2026-11-23 01:43:36", pages: Record<string, string | undefined> = {}) {
   const requests: string[] = [];
-  const site: Record<string, string> = {
+  const site: Record<string, string | undefined> = {
     [`${R}/Last_update.csv`]: csv("last_update", [[update]]),
     [`${R}/SiteMap.xml`]: `<urlset><url><loc>${R}/the-rules/mission-deck-2026-27</loc><lastmod>2026-11-13</lastmod></url><url><loc>${R}/the-rules/core-rules</loc><lastmod>2026-11-14</lastmod></url><url><loc>${R}/the-rules/rules-appendix</loc><lastmod>2026-11-15</lastmod></url></urlset>`,
     [`${R}/the-rules/mission-deck-2026-27/`]: missionHtml,
     [`${R}/the-rules/core-rules/`]: coreHtml,
     [`${R}/the-rules/rules-appendix/`]: appendixHtml,
+    [`${R}/factions/test-marines/`]: '<h2 id="Army-Rules" class="outline_header">Army Rules</h2><h3 id="Oath">Oath of Testing</h3>Re-roll hit rolls against one target.<br>Pick it each turn.<br>One only.</html>',
+    [`${R}/factions/other-folk/`]: "<p>No army rules</p></html>",
     ...pages,
     ...Object.fromEntries(Object.entries(f).map(([k, v]) => [`${R}/${k}.csv`, v])),
   };
@@ -388,7 +482,7 @@ describe("syncWahapedia", () => {
     expect(entry).toMatchObject({ path: "test-marines/units/unit-5-u5.md", firstSeen: "2026-11-28", errataDate: "2026-10-14" });
     const md = await readFile(docPath(dir, entry.path), "utf8");
     expect(versionFor(md)).toBe(entry.file);
-    const fileCount = Object.keys(EXPORT_FILES).length + 5; // the export, Last_update, the site map, the mission page, the Core Rules and the Rules Appendix
+    const fileCount = Object.keys(EXPORT_FILES).length + 7; // the export, Last_update, the site map, the mission page, the Core Rules, the Rules Appendix and two faction pages
     expect(site.requests.length).toBe(fileCount);
 
     // Within the day: no requests at all.
@@ -447,26 +541,29 @@ describe("syncWahapedia", () => {
     const page = { [`${R}/factions/test-marines/`]: enhancementBox("Big Sword", weaponRow("Big Sword", "Melee")) };
     const site = fakeSite(withWeapons, undefined, page);
     const res = await syncWahapedia(dir, { fetch: site.get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
-    expect(site.requests.filter((u) => u.includes("/factions/"))).toEqual([`${R}/factions/test-marines/`]);
+    expect(site.requests.filter((u) => u.includes("/factions/"))).toEqual([`${R}/factions/test-marines/`, `${R}/factions/other-folk/`]);
     const md = await readFile(docPath(dir, res.manifest.docs["wp::det::D1"]!.path), "utf8");
     expect(md).toContain("### Enhancement: Big Sword (30 pts)\nCaptain model only. This model has the following weapon:\nBig Sword: Melee, A 6, WS 2+, S 7, AP -3, D 3\n");
     expect(md).toContain("### Enhancement: Lost Blade (20 pts)\nThis model has the following weapon:\n");
-    expect(res.report.warnings).toEqual(["Wahapedia: no weapon profile found for the enhancements Lost Blade"]);
+    expect(res.report.warnings).toEqual([
+      `Wahapedia: no army rules found on ${R}/factions/test-marines/, or only part of the page (has it changed?); using the export's where it has them`,
+      "Wahapedia: no weapon profile found for the enhancements Lost Blade",
+    ]);
 
     // A faction page that can't be read is a warning; the export is still written, with the weapons read last time.
-    const down = await syncWahapedia(dir, { fetch: fakeSite(withWeapons, "2026-11-29 00:00:00").get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
+    const down = await syncWahapedia(dir, { fetch: fakeSite(withWeapons, "2026-11-29 00:00:00", pageDown).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
     expect(down.report.factions).toBe("refreshed");
-    expect(down.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons \(using the weapons read last time\): .*HTTP 404/);
+    expect(down.report.warnings.join(" ")).toMatch(/faction page \(using what was read last time\): .*HTTP 404/);
     expect(down.report.changed).toEqual([]);
     expect(await readFile(docPath(dir, down.manifest.docs["wp::det::D1"]!.path), "utf8")).toContain("Big Sword: Melee");
 
     // Without any read before, they are written without it.
     const fresh = await mkdtemp(join(tmpdir(), "wahapedia-"));
-    const none = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
-    expect(none.report.warnings.join(" ")).toMatch(/faction page for enhancement weapons: .*HTTP 404/);
+    const none = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons, undefined, pageDown).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
+    expect(none.report.warnings.join(" ")).toMatch(/faction page \(using what was read last time\): .*HTTP 404/);
     expect(await readFile(docPath(fresh, none.manifest.docs["wp::det::D1"]!.path), "utf8")).not.toContain("Big Sword: Melee");
     expect(none.manifest.exportUpdate).toBeNull(); // so the next check reads it all again, once
-    const still = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons).get, sleep, now: () => new Date("2026-11-30T03:00:00Z") });
+    const still = await syncWahapedia(fresh, { fetch: fakeSite(withWeapons, undefined, pageDown).get, sleep, now: () => new Date("2026-11-30T03:00:00Z") });
     expect(still.manifest.exportUpdate).not.toBeNull();
     still.manifest.exportUpdate = null; // pretend the export changed
     await writeFile(join(fresh, "manifest.json"), JSON.stringify(still.manifest));
@@ -474,6 +571,62 @@ describe("syncWahapedia", () => {
     expect(later.report.factions).toBe("refreshed");
     expect(await readFile(docPath(fresh, later.manifest.docs["wp::det::D1"]!.path), "utf8")).toContain("Big Sword: Melee");
     expect(later.manifest.exportUpdate).not.toBeNull();
+  });
+
+  it("reads the army rules straight away for a manifest from before they were read, and keeps them when the page can't be read", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const page = (html: string) => ({ [`${R}/factions/test-marines/`]: html });
+    const first = await syncWahapedia(dir, { fetch: fakeSite(bigExport()).get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    const path = docPath(dir, first.manifest.docs["wp::army::XX"]!.path);
+    expect(await readFile(path, "utf8")).toContain("### Oath of Testing");
+    delete first.manifest.factionReader;
+    await writeFile(join(dir, "manifest.json"), JSON.stringify(first.manifest));
+    const res = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), undefined, page(armyHtml())).get, sleep, now: () => new Date("2026-11-28T04:00:00Z") });
+    expect(res.report).toMatchObject({ factions: "refreshed", changed: ["Wahapedia: Test Marines - Army rules"], warnings: [] });
+    const text = await readFile(path, "utf8");
+    expect(text).toContain("### Test Stances\nPick one stance.");
+
+    // On that first run, a page that can't be read leaves the export's rules, and is read again the next day.
+    const late = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const old = await syncWahapedia(late, { fetch: fakeSite(bigExport()).get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    delete old.manifest.factionReader;
+    delete old.manifest.armyPages;
+    await writeFile(join(late, "manifest.json"), JSON.stringify(old.manifest));
+    const missed = await syncWahapedia(late, { fetch: fakeSite(bigExport(), undefined, pageDown).get, sleep, now: () => new Date("2026-11-28T04:00:00Z") });
+    expect(missed.manifest.armyPages).toEqual({});
+    expect(await readFile(docPath(late, missed.manifest.docs["wp::army::XX"]!.path), "utf8")).toContain("### Oath of Testing");
+    const nextDay = await syncWahapedia(late, { fetch: fakeSite(bigExport(), undefined, page(armyHtml())).get, sleep, now: () => new Date("2026-11-29T04:00:00Z") });
+    expect(nextDay.report.changed).toEqual(["Wahapedia: Test Marines - Army rules"]);
+
+    // Neither a page that can't be read nor one in a new layout takes the rules out.
+    const down = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-11-29 00:00:00", pageDown).get, sleep, now: () => new Date("2026-11-29T04:00:00Z") });
+    expect(down.report.warnings.join(" ")).toMatch(/HTTP 404/);
+    expect(await readFile(path, "utf8")).toBe(text);
+    const odd = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-01 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-01T04:00:00Z") });
+    expect(odd.report.warnings.join(" ")).toMatch(/no army rules found on .*test-marines/);
+    expect(await readFile(path, "utf8")).toBe(text);
+    // Nor does one that breaks off, which is read again the next day.
+    const half = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-05 00:00:00", page(armyHtml().slice(0, 900))).get, sleep, now: () => new Date("2026-12-05T04:00:00Z") });
+    expect(half.report.warnings.join(" ")).toMatch(/only part of the page/);
+    expect(half.manifest.exportUpdate).toBeNull();
+    expect(await readFile(path, "utf8")).toBe(text);
+
+    // They stay for as long as the export has none for the faction.
+    const lone = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const none = { ...bigExport(), Abilities: csv("id|name|legend|faction_id|description", [["C1", "Deep Strike", "", "", "Core text."]]) };
+    await syncWahapedia(lone, { fetch: fakeSite(none, undefined, page(armyHtml())).get, sleep, now: () => new Date("2026-11-28T04:00:00Z") });
+    const held = await syncWahapedia(lone, { fetch: fakeSite(none, "2026-12-29 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-29T04:00:00Z") });
+    expect(held.report.warnings.join(" ")).toMatch(/keeping the ones read before/);
+    expect(await readFile(docPath(lone, held.manifest.docs["wp::army::XX"]!.path), "utf8")).toContain("### Test Stances");
+
+    // A failure after a long time without any refresh is still the page's first.
+    expect(half.manifest.armyPages).toEqual({ XX: "2026-11-29T04:00:00.000Z" });
+
+    // After two weeks without a readable page, the export's rules are used, as they may have been corrected since.
+    const month = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-29 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-29T04:00:00Z") });
+    expect(month.report.warnings.join(" ")).toMatch(/using the export's/);
+    expect(await readFile(path, "utf8")).toContain("### Oath of Testing\nRe-roll");
+    expect(await readFile(path, "utf8")).toContain("### Test Stances"); // the export doesn't have it
   });
 
   it("keeps the weapons read before for enhancements the faction page no longer shows", async () => {

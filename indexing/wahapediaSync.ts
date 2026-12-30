@@ -7,13 +7,13 @@
 
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import type { PdfHandle } from "../workers/ingest/src/extract";
+import type { Line, PdfHandle } from "../workers/ingest/src/extract";
 import type { IndexDoc } from "../workers/ingest/src/indexer";
 import type { Cloudflare } from "./cloudflare";
 import {
-  BASE, CATEGORY, CORE_RULES_DOC, EXPORT_FILES, ROOT, RULES_APPENDIX_DOC, buildFactionDocs, coreRulesPage, enhancementKey, enhancementWeapons, exportUrl,
-  fromMarkdown, missionPages, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage, rulesAppendixPage, sha256, toMarkdown,
-  versionFor, weaponEnhancements, weaponPages, type Export, type ExportKey, type WahaDoc,
+  BASE, CATEGORY, CORE_RULES_DOC, EXPORT_FILES, ROOT, RULES_APPENDIX_DOC, armyDocId, buildFactionDocs, coreRulesPage, enhancementKey, enhancementWeapons,
+  exportUrl, factionPages, fromMarkdown, givesWeapon, isWholePage, missionPages, parseArmyRules, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage,
+  rulesAppendixPage, sha256, toMarkdown, versionFor, weaponEnhancements, type ArmyPage, type Export, type ExportKey, type WahaDoc,
 } from "./wahapedia";
 
 /** No user agent of a browser, and nothing that identifies the people using the bot. */
@@ -22,6 +22,10 @@ const USER_AGENT = "wh40k-rules-bot/1.0 (rules index; daily)";
 export const CHECK_EVERY_MS = 20 * 3600_000;
 /** Read everything again after this long even if Wahapedia says nothing changed. */
 export const FULL_REFRESH_MS = 7 * 24 * 3600_000;
+/** Raise this when we read more of the factions than before, so the next run reads them all again. 2: army rules pages, Legends. */
+export const FACTION_READER = 2;
+/** Army rules read from a page are kept this long while the page can't be read; after that the export's text is used for every rule it has. */
+export const ARMY_KEPT_MS = 14 * 24 * 3600_000;
 /** An export that yields far fewer documents than last time looks like a site change, not an update. */
 const MIN_KEPT_SHARE = 0.8;
 const MIN_FACTION_DOCS = 200;
@@ -47,13 +51,20 @@ export interface Manifest {
   coreRules: PageCheck | null;
   /** The Rules Appendix page, whose entries are only in the app (see parseRulesAppendixPage). */
   rulesAppendix?: PageCheck | null;
-  /** The export's Last_update that was read again once because some enhancements went without their weapons. */
+  /** The export's Last_update that was read again once because a faction page could not be read. */
   exportRetried?: string | null;
   /**
    * The weapons enhancements give, as last read from each faction's page (by faction id, then enhancement key; see
    * enhancementWeapons): used again when that page can't be read, so one failed request doesn't take them out.
    */
   enhancementWeapons?: Record<string, Record<string, string[]>>;
+  /**
+   * The factions whose army rules document was read from their page (without one it is the export's), by faction id:
+   * null, or since when that page can't be read.
+   */
+  armyPages?: Record<string, string | null>;
+  /** The version of our reading of the factions (FACTION_READER) that made these documents. */
+  factionReader?: number;
   checkedAt: string | null;
   docs: Record<string, ManifestDoc>;
 }
@@ -192,39 +203,61 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
 }
 
 /**
- * The weapons enhancements give, read from the pages of the factions that have such enhancements (a few pages, one
- * a second), by faction id. A page that can't be read, or an enhancement not found on its page, is a warning: those
- * enhancements are written without their weapon, as before, rather than holding back the whole export. For a page
- * that can't be read, the weapons read from it last time (`last`) are used; `retry` says one had none, so the export
- * should be read again at the next check rather than a week later.
+ * What only the factions' own pages have (one page a second): the weapons enhancements give and the army rules, by
+ * faction id. A page that can't be read, or an enhancement not found on its page, is a warning rather than holding back
+ * the whole export: for that page, the weapons read last time (`last`) and the army rules as last written are used.
+ * A faction whose page gave none for two weeks (ARMY_KEPT_MS), or never, gets the export's where it has them. `retry` says some page wasn't read, so the export should be read again at the next check rather than a week later.
  */
-async function readWeaponPages(
+async function readFactionPages(
   exp: Export, page: (url: string) => Promise<string>, report: SyncReport, last: Manifest["enhancementWeapons"] = {},
-): Promise<{ weapons: Map<string, Map<string, string[]>>; retry: boolean }> {
-  const out = new Map<string, Map<string, string[]>>();
+  lastArmy: (factionId: string) => Promise<{ rules: Line[]; errataDate: string | null; old: boolean } | null>,
+): Promise<{ weapons: Map<string, Map<string, string[]>>; armies: Map<string, ArmyPage>; retry: boolean }> {
+  const weapons = new Map<string, Map<string, string[]>>();
+  const armies = new Map<string, ArmyPage>();
+  const withWeapons = new Set(weaponEnhancements(exp).map((e) => e.faction_id ?? ""));
+  const noText = (id: string) =>
+    new Set(weaponEnhancements(exp).filter((e) => e.faction_id === id && !givesWeapon(e)).map((e) => enhancementKey(e.name ?? "")));
   let retry = false;
-  for (const { factionId, url } of weaponPages(exp)) {
+  for (const { factionId, url } of factionPages(exp)) {
     const kept = Object.hasOwn(last, factionId) ? last[factionId] : undefined;
+    let html: string | null = null;
     try {
-      // What the page no longer shows (its layout changed, say) keeps what was read before.
-      out.set(factionId, new Map([...Object.entries(kept ?? {}), ...enhancementWeapons(await page(url))]));
+      if (!url) throw new Error(`no page for the faction ${factionId} in the export`);
+      html = await page(url);
     } catch (err) {
-      if (kept) out.set(factionId, new Map(Object.entries(kept)));
+      report.warnings.push(`Wahapedia faction page (using what was read last time): ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (withWeapons.has(factionId)) {
+      // What the page no longer shows (its layout changed, say) keeps what was read before.
+      if (html !== null) weapons.set(factionId, new Map([...Object.entries(kept ?? {}), ...enhancementWeapons(html, noText(factionId))]));
+      else if (kept) weapons.set(factionId, new Map(Object.entries(kept)));
       else retry = true;
-      report.warnings.push(`Wahapedia faction page for enhancement weapons${kept ? " (using the weapons read last time)" : ""}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const rules = html === null ? null : parseArmyRules(html);
+    if (rules) {
+      armies.set(factionId, { rules });
+      continue;
+    }
+    const before = await lastArmy(factionId);
+    const exported = exp.abilities.some((a) => a.faction_id === factionId);
+    if (before) armies.set(factionId, { ...before, whole: true });
+    const expected = !!before || exported || (html !== null && !isWholePage(html));
+    if (html === null || expected) retry = true;
+    if (html !== null && expected) {
+      report.warnings.push(`Wahapedia: no army rules found on ${url}, or only part of the page (has it changed?); ${before && !before.old ? "keeping the ones read before" : "using the export's where it has them"}`);
     }
   }
   const missing = weaponEnhancements(exp)
-    .filter((e) => out.has(e.faction_id ?? "") && !out.get(e.faction_id ?? "")!.has(enhancementKey(e.name ?? "")))
+    .filter((e) => weapons.has(e.faction_id ?? "") && !weapons.get(e.faction_id ?? "")!.has(enhancementKey(e.name ?? "")))
     .map((e) => e.name);
   if (missing.length) report.warnings.push(`Wahapedia: no weapon profile found for the enhancements ${missing.join(", ")}`);
-  return { weapons: out, retry };
+  return { weapons, armies, retry };
 }
 
 /**
  * Brings the data repository up to date with Wahapedia: at most once a day, two small requests
  * say whether the export or the pages (the mission deck, the Core Rules) changed, and only then
- * are they read again (twenty-odd files, one a second). A source that fails leaves its documents
+ * are they read again (about fifty files, one a second). A source that fails leaves its documents
  * as they were.
  */
 export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Promise<{ manifest: Manifest; report: SyncReport }> {
@@ -236,8 +269,8 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
   };
   const at = now();
   const age = (iso: string | null | undefined) => (iso ? at.getTime() - Date.parse(iso) : Infinity);
-  // A manifest from before the Core Rules or the Rules Appendix were read gets them on the next run, not a day later.
-  if (!opts.force && age(m.checkedAt) < CHECK_EVERY_MS && m.coreRules && m.rulesAppendix) {
+  // A manifest from before the Core Rules, the Rules Appendix or the army rules pages were read gets them on the next run, not a day later.
+  if (!opts.force && age(m.checkedAt) < CHECK_EVERY_MS && m.coreRules && m.rulesAppendix && m.factionReader === FACTION_READER) {
     report.skipped = true;
     return { manifest: m, report };
   }
@@ -247,23 +280,31 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
   try {
     let update = parseCsv(await page(exportUrl("Last_update")))[0]?.last_update ?? null;
     if (!update) throw new Error("Last_update.csv has no date");
-    if (opts.force || update !== m.exportUpdate || age(m.exportCheckedAt) >= FULL_REFRESH_MS) {
+    if (opts.force || m.factionReader !== FACTION_READER || update !== m.exportUpdate || age(m.exportCheckedAt) >= FULL_REFRESH_MS) {
       const exp = {} as Export;
       for (const [key, file] of Object.entries(EXPORT_FILES) as [ExportKey, string][]) exp[key] = parseCsv(await page(exportUrl(file)));
-      const { weapons, retry } = await readWeaponPages(exp, page, report, m.enhancementWeapons);
-      const docs = buildFactionDocs(exp, weapons);
+      const armyPages = m.armyPages ?? {};
+      const { weapons, armies, retry } = await readFactionPages(exp, page, report, m.enhancementWeapons, async (id) => {
+        // Not for ever: a page that stays unreadable must not hold back what the export has corrected since.
+        const doc = armyPages[id] !== undefined ? m.docs[armyDocId(id)] : undefined;
+        const rules = doc && (await readFile(docPath(dataDir, doc.path), "utf8").then(fromMarkdown, () => null));
+        return rules ? { rules, errataDate: doc.errataDate, old: !!armyPages[id] && age(armyPages[id]) >= ARMY_KEPT_MS } : null;
+      });
+      const docs = buildFactionDocs(exp, weapons, armies);
       const before = Object.keys(m.docs).filter(isFaction).length;
       if (docs.length < MIN_FACTION_DOCS || docs.length < before * MIN_KEPT_SHARE) {
         throw new Error(`the export gave only ${docs.length} documents (had ${before}); keeping the old ones`);
       }
       await applyGroup(dataDir, m, isFaction, docs, today, report);
       m.enhancementWeapons = Object.fromEntries([...weapons].map(([id, w]) => [id, Object.fromEntries(w)]));
+      m.armyPages = Object.fromEntries([...armies].map(([id, a]) => [id, a.whole ? armyPages[id] ?? at.toISOString() : null]));
       report.factions = "refreshed";
-      // Some enhancements went without their weapons: read the export again at the next check (a day later), once.
-      if (retry && m.exportRetried !== update) {
+      // Some pages could not be read: read the export again at the next check (a day later), once.
+      if (retry && (m.exportRetried !== update || m.factionReader !== FACTION_READER)) {
         m.exportRetried = update;
-        update = null;
+        m.exportUpdate = update = null;
       }
+      m.factionReader = FACTION_READER;
     }
     if (update) {
       m.exportUpdate = update;
