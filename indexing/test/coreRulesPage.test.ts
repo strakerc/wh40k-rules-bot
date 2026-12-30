@@ -215,13 +215,23 @@ describe("checkCoreRules", () => {
     const old = row(cf)!.file as string;
     cf.db.prepare("INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?, ?, 'done', 1, 'now')").run(ONLINE_CORE_RULES_DOC, old);
     cf.db.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES ('a', ?, 1, 'h', 't', ?)").run(ONLINE_CORE_RULES_DOC, old);
-    await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
-    cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'pending'").run(row(cf)!.file as string);
+    const killed = async () => {
+      await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
+      cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'pending', attempts = 0, error = NULL").run(row(cf)!.file as string);
+    };
+    await killed();
+    // Even when the page can't be read next time.
+    await expect(checkCoreRules(cf.query, { fetch: site("<html></html>") })).rejects.toThrow();
+    expect(row(cf)!.file).toBe(old);
+    await killed();
     // The next run has no room for the new one, or can't finish it either: the old one is in use again.
     expect((await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), room: 0 })).report.waiting).toBe(true);
     expect(row(cf)!.file).toBe(old);
     expect(cf.db.prepare("SELECT file, status FROM index_jobs").get()).toMatchObject({ file: old, status: "done" });
-    expect((await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) })).undo).toBeDefined();
+    // A text that kills every run is given up on.
+    await killed();
+    expect(await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) })).toMatchObject({ report: { gaveUp: true }, rules: null });
+    expect(row(cf)!.file).toBe(old);
   });
 
   it("goes ahead with a page bigger than any run can hold, rather than wait for ever", async () => {

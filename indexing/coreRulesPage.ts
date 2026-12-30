@@ -334,7 +334,7 @@ interface Finished {
 const CHUNKS = "chunks:";
 
 /** Puts a finished version back in use, noting which text failed how often. False when some of its chunks are gone. */
-async function putBack(query: Query, v: Finished, chunks: number, failed: { attempts: number; file: string } | null, now: string): Promise<boolean> {
+async function putBack(query: Query, v: Finished, chunks: number, failed: { attempts: number; file: string }, now: string): Promise<boolean> {
   // They are deleted just before a newer version is done: with any gone, going on with the new one is all there is.
   const [left] = await query<{ n: number }>("SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, v.file]);
   if (!chunks || (left?.n ?? 0) < chunks) return false;
@@ -344,18 +344,20 @@ async function putBack(query: Query, v: Finished, chunks: number, failed: { atte
     `INSERT INTO index_jobs (object_id, file, status, chunks, updated_at, attempts, error) VALUES (?1, ?2, 'done', ?3, ?4, ?5, ?6)
      ON CONFLICT (object_id) DO UPDATE SET file = excluded.file, status = 'done', chunks = excluded.chunks, attempts = excluded.attempts,
        error = excluded.error, updated_at = excluded.updated_at`,
-    [ONLINE_CORE_RULES_DOC, v.file, chunks, now, failed?.attempts ?? 0, failed?.file ?? null]);
+    [ONLINE_CORE_RULES_DOC, v.file, chunks, now, failed.attempts, failed.file]);
   return true;
 }
 
-/** Puts back the version a killed run took out of use, if the one that was to replace it isn't done. */
+/** Puts back the version a killed run took out of use, if the one that was to replace it isn't done. Being killed counts as a failure. */
 async function recover(query: Query, now: string): Promise<void> {
-  const [v] = await query<Finished & { r2_key: string }>(
-    `SELECT v.file, v.last_updated, v.sha256, v.fetched_at, v.r2_key FROM document_versions v JOIN documents d ON d.object_id = v.object_id
+  const [v] = await query<Finished & { r2_key: string; next: string }>(
+    `SELECT v.file, v.last_updated, v.sha256, v.fetched_at, v.r2_key, d.file AS next FROM document_versions v JOIN documents d ON d.object_id = v.object_id
      WHERE v.object_id = ?1 AND d.removed_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM index_jobs j WHERE j.object_id = d.object_id AND j.file = d.file AND j.status = 'done')
      ORDER BY v.id DESC LIMIT 1`, [ONLINE_CORE_RULES_DOC]);
-  if (v?.r2_key.startsWith(CHUNKS)) await putBack(query, v, Number(v.r2_key.slice(CHUNKS.length)) || 0, null, now);
+  if (!v?.r2_key.startsWith(CHUNKS)) return;
+  const [chunks, failures] = v.r2_key.slice(CHUNKS.length).split(":").map(Number);
+  await putBack(query, v, chunks || 0, { attempts: (failures || 0) + 1, file: v.next }, now);
 }
 
 /** How many chunks the indexer will make of it. */
@@ -381,11 +383,11 @@ export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, ve
  * `rules` is null when there is nothing for this run to index: the run must then leave the document alone (JobScope.except).
  */
 export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number; force?: boolean } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null; undo?: Undo }> {
+  const now = (opts.now ?? new Date()).toISOString();
+  await recover(query, now); // before the page is read: the version we have is wanted most when it can't be
   const rules = await fetchCoreRules(opts.fetch);
   if (!rules) return { report: { version: null, sections: 0, changed: false, skipped: "robots.txt disallows the page" }, rules: null };
-  const now = (opts.now ?? new Date()).toISOString();
   const file = versionFor(rules);
-  await recover(query, now);
   const [prev] = await query<Finished & { removed_at: string | null; chunks: number | null; attempts: number | null; error: string | null }>(
     `SELECT d.file, d.last_updated, d.removed_at, d.sha256, d.fetched_at, j.chunks, j.attempts, j.error FROM documents d
      LEFT JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done' WHERE d.object_id = ?1`, [ONLINE_CORE_RULES_DOC]);
@@ -421,9 +423,9 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
     : undefined;
   await query("DELETE FROM document_versions WHERE object_id = ?1", [ONLINE_CORE_RULES_DOC]);
   if (prev && undo) {
-    // There is no PDF to archive, so the key's place holds how many chunks the version has.
+    // There is no PDF to archive, so the key's place holds how many chunks the version has, and how often the new text has failed.
     await query("INSERT INTO document_versions (object_id, file, last_updated, r2_key, sha256, fetched_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-      [ONLINE_CORE_RULES_DOC, prev.file, prev.last_updated, `${CHUNKS}${prev.chunks}`, prev.sha256, prev.fetched_at]);
+      [ONLINE_CORE_RULES_DOC, prev.file, prev.last_updated, `${CHUNKS}${prev.chunks}:${failures}`, prev.sha256, prev.fetched_at]);
   }
   await query(
     `INSERT INTO documents (object_id, title, slug, category, file, url, file_size, created_at, last_updated, r2_key, sha256, fetched_at, removed_at)
