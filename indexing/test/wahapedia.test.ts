@@ -110,7 +110,7 @@ describe("buildFactionDocs", () => {
 
   it("reads the Legends datasheets of the armies whose Legends are in the app, and says so", () => {
     const legends = buildFactionDocs(exportOf({ ...files, Source: files.Source!.replace("Test Marines (Warhammer Legends)", "Space Marines (Warhammer Legends)") }));
-    expect(toMarkdown(legends.find((d) => d.objectId === "wp::unit::U3")!)).toContain("This is a Warhammer Legends datasheet.");
+    expect(toMarkdown(legends.find((d) => d.objectId === "wp::unit::U3")!)).toMatch(/ - Old Squad \(Warhammer Legends\) [\s\S]*This is a Warhammer Legends datasheet\./);
   });
 
   it("says which datasheets stand for their Chaos version too", () => {
@@ -397,7 +397,15 @@ describe("parseArmyRules", () => {
   it("gives nothing when the section is gone, empty, or far longer than army rules are", () => {
     expect(parseArmyRules("<h2 id=\"Hammer-Host\" class=\"outline_header\">Hammer Host</h2>Text")).toBeNull();
     expect(parseArmyRules('<h2 id="Army-Rules" class="outline_header">Army Rules</h2>')).toBeNull();
+    expect(parseArmyRules(armyHtml().replace('id="Army-Rules"', 'id="Rules"'))).toBeNull(); // the drones alone aren't army rules
     expect(parseArmyRules(armyHtml().replace("Pick one stance.", "Line.<br>".repeat(600)))).toBeNull();
+  });
+
+  it("keeps text right under the title, single dice, and tables that aren't weapons or have their dice first", () => {
+    const html = '<h2 id="Army-Rules" class="outline_header">Army Rules</h2>If your army is red:<h3 id="Rolls">Rolls</h3>' +
+      '<div class="cruWEwrap"><div class="cruD4w"></div><div class="cruPlusw"></div></div>' +
+      '<table class="wTable"><tr><td>D6</td><td>Effect</td></tr><tr><td><img src="/x/d1.png"></td><td>Bad things</td></tr></table>';
+    expect(md(html)).toEqual(["### Army Rules", "If your army is red:", "### Rolls", "Requires 4+", "1: Effect Bad things"]);
   });
 
   it("puts the page's rules first, then the export's rules the page doesn't have", () => {
@@ -407,6 +415,8 @@ describe("parseArmyRules", () => {
     expect(army()).toContain("### Oath of Testing\nRe-roll hit rolls");
     expect(army({ rules })).toContain("### Oath of Testing\nPick one stance.");
     expect(army({ rules })).not.toContain("Re-roll hit rolls");
+    const chapter = parseArmyRules(armyHtml("Oath of Testing (Red Hands)"))!;
+    expect(army({ rules: chapter })).not.toContain("Re-roll hit rolls");
     const other = parseArmyRules(armyHtml())!;
     expect(army({ rules: other })).toMatch(/### Test Stances[\s\S]*### Oath of Testing\nRe-roll hit rolls/);
     expect(army({ rules: other, whole: true })).not.toContain("Oath of Testing");
@@ -561,6 +571,18 @@ describe("syncWahapedia", () => {
     expect(res.report).toMatchObject({ factions: "refreshed", changed: ["Wahapedia: Test Marines - Army rules"], warnings: [] });
     const text = await readFile(path, "utf8");
     expect(text).toContain("### Test Stances\nPick one stance.");
+
+    // On that first run, a page that can't be read leaves the export's rules, and is read again the next day.
+    const late = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const old = await syncWahapedia(late, { fetch: fakeSite(bigExport()).get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    delete old.manifest.factionReader;
+    delete old.manifest.armyPages;
+    await writeFile(join(late, "manifest.json"), JSON.stringify(old.manifest));
+    const missed = await syncWahapedia(late, { fetch: fakeSite(bigExport(), undefined, pageDown).get, sleep, now: () => new Date("2026-11-28T04:00:00Z") });
+    expect(missed.manifest.armyPages).toEqual([]);
+    expect(await readFile(docPath(late, missed.manifest.docs["wp::army::XX"]!.path), "utf8")).toContain("### Oath of Testing");
+    const nextDay = await syncWahapedia(late, { fetch: fakeSite(bigExport(), undefined, page(armyHtml())).get, sleep, now: () => new Date("2026-11-29T04:00:00Z") });
+    expect(nextDay.report.changed).toEqual(["Wahapedia: Test Marines - Army rules"]);
 
     // Neither a page that can't be read nor one in a new layout takes the rules out.
     const down = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-11-29 00:00:00", pageDown).get, sleep, now: () => new Date("2026-11-29T04:00:00Z") });

@@ -56,6 +56,8 @@ export interface Manifest {
    * enhancementWeapons): used again when that page can't be read, so one failed request doesn't take them out.
    */
   enhancementWeapons?: Record<string, Record<string, string[]>>;
+  /** The factions whose army rules document holds what their page has, not only the export's (see readFactionPages). */
+  armyPages?: string[];
   /** The version of our reading of the factions (FACTION_READER) that made these documents. */
   factionReader?: number;
   checkedAt: string | null;
@@ -199,7 +201,7 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
  * What only the factions' own pages have (one page a second): the weapons enhancements give and the army rules, by
  * faction id. A page that can't be read, or an enhancement not found on its page, is a warning rather than holding back
  * the whole export: for that page, the weapons read last time (`last`) and the army rules as last written are used.
- * `retry` says some had none, so the export should be read again at the next check rather than a week later.
+ * A faction whose page never gave any gets the export's. `retry` says some page wasn't read, so the export should be read again at the next check rather than a week later.
  */
 async function readFactionPages(
   exp: Export, page: (url: string) => Promise<string>, report: SyncReport, last: Manifest["enhancementWeapons"] = {},
@@ -271,7 +273,7 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       const exp = {} as Export;
       for (const [key, file] of Object.entries(EXPORT_FILES) as [ExportKey, string][]) exp[key] = parseCsv(await page(exportUrl(file)));
       const { weapons, armies, retry } = await readFactionPages(exp, page, report, m.enhancementWeapons, async (id) => {
-        const doc = m.docs[armyDocId(id)];
+        const doc = m.armyPages?.includes(id) ? m.docs[armyDocId(id)] : undefined;
         return doc ? readFile(docPath(dataDir, doc.path), "utf8").then(fromMarkdown, () => null) : null;
       });
       const docs = buildFactionDocs(exp, weapons, armies);
@@ -281,13 +283,14 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       }
       await applyGroup(dataDir, m, isFaction, docs, today, report);
       m.enhancementWeapons = Object.fromEntries([...weapons].map(([id, w]) => [id, Object.fromEntries(w)]));
+      m.armyPages = [...armies.keys()];
       report.factions = "refreshed";
-      m.factionReader = FACTION_READER;
       // Some pages could not be read: read the export again at the next check (a day later), once.
-      if (retry && m.exportRetried !== update) {
+      if (retry && (m.exportRetried !== update || m.factionReader !== FACTION_READER)) {
         m.exportRetried = update;
-        update = null;
+        m.exportUpdate = update = null;
       }
+      m.factionReader = FACTION_READER;
     }
     if (update) {
       m.exportUpdate = update;

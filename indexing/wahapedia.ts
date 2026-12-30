@@ -300,9 +300,11 @@ export function buildFactionDocs(
   for (const [fid, f] of factions) {
     const page = armies.get(fid);
     const d = new Doc();
-    const onPage = new Set((page?.rules ?? []).filter((l) => l.size === SIZE.h3).map((l) => enhancementKey(l.text)));
+    // Without what a page's heading adds to the name, such as whose rule it is: "Oaths (Red Hands)".
+    const ruleKey = (name: string) => enhancementKey(name).replace(/\s*\([^()]*\)$/, "");
+    const onPage = new Set((page?.rules ?? []).filter((l) => l.size === SIZE.h3).map((l) => ruleKey(l.text)));
     for (const a of page?.whole ? [] : shared.get(fid) ?? []) {
-      if (onPage.has(enhancementKey(a.name ?? ""))) continue;
+      if (onPage.has(ruleKey(a.name ?? ""))) continue;
       d.section(a.name ?? "");
       d.add(...htmlToLines(a.description ?? ""));
     }
@@ -423,7 +425,7 @@ export function buildFactionDocs(
     if (!d.lines.length) continue;
     docs.push({
       objectId: `wp::unit::${id}`,
-      title: `Wahapedia: ${f.name} - ${ds.name}`,
+      title: `Wahapedia: ${f.name} - ${ds.name}${LEGENDS.test(source?.name ?? "") ? " (Warhammer Legends)" : ""}`,
       url: ds.link?.startsWith(`${ROOT}/`) ? ds.link : factionUrl(ds.faction_id!),
       path: `${factionSlug(ds.faction_id!)}/units/${slugify(ds.name)}-${slugify(id)}.md`,
       lines: d.lines,
@@ -674,8 +676,9 @@ function diceWords(dice: string): string {
   const one = (part: string) => {
     const n = [...part.matchAll(/cruD(\d)w/g)].map((m) => m[1]!);
     const kind = ({ 2: "double", 3: "triple" } as Record<number, string>)[n.length];
-    if (!kind || new Set(n).size > 1) return n.join(", ");
-    return n[0] === "1" && /cruPlusw/.test(part) ? `any ${kind}` : `a ${kind} ${n[0]}${/cruPlusw/.test(part) ? "+" : ""}`;
+    const plus = /cruPlusw/.test(part) ? "+" : "";
+    if (!kind || new Set(n).size > 1) return n.map((v) => v + plus).join(", ");
+    return n[0] === "1" && plus ? `any ${kind}` : `a ${kind} ${n[0]}${plus}`;
   };
   return dice.split(/<div\b[^>]*\bcruORw\b[^>]*>/).map(one).filter(Boolean).join(" or ");
 }
@@ -684,7 +687,7 @@ function diceWords(dice: string): string {
  * Reads the army rules from a faction's page. The export leaves some out altogether (Martial Ka'tah) and loses whatever
  * the page shows as a picture, dice or a table: the Contagion Range of each battle round, the dice a Blessing of Khorne
  * needs, a drone's weapon. A rule only one Chapter or subfaction has says whose it is, as the page's logo does. Null
- * when the page has no such section, or far more in it than there should be.
+ * when the page has no army rules section, or far more in it than there should be.
  */
 export function parseArmyRules(html: string): Line[] | null {
   const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "");
@@ -697,9 +700,9 @@ export function parseArmyRules(html: string): Line[] | null {
     if (end >= 0) rest = rest.slice(0, end);
     body += rest.replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");
   }
-  if (!body) return null;
+  if (!/<h2\b[^>]*\sid="Army-Rules"/i.test(body)) return null;
   body = body
-    .replace(/<table\b[^>]*\bclass="wTable"[^>]*>[\s\S]*?<\/table>/gi, (t) => weaponLines(t).map((l) => `<br>${escapeHtml(l)}<br>`).join(""))
+    .replace(/<table\b[^>]*\bclass="wTable"[^>]*>[\s\S]*?<\/table>/gi, (t) => weaponLines(t).map((l) => `<br>${escapeHtml(l)}<br>`).join("") || t)
     .replace(/<div class="cruWEwrap">((?:\s*<div class="cru\w+">\s*<\/div>)+)\s*<\/div>/gi, (_, dice: string) => `<br>Requires ${diceWords(dice)}<br>`)
     .replace(/<div class="cruD6wrap">((?:\s*<div class="cruD\d">\s*<\/div>)+)\s*<\/div>/gi, (_, dice: string) =>
       ` (D6 result ${[...dice.matchAll(/cruD(\d)/g)].map((m) => m[1]).join(" or ")})`)
@@ -717,13 +720,11 @@ export function parseArmyRules(html: string): Line[] | null {
       const logo = /^(\w+)_logo\d*\.png$/.exec(file);
       if (logo) return `<\u0002${logo[1]}>`; // read with its heading, and no more than a tag anywhere else
       const picture = Object.hasOwn(PICTURES, file) ? PICTURES[file] : undefined;
-      return picture ? `<br>${escapeHtml(picture)}<br>` : "";
+      return picture ? `<br>${escapeHtml(picture)}<br>` : /^d[1-6]\.png$/.test(file) ? ` ${file[1]} ` : "";
     });
   const marked = markRulesBody(body, (level, attrs, inner) => {
     const whose = /<\u0002(\w+)>/.exec(inner)?.[1]?.replace(/([a-z])([A-Z])/g, "$1 $2");
     const name = tagsOut(inner.replace(/<\u0002\w+>/g, "")) + (whose ? ` (${whose})` : "");
-    // The section's own title: rules follow under their own names, except the drones', which are under it.
-    if (/\boutline_header\b/.test(attrs)) return /^drones$/i.test(name) ? `S${name}` : "X";
     return /\sid="/.test(attrs) || level === "2" ? `S${name}` : `I${name}`;
   });
 
@@ -732,8 +733,7 @@ export function parseArmyRules(html: string): Line[] | null {
   for (const raw of marked) {
     if (raw.startsWith("\u0001")) {
       const t = raw.slice(2).trim();
-      if (raw[1] === "X") section = null;
-      else if (t && raw[1] === "S") d.section((section = t));
+      if (t && raw[1] === "S") d.section((section = t));
       else if (t && section) d.section(`${section}: ${t}`);
       continue;
     }
