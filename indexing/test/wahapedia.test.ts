@@ -406,8 +406,9 @@ describe("parseArmyRules", () => {
   it("keeps text right under the title, single dice, and tables that aren't weapons or have their dice first", () => {
     const html = '<h2 id="Army-Rules" class="outline_header">Army Rules</h2>If your army is red:<h3 id="Rolls">Rolls</h3>' +
       '<div class="cruWEwrap"><div class="cruD4w"></div><div class="cruPlusw"></div></div>' +
-      '<table class="wTable"><tr><td>D6</td><td>Effect</td></tr><tr><td><img src="/x/d1.png"></td><td>Bad things</td></tr></table></html>';
-    expect(md(html)).toEqual(["### Army Rules", "If your army is red:", "### Rolls", "Requires 4+", "1: Effect Bad things"]);
+      '<table class="wTable"><tr><td>D6</td><td>Effect</td></tr><tr><td><img src="/x/d1.png"></td><td>Bad things</td></tr></table>' +
+      '<table><tr><td><img src="/x/d1.png"></td><td>Trip</td><td><img src="/x/d2.png"></td><td>Fall</td></tr></table></html>';
+    expect(md(html)).toEqual(["### Army Rules", "If your army is red:", "### Rolls", "Requires 4+", "1: Effect Bad things", "1", "Trip", "2", "Fall"]);
   });
 
   it("puts the page's rules first, then the export's rules the page doesn't have", () => {
@@ -603,6 +604,14 @@ describe("syncWahapedia", () => {
     expect(half.report.warnings.join(" ")).toMatch(/only part of the page/);
     expect(half.manifest.exportUpdate).toBeNull();
     expect(await readFile(path, "utf8")).toBe(text);
+
+    // They stay for as long as the export has none for the faction.
+    const lone = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const none = { ...bigExport(), Abilities: csv("id|name|legend|faction_id|description", [["C1", "Deep Strike", "", "", "Core text."]]) };
+    await syncWahapedia(lone, { fetch: fakeSite(none, undefined, page(armyHtml())).get, sleep, now: () => new Date("2026-11-28T04:00:00Z") });
+    const held = await syncWahapedia(lone, { fetch: fakeSite(none, "2026-12-29 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-29T04:00:00Z") });
+    expect(held.report.warnings.join(" ")).toMatch(/keeping the ones read before/);
+    expect(await readFile(docPath(lone, held.manifest.docs["wp::army::XX"]!.path), "utf8")).toContain("### Test Stances");
 
     // After two weeks without a readable page, the export's rules are used, as they may have been corrected since.
     const month = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-29 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-29T04:00:00Z") });

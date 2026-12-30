@@ -675,8 +675,8 @@ const PICTURES: Record<string, string> = {
   "plusts.png": "+ one more D6", // Channel the Warp, in the Psychic test sequence
 };
 
-/** A table row whose last cell shows, as pictures, the D6 results that pick the option in the first. */
-const OPTION_ROW = /<td\b[^>]*>((?:(?!<\/?td\b)[\s\S])*)<\/td>\s*<td\b[^>]*>((?:(?!<\/?td\b)[\s\S])*?\/d[1-6]\.png"(?:(?!<\/?td\b)[\s\S])*)<\/td>/gi;
+/** A table row of two cells: an option and, as pictures, the D6 results that pick it. */
+const OPTION_ROW = /<tr\b[^>]*>\s*<td\b[^>]*>((?:(?!<\/?td\b)[\s\S])*)<\/td>\s*<td\b[^>]*>((?:(?!<\/?td\b)[\s\S])*?\/d[1-6]\.png"(?:(?!<\/?td\b)[\s\S])*)<\/td>\s*<\/tr>/gi;
 
 /** Dice drawn side by side as words: two of a kind is "a double 4+", three "any triple" (every number is 1 or more). */
 function diceWords(dice: string): string {
@@ -732,7 +732,7 @@ export function parseArmyRules(html: string): Line[] | null {
       const n = [...dice.matchAll(/\/d([1-6])\.png"/g)].map((m) => m[1]);
       if (tagsOut(dice)) return row;
       const name = tagsOut(/<p\b[^>]*\bShowFluff\b[^>]*>([\s\S]*?)<\/p>/i.exec(option)?.[1] ?? "").replace(/(?:\.{3}|…)$/, "");
-      return `<td>D6 result ${n.join(" or ")}${name && `, ${escapeHtml(name)}`}: ${option}</td>`;
+      return `<tr><td>D6 result ${n.join(" or ")}${name && `, ${escapeHtml(name)}`}: ${option}</td></tr>`;
     })
     .replace(/(WARP CHARGE)<\/div>\s*<div\b[^>]*>\s*<div\b[^>]*>/gi, "$1 ")
     .replace(/<span class="h_number">([^<]*)<\/span>/gi, " ($1)")

@@ -24,7 +24,7 @@ export const CHECK_EVERY_MS = 20 * 3600_000;
 export const FULL_REFRESH_MS = 7 * 24 * 3600_000;
 /** Raise this when we read more of the factions than before, so the next run reads them all again. 2: army rules pages, Legends. */
 export const FACTION_READER = 2;
-/** Army rules read from a page are kept this long while the page can't be read; after that the export's are used. */
+/** Army rules read from a page are kept this long while the page can't be read; after that the export's are used, if it has any. */
 export const ARMY_KEPT_MS = 14 * 24 * 3600_000;
 /** An export that yields far fewer documents than last time looks like a site change, not an update. */
 const MIN_KEPT_SHARE = 0.8;
@@ -207,7 +207,7 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
  */
 async function readFactionPages(
   exp: Export, page: (url: string) => Promise<string>, report: SyncReport, last: Manifest["enhancementWeapons"] = {},
-  lastArmy: (factionId: string) => Promise<{ rules: Line[]; errataDate: string | null } | null>,
+  lastArmy: (factionId: string) => Promise<{ rules: Line[]; errataDate: string | null; old: boolean } | null>,
 ): Promise<{ weapons: Map<string, Map<string, string[]>>; armies: Map<string, ArmyPage>; retry: boolean }> {
   const weapons = new Map<string, Map<string, string[]>>();
   const armies = new Map<string, ArmyPage>();
@@ -235,11 +235,13 @@ async function readFactionPages(
       continue;
     }
     const before = await lastArmy(factionId);
-    if (before) armies.set(factionId, { ...before, whole: true });
-    const expected = !!before || exp.abilities.some((a) => a.faction_id === factionId);
+    const exported = exp.abilities.some((a) => a.faction_id === factionId);
+    const keep = before && !(before.old && exported);
+    if (keep) armies.set(factionId, { rules: before.rules, errataDate: before.errataDate, whole: true });
+    const expected = !!before || exported;
     if (html === null || expected) retry = true;
     if (html !== null && expected) {
-      report.warnings.push(`Wahapedia: no army rules found on ${url}, or only part of the page (has it changed?); ${before ? "keeping the ones read before" : "using the export's"}`);
+      report.warnings.push(`Wahapedia: no army rules found on ${url}, or only part of the page (has it changed?); ${keep ? "keeping the ones read before" : "using the export's"}`);
     }
   }
   const missing = weaponEnhancements(exp)
@@ -281,9 +283,9 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       const armyPages = m.armyPages ?? {};
       const { weapons, armies, retry } = await readFactionPages(exp, page, report, m.enhancementWeapons, async (id) => {
         // Not for ever: a page that stays unreadable must not hold back what the export has corrected since.
-        const doc = age(armyPages[id]) < ARMY_KEPT_MS ? m.docs[armyDocId(id)] : undefined;
+        const doc = armyPages[id] ? m.docs[armyDocId(id)] : undefined;
         const rules = doc && (await readFile(docPath(dataDir, doc.path), "utf8").then(fromMarkdown, () => null));
-        return rules ? { rules, errataDate: doc.errataDate } : null;
+        return rules ? { rules, errataDate: doc.errataDate, old: age(armyPages[id]) >= ARMY_KEPT_MS } : null;
       });
       const docs = buildFactionDocs(exp, weapons, armies);
       const before = Object.keys(m.docs).filter(isFaction).length;
