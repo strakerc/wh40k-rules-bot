@@ -137,6 +137,8 @@ describe("answers from the online Core Rules", () => {
     expect(isOutdated(note, { [DOC]: coreRulesFile("v1.7", "b".repeat(64)) })).toBe(false);
     expect(isOutdated(note, { [DOC]: coreRulesFile("v1.8", "a".repeat(64)) })).toBe(true);
     expect(isOutdated(note, {})).toBe(true);
+    const unnumbered = { doc_versions: JSON.stringify({ [DOC]: coreRulesFile(null, "a".repeat(64)) }) };
+    expect(isOutdated(unnumbered, { [DOC]: coreRulesFile(null, "b".repeat(64)) })).toBe(true);
   });
 
   it("follow section 25's own references first, then those to other rules, and no other section's", () => {

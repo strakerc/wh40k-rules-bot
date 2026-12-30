@@ -8,6 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { DEFAULT_CHUNK_OPTIONS, bodySize, chunkPages } from "../workers/ingest/src/chunk";
+import { MAX_ATTEMPTS } from "../workers/ingest/src/indexer";
 import type { Line, PageText, PdfHandle } from "../workers/ingest/src/extract";
 import type { IndexDoc } from "../workers/ingest/src/indexer";
 import { ONLINE_CORE_RULES_DOC, coreRulesFile } from "../workers/shared/coreRules";
@@ -74,10 +75,30 @@ const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
  * A table as lines that read on their own. The page marks a data table's column names with <thead>: each row becomes
  * "STRIKE FORCE: Points Total: 2000; Enhancement Limit: 4". Without one, a row's cells are joined ("Strength is EQUAL to the
  * Toughness: 4+"). A row with one cell, or with lists in it, is a box of text (a stratagem's WHEN) and stays as it was.
- * Column names that don't fit some row, and rows above them, are written out as lines, so no number loses its meaning.
+ * A merged cell counts for every row and column it covers. Column names that don't fit some row, and rows above them, are written out as lines, so no number loses its meaning.
  */
 function tableLines(table: string): string {
-  const cells = (html: string) => [...html.matchAll(/<(t[dh])\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((c) => c[2]!);
+  const covered: { html: string; rows: number }[] = []; // by column: a cell merged down over the rows to come
+  const cells = (html: string) => {
+    const out: string[] = [];
+    const fromAbove = () => {
+      for (let above = covered[out.length]; above?.rows; above = covered[out.length]) {
+        above.rows--;
+        out.push(above.html);
+      }
+    };
+    for (const [, , attrs, inner] of html.matchAll(/<(t[dh])\b([^>]*)>([\s\S]*?)<\/\1>/gi)) {
+      fromAbove();
+      const span = (name: string) => Math.min(Number(new RegExp(`\\b${name}="?(\\d+)`, "i").exec(attrs!)?.[1] ?? 1) || 1, 50);
+      const rows = span("rowspan") - 1;
+      for (let n = span("colspan"); n > 0; n--) {
+        covered[out.length] = { html: inner!, rows };
+        out.push(inner!);
+      }
+    }
+    fromAbove();
+    return out.length > 1 && out.every((c) => c === out[0]) && /\bcolspan=/i.test(html) ? [out[0]!] : out;
+  };
   const headRows = [...(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i.exec(table)?.[1] ?? "").matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((r) => cells(r[1]!).map(inline));
   const head = headRows.at(-1) ?? [];
   let fits = true;
@@ -139,7 +160,7 @@ export function parseCoreRules(html: string): CoreRules | null {
     // An FAQ or erratum: <span><div id="…">question or title</div></span><span>answer or new wording</span>.
     .replace(/<span\b[^>]*>\s*<div\b[^>]*\bid="[^"]*"[^>]*>((?:(?!<\/?div\b)[\s\S])*?)<\/div>\s*<\/span>/gi, (_, inner: string) => `\n\u0002${inline(inner)}\n\u0003`)
     .replace(/<table\b[^>]*>(?:(?!<table\b)[\s\S])*?<\/table>/gi, (t) => tableLines(t))
-    .replace(/(^|\n|>)[^\S\n]*<b\b[^>]*>([^<\n]{3,80})<\/b>[^\S\n]*(?=\n|<\/?div\b)/gi, (m, before: string, inner: string) =>
+    .replace(/(^|\n|<(?:br|\/?(?:p|div|li|ul|ol|table|td))\b[^>]*>)[^\S\n]*<b\b[^>]*>([^<\n]{3,80})<\/b>[^\S\n]*(?=\n|<\/?div\b)/gi, (m, before: string, inner: string) =>
       PART_TITLE.test(inline(inner)) ? `${before}\n\u00014${inline(inner)}\n` : m)
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<li\b[^>]*>/gi, "\n• ")
@@ -155,6 +176,7 @@ export function parseCoreRules(html: string): CoreRules | null {
   let quoted = false; // in an FAQ or errata part: a bold title there belongs to the wording it quotes
   const starts = new Set<Line>(); // the first line of each FAQ and erratum
   let answer = false; // the next text is an FAQ's answer
+  let title: string | null = null; // a bold title waiting for its text
   const setHeading = (h: string, part?: string) => {
     heading = fitHeading(h, part);
   };
@@ -167,6 +189,13 @@ export function parseCoreRules(html: string): CoreRules | null {
       heading = null;
     }
     lines.push({ text: t, size: SIZE.body });
+    title = null;
+  };
+  // Bold words with nothing under them were no title but text, such as a keyword on its own line.
+  const keepTitle = () => {
+    if (title === null) return;
+    setHeading(section);
+    add(title);
   };
 
   for (const raw of body.split("\n")) {
@@ -175,6 +204,7 @@ export function parseCoreRules(html: string): CoreRules | null {
       const t = raw.slice(2).trim();
       if (!t) continue;
       answer = false;
+      keepTitle();
       if (level === "1") {
         const chapter = /^(\d{1,2})\.\s+(.+)$/.exec(t);
         // The page's own title comes before any chapter; the universal updates come last, without a number.
@@ -188,8 +218,11 @@ export function parseCoreRules(html: string): CoreRules | null {
       }
       if (!pages.length) continue;
       if (level === "4") {
-        if (!quoted) setHeading(section, titleCase(t));
-        else add(t);
+        if (quoted) add(t);
+        else {
+          setHeading(section, titleCase(t));
+          title = t;
+        }
       } else if (PART.test(t)) {
         faq = /^faq/i.test(t);
         quoted = true;
@@ -227,6 +260,7 @@ export function parseCoreRules(html: string): CoreRules | null {
     answer = false;
   }
   if (!pages.length) return null;
+  keepTitle();
   for (const p of pages) p.lines = keepItemsWhole(p.lines, starts);
   const chars = pages.reduce((n, p) => n + p.lines.reduce((m, l) => m + l.text.length, 0), 0);
   return { version, pages, sections, chars, hash: createHash("sha256").update(JSON.stringify(pages)).digest("hex") };
@@ -251,6 +285,8 @@ export interface CoreRulesReport {
   changed: boolean;
   /** Its text is new, but today's embeddings can't hold all of it: the copy we have stays until a run that can. */
   waiting?: boolean;
+  /** Indexing this text failed MAX_ATTEMPTS times, so it is left alone until the page changes again (or FORCE). */
+  gaveUp?: boolean;
   skipped?: string;
 }
 
@@ -287,20 +323,29 @@ export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, ve
  * `undo` puts the version before back in use, for when the run couldn't finish the new one: the next run starts it again.
  * There is none when there was no finished version, or when the new one is too big for a single run to finish.
  *
+ * A text that failed MAX_ATTEMPTS times is left alone: the restored job counts its failures, with its version in `error`.
+ *
+ * `force` is for a run that indexes the document again even if its text is the same, which takes it out of use as well.
+ *
  * `rules` is null when there is nothing for this run to index: the run must then leave the document alone (JobScope.except).
  */
-export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null; undo?: () => Promise<boolean> }> {
+export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number; force?: boolean } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null; undo?: () => Promise<boolean> }> {
   const rules = await fetchCoreRules(opts.fetch);
   if (!rules) return { report: { version: null, sections: 0, changed: false, skipped: "robots.txt disallows the page" }, rules: null };
   const now = (opts.now ?? new Date()).toISOString();
   const file = versionFor(rules);
-  const [prev] = await query<{ file: string; last_updated: string | null; removed_at: string | null; sha256: string; fetched_at: string; chunks: number | null }>(
-    `SELECT d.file, d.last_updated, d.removed_at, d.sha256, d.fetched_at, j.chunks FROM documents d
+  const [prev] = await query<{ file: string; last_updated: string | null; removed_at: string | null; sha256: string; fetched_at: string; chunks: number | null; attempts: number | null; error: string | null }>(
+    `SELECT d.file, d.last_updated, d.removed_at, d.sha256, d.fetched_at, j.chunks, j.attempts, j.error FROM documents d
      LEFT JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done' WHERE d.object_id = ?1`, [ONLINE_CORE_RULES_DOC]);
   const changed = !prev || prev.file !== file || prev.removed_at !== null;
   const size = chunkCount(rules);
   const most = opts.most ?? Infinity;
-  if (prev && !prev.removed_at && prev.file !== file && Math.min(size, most) > (opts.room ?? Infinity)) {
+  const replaces = !!prev && !prev.removed_at && (prev.file !== file || !!opts.force);
+  const failures = prev?.error === file ? prev.attempts ?? 0 : 0;
+  if (replaces && failures >= MAX_ATTEMPTS && !opts.force) {
+    return { report: { version: rules.version, sections: rules.sections, changed, gaveUp: true }, rules: null };
+  }
+  if (replaces && Math.min(size, most) > (opts.room ?? Infinity)) {
     return { report: { version: rules.version, sections: rules.sections, changed, waiting: true }, rules: null };
   }
   const [release] = rules.version
@@ -310,17 +355,20 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
   const updated = !prev?.last_updated ? released
     : prev.file === file ? prev.last_updated
     : prev.last_updated >= released ? now.slice(0, 10) : released;
-  const undo = prev && !prev.removed_at && prev.file !== file && prev.chunks !== null && size <= most
+  const undo = prev && replaces && prev.chunks !== null && size <= most
     ? async () => {
       const [job] = await query<{ status: string }>("SELECT status FROM index_jobs WHERE object_id = ?1 AND file = ?2", [ONLINE_CORE_RULES_DOC, file]);
       if (job?.status === "done") return false;
-      // Its chunks are still there: they are only deleted once a newer version is done.
+      // Its chunks are deleted just before a newer version is done: with any gone, going on with the new one is all there is.
+      const [left] = await query<{ n: number }>("SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, prev.file]);
+      if ((left?.n ?? 0) < prev.chunks!) return false;
       await query("UPDATE documents SET file = ?1, last_updated = ?2, sha256 = ?3, fetched_at = ?4 WHERE object_id = ?5 AND file = ?6",
         [prev.file, prev.last_updated, prev.sha256, prev.fetched_at, ONLINE_CORE_RULES_DOC, file]);
       await query(
-        `INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?1, ?2, 'done', ?3, ?4)
-         ON CONFLICT (object_id) DO UPDATE SET file = excluded.file, status = 'done', chunks = excluded.chunks, attempts = 0, error = NULL, updated_at = excluded.updated_at`,
-        [ONLINE_CORE_RULES_DOC, prev.file, prev.chunks, now]);
+        `INSERT INTO index_jobs (object_id, file, status, chunks, updated_at, attempts, error) VALUES (?1, ?2, 'done', ?3, ?4, ?5, ?6)
+         ON CONFLICT (object_id) DO UPDATE SET file = excluded.file, status = 'done', chunks = excluded.chunks, attempts = excluded.attempts,
+           error = excluded.error, updated_at = excluded.updated_at`,
+        [ONLINE_CORE_RULES_DOC, prev.file, prev.chunks, now, failures + (job?.status === "failed" ? 1 : 0), file]);
       return true;
     }
     : undefined;
@@ -350,5 +398,5 @@ export function coreRulesLoader(rules: CoreRules | null): (doc: Pick<IndexDoc, "
 
 export function coreRulesSummary(r: CoreRulesReport): string {
   if (r.skipped) return `- Online Core Rules: skipped (${r.skipped})\n`;
-  return `- Online Core Rules: ${r.version ?? "no version shown"}, ${r.sections} sections, ${r.waiting ? "changed, waiting for a run with enough embeddings left" : r.changed ? "new or changed" : "unchanged"}\n`;
+  return `- Online Core Rules: ${r.version ?? "no version shown"}, ${r.sections} sections, ${r.gaveUp ? "changed, but indexing the new text kept failing, so the version before stays" : r.waiting ? "changed, waiting for a run with enough embeddings left" : r.changed ? "new or changed" : "unchanged"}\n`;
 }

@@ -86,9 +86,10 @@ let undoCore: (() => Promise<boolean>) | undefined;
 let core = "";
 try {
   const left = dailyCap - (await ledger.used(utcDay(new Date())).catch(() => dailyCap)); // unknown: as if none were left
-  const checked = await checkCoreRules(query, { room: Math.min(budget, left), most: Math.min(USUAL_BUDGET, dailyCap) });
+  const checked = await checkCoreRules(query, { room: Math.min(budget, left), most: Math.min(USUAL_BUDGET, dailyCap), force: force === "all" || force === ONLINE_CORE_RULES_DOC });
   coreRules = checked.rules;
   undoCore = checked.undo;
+  if (checked.report.gaveUp) warn("Gave up on the changed online Core Rules after repeated failures; the version before stays in use");
   core = coreRulesSummary(checked.report);
 } catch (err) {
   warn(`Online Core Rules check failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -103,19 +104,22 @@ const open: Parameters<typeof restDeps>[1] = async (doc) =>
   : doc.category === FP_CATEGORY && !keptWhole(doc.title) ? updatesAndFaqPages(await openPdf(doc))
   : openPdf(doc);
 
-const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category: WP_CATEGORY, only: false, ...(coreRules ? {} : { except: ONLINE_CORE_RULES_DOC }) }), {
-  chunkBudget: budget,
-  dailyCap: { ledger, cap: dailyCap },
-  force,
-  first: ONLINE_CORE_RULES_DOC,
-  log: (line) => console.log(oneLine(line)),
-});
-
-// A new version of the Core Rules that couldn't be finished: the one before goes back in use until the next run.
+let report: Awaited<ReturnType<typeof runIndexing>>;
 try {
-  if (await undoCore?.()) warn("The new online Core Rules could not be indexed in full; the version before stays in use and the next run tries again");
-} catch (err) {
-  warn(`Could not put the Core Rules' version before back: ${err instanceof Error ? err.message : String(err)}`);
+  report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category: WP_CATEGORY, only: false, ...(coreRules ? {} : { except: ONLINE_CORE_RULES_DOC }) }), {
+    chunkBudget: budget,
+    dailyCap: { ledger, cap: dailyCap },
+    force,
+    first: ONLINE_CORE_RULES_DOC,
+    log: (line) => console.log(oneLine(line)),
+  });
+} finally {
+  // A new version of the Core Rules that couldn't be finished: the one before goes back in use until the next run.
+  try {
+    if (await undoCore?.()) warn("The new online Core Rules could not be indexed in full; the version before stays in use and the next run tries again");
+  } catch (err) {
+    warn(`Could not put the Core Rules' version before back: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 // The changelog after indexing, so a version finished this run is compared this run. Text only: no embeddings, so no

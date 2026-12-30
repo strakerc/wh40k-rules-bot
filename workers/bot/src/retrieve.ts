@@ -439,6 +439,7 @@ export function pageUrl(url: string, page: number): string {
 /**
  * `current` holds live documents only, so a cited document that was removed also counts as outdated. The online Core Rules
  * only count as changed with GW's version number: they are one document, and any typo fixed there changes its text.
+ * The current text goes to Claude beside the note either way, and wins.
  */
 export function isOutdated(c: Pick<CorrectionRow, "doc_versions">, current: Record<string, string>): boolean {
   const then = JSON.parse(c.doc_versions || "{}") as Record<string, string>;

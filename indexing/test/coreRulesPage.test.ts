@@ -50,6 +50,15 @@ describe("parseCoreRules", () => {
     ]);
   });
 
+  it("keeps bold keywords in the text, and gives merged cells to every row they cover", () => {
+    const chunks = chunksOf(page(chapter("05", "05. Rolling", section("05.02", "Snack", `Select one <b>FRIENDLY</b> <b>INFANTRY</b>\nunit. It can move.\nPick:\n<b>CAVALRY</b>\n<b>MONSTER</b>\nThen go.`) +
+      section("05.03", "Sizes", `<table><tbody><tr><td rowspan="2">BIG</td><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr><tr><td colspan="3">All sizes.</td></tr></tbody></table>`))));
+    expect(chunks.map((c) => [c.heading, c.text])).toEqual([
+      ["05.02 Snack", "Select one FRIENDLY INFANTRY\nunit. It can move.\nPick:"], ["05.02 Snack", "CAVALRY"], ["05.02 Snack: Monster", "Then go."],
+      ["05.03 Sizes", "BIG: 1, 2\nBIG: 3, 4\nAll sizes."],
+    ]);
+  });
+
   it("never splits an FAQ's answer from its question", () => {
     const long = (w: string) => `${w} `.repeat(200).trim(); // about 1,000 characters each
     const faqs = chunksOf(page(chapter("05", "05. Rolling", section("05.02", "Snack Rolls", long("roll")) +
@@ -141,12 +150,14 @@ describe("checkCoreRules", () => {
     const cf = db();
     await checkCoreRules(cf.query, { fetch: site(whole()) });
     const old = row(cf)!;
-    const done = (file: string) => cf.db.prepare(`INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?1, ?2, 'done', 400, 'now')
+    const done = (file: string) => cf.db.prepare(`INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?1, ?2, 'done', 2, 'now')
       ON CONFLICT (object_id) DO UPDATE SET file = ?2, status = 'done'`).run(ONLINE_CORE_RULES_DOC, file);
     // Never finished: nothing to go back to.
     expect((await checkCoreRules(cf.query, { fetch: site(whole("cake")) })).undo).toBeUndefined();
     await checkCoreRules(cf.query, { fetch: site(whole()) });
     done(old.file as string);
+    const chunk = cf.db.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, ?, 1, 'h', 't', ?)");
+    for (const id of ["a", "b"]) chunk.run(id, ONLINE_CORE_RULES_DOC, old.file as string);
     expect((await checkCoreRules(cf.query, { fetch: site(whole()) })).undo).toBeUndefined(); // unchanged
 
     const next = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
@@ -154,12 +165,37 @@ describe("checkCoreRules", () => {
     cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'failed', attempts = 1").run(file);
     expect(await next.undo!()).toBe(true);
     expect(row(cf)!.file).toBe(old.file);
-    expect(cf.db.prepare("SELECT file, status, attempts, chunks FROM index_jobs").get()).toMatchObject({ file: old.file, status: "done", attempts: 0, chunks: 400 });
+    expect(cf.db.prepare("SELECT file, status, attempts, chunks FROM index_jobs").get()).toMatchObject({ file: old.file, status: "done", attempts: 1, chunks: 2 });
+
+    // It is tried twice more, then left alone, unless it is forced.
+    for (const attempts of [2, 3]) {
+      const retry = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
+      cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'failed', attempts = 1, error = 'x'").run(file);
+      expect(await retry.undo!()).toBe(true);
+      expect(cf.db.prepare("SELECT attempts FROM index_jobs").get()).toMatchObject({ attempts });
+    }
+    expect(await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) })).toMatchObject({ report: { gaveUp: true }, rules: null });
+    expect((await checkCoreRules(cf.query, { fetch: site(whole("pastry")) })).rules).not.toBeNull(); // another text
+    cf.db.prepare("UPDATE documents SET file = ?").run(old.file as string);
+
+    // A forced rebuild of the same text takes it out of use too.
+    expect((await checkCoreRules(cf.query, { fetch: site(whole()), force: true, room: 0 })).report.waiting).toBe(true);
+    const forced = await checkCoreRules(cf.query, { fetch: site(whole()), force: true });
+    cf.db.prepare("DELETE FROM index_jobs").run();
+    expect(await forced.undo!()).toBe(true);
+    expect(cf.db.prepare("SELECT file, status FROM index_jobs").get()).toMatchObject({ file: old.file, status: "done" });
 
     const again = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
     done(file);
     expect(await again.undo!()).toBe(false);
     expect(row(cf)!.file).toBe(file);
+    // With the old chunks already going, there is nothing to go back to.
+    cf.db.prepare("UPDATE documents SET file = ?").run(old.file as string);
+    done(old.file as string);
+    const late = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
+    cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'failed'").run(file);
+    cf.db.prepare("DELETE FROM chunks WHERE id = 'a'").run();
+    expect(await late.undo!()).toBe(false);
     // Too big for one run: it goes on where it stopped instead.
     expect((await checkCoreRules(cf.query, { fetch: site(whole("cake")), room: 10, most: 10 })).undo).toBeUndefined();
   });
