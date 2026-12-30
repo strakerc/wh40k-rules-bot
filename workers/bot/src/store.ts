@@ -146,14 +146,17 @@ export const RULES_APPENDIX_DOC = "wp::rules::rules-appendix";
  * errata merged in, section 25, the Rules Appendix's entries and the Universal Rules Updates. Once they are indexed, the
  * older copies are left out everywhere, so no answer rules from wording an erratum replaced: the Core Rules and Universal
  * Rules Updates PDFs (unless GW has reissued one since), and Wahapedia's two Core Rules documents. While the online copy
- * isn't there or is being re-indexed, they are used as before. For a statement where the document is `d`.
+ * isn't there or is being re-indexed, they are used as before, and so is the updates PDF if the online copy has no
+ * Universal Rules Updates. For a statement where the document is `d`.
  */
 export const NOT_SUPERSEDED = `NOT (
   (d.object_id IN ('${APP_ONLY_CORE_RULES_DOC}', '${RULES_APPENDIX_DOC}')
     OR (d.category = 'core-rules-and-key-downloads' AND d.object_id LIKE 'entry::%' AND d.title IN ('Core Rules', 'Universal Rules Updates')))
   AND EXISTS (SELECT 1 FROM documents o JOIN index_jobs oj ON oj.object_id = o.object_id AND oj.file = o.file AND oj.status = 'done'
     WHERE o.object_id = '${ONLINE_CORE_RULES_DOC}' AND o.removed_at IS NULL
-      AND (d.object_id NOT LIKE 'entry::%' OR COALESCE(o.last_updated, '') >= COALESCE(d.last_updated, ''))))`;
+      AND (d.object_id NOT LIKE 'entry::%' OR COALESCE(o.last_updated, '') >= COALESCE(d.last_updated, ''))
+      AND (d.title != 'Universal Rules Updates' OR EXISTS (SELECT 1 FROM chunks oc
+        WHERE oc.doc_id = o.object_id AND oc.doc_version = o.file AND oc.heading LIKE 'Universal Rules Updates%'))))`;
 
 const CHUNK_COLUMNS = `c.id, c.doc_id, c.page, c.heading, c.text, c.doc_version, d.title, d.url, d.file AS current_file, d.category,
   d.last_updated`;
@@ -364,10 +367,12 @@ export function d1Store(db: D1Database): Store {
                    AND d.title NOT LIKE '%update%' AND d.title NOT LIKE '%faq%' AND d.title NOT LIKE '%commentary%'
                    AND d.title NOT LIKE '%errata%' AND d.title NOT LIKE '%dataslate%')
                OR d.object_id IN (?1, ?2))
+             -- The online Core Rules' FAQs, errata and universal updates aren't rules to look up: they are found as updates.
+             AND NOT (d.object_id = ?3 AND (c.heading LIKE '%: FAQs' OR c.heading LIKE '%: Errata' OR c.heading LIKE 'Universal Rules Updates%'))
            ORDER BY d.object_id IN (?1, ?2) DESC, c.id
            LIMIT 2100`,
         )
-        .bind(APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC)
+        .bind(APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC, ONLINE_CORE_RULES_DOC)
         .all<HeadingRow>()
         .then((r) => r.results);
       const entry = { at: Date.now(), ttl: AMENDMENT_CACHE_MS, rows };
@@ -388,7 +393,8 @@ export function d1Store(db: D1Database): Store {
     async currentFiles(docIds) {
       if (!docIds.length) return {};
       const { results } = await db
-        .prepare(`SELECT object_id, file FROM documents WHERE object_id IN (${placeholders(docIds.length)}) AND removed_at IS NULL`)
+        .prepare(`SELECT d.object_id, d.file FROM documents d
+           WHERE d.object_id IN (${placeholders(docIds.length)}) AND d.removed_at IS NULL AND ${NOT_SUPERSEDED}`)
         .bind(...docIds)
         .all<{ object_id: string; file: string }>();
       return Object.fromEntries(results.map((r) => [r.object_id, r.file]));

@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { bodySize, chunkPages } from "../../workers/ingest/src/chunk";
 import { ONLINE_CORE_RULES_DOC } from "../../workers/shared/coreRules";
 import { updateChangelog } from "../changelog";
-import { checkCoreRules, coreRulesLoader, CORE_RULES_URL, parseCoreRules, problemWith, versionFor } from "../coreRulesPage";
+import type { JobStore } from "../deps";
+import { checkCoreRules, coreRulesLoader, CORE_RULES_URL, parseCoreRules, problemWith, versionFor, withoutCoreRules } from "../coreRulesPage";
 import { sqliteCf } from "./sqlite";
 
 const MIGRATIONS = join(import.meta.dirname, "../../migrations");
@@ -56,6 +57,24 @@ describe("parseCoreRules", () => {
     expect(text["15.08 Biscuit Watch 1CP"]).toBe("COST: 1 CP\nWHEN: Teatime.");
     expect(text["25.03 Select Basket Size"]).toBe("Pick one.\nSMALL: Points Total: 10; Limit*: 2");
     expect(text["25.04 Fill Your Basket: Select Snacks"]).toBe("Choose FRUIT first.");
+  });
+
+  it("keeps a table's column names when they don't line up with its rows, and spaces between a cell's lines", () => {
+    const table = (head: string, row: string) => chunksOf(page(chapter("01", "01. A", section("01.01", "Tables", `<table><thead>${head}</thead><tbody><tr>${row}</tr></tbody></table>`))))[0]!.text;
+    const names = "<tr><th>BASKET</th><th>Points</th></tr>";
+    expect(table(`<tr><th>Baskets</th></tr>${names}`, "<td>One<br>Two</td><td><div>5</div><div>each</div></td>")).toBe("Baskets\nOne Two: Points: 5 each");
+    expect(table(names, "<td>SMALL</td><td>10</td><td>2</td>")).toBe("BASKET | Points\nSMALL: 10, 2");
+    expect(table(names, "<td>SMALL</td><td><ul><li>Ten</li></ul></td>")).toBe("BASKET | Points\nSMALL\n• Ten");
+  });
+
+  it("keeps a heading short enough for the chunker, and a quoted title inside its erratum", () => {
+    const long = "A Very Long Rule Title That Goes On And On For Quite A While Until It Is Nearly Ninety Letters";
+    const got = chunksOf(page(chapter("01", "01. A", section("01.01", long, `first\n<b>PACKING THE BIGGEST BASKET OF THEM ALL BEFORE LUNCH</b>\nsecond`) +
+      entry("01.01.01", "Entry", "third") + part("Errata", ["01.01", "Change to:\n<b>NEW TITLE</b>\nNew wording."]))));
+    expect(got.map((c) => c.text)).toEqual(["first", "second", "third", "01.01\nChange to:\nNEW TITLE\nNew wording."]);
+    expect(got.every((c) => c.heading!.length <= 90)).toBe(true);
+    expect(got[1]!.heading).toMatch(/^01\.01 A Very.*…: Packing the Biggest Basket of Them All Before Lunch$/);
+    expect(got[3]!.heading).toMatch(/^01\.01 A Very.*…: Errata$/);
   });
 
   it("doesn't take a page without chapters, or with too few, for the Core Rules", () => {
@@ -111,12 +130,15 @@ describe("checkCoreRules", () => {
     expect(row(cf)!.file).toBe(file);
   });
 
-  it("opens the version on record for the indexer, reading the page again when this run's check failed", async () => {
+  it("opens the version on record for the indexer, and sits out a run that couldn't read the page", async () => {
     const rules = parseCoreRules(whole())!;
-    const pdf = await coreRulesLoader(null, site(whole()))({ file: versionFor(rules) });
+    const pdf = await coreRulesLoader(rules)({ file: versionFor(rules) });
     expect(pdf.numPages).toBe(25);
     expect((await pdf.page(25)).page).toBe(25);
     await expect(coreRulesLoader(rules)({ file: "gw-core-rules-old" })).rejects.toThrow("changed since");
+    const rows = [{ objectId: ONLINE_CORE_RULES_DOC }, { objectId: "entry::x::english" }];
+    const jobs = withoutCoreRules({ planRows: async () => rows } as unknown as JobStore);
+    expect(await jobs.planRows()).toEqual([rows[1]]);
   });
 
   it("isn't reported as changes by the changelog", async () => {

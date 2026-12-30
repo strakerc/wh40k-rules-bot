@@ -9,7 +9,7 @@ import { checkCommunity, communitySummary, restCommunityStore } from "./communit
 import { changelogSummary, updateChangelog } from "./changelog";
 import { articlesSummary, checkUpdateArticles } from "./updateArticles";
 import { checkUpdateLog, logSummary } from "./updateLog";
-import { checkCoreRules, coreRulesLoader, coreRulesSummary, type CoreRules } from "./coreRulesPage";
+import { checkCoreRules, coreRulesLoader, coreRulesSummary, withoutCoreRules, type CoreRules } from "./coreRulesPage";
 import { ONLINE_CORE_RULES_DOC } from "../workers/shared/coreRules";
 import { checkOfficialPoints, pointsSummary } from "./officialPoints";
 import { dailyCapFrom, restLedger } from "./embeddingBudget";
@@ -91,7 +91,8 @@ const open: Parameters<typeof restDeps>[1] = async (doc) =>
   : doc.category === FP_CATEGORY && !keptWhole(doc.title) ? updatesAndFaqPages(await openPdf(doc))
   : openPdf(doc);
 
-const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category: WP_CATEGORY, only: false }), {
+const jobs = restJobStore(cf, { category: WP_CATEGORY, only: false });
+const report = await runIndexing(restDeps(cf, open), coreRules ? jobs : withoutCoreRules(jobs), {
   chunkBudget: budget,
   dailyCap: { ledger: restLedger(cf), cap: dailyCap },
   force,

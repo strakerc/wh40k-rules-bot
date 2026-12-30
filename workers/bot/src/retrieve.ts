@@ -464,13 +464,16 @@ export async function retrieve(question: string, search: Search, store: Store, g
         return null;
       })
     : Promise.resolve(null);
-  const closestHits = ruleHits.slice(0, RULES_TOP_K);
+  // Read first: a hit on a copy no longer in use isn't found, so its place goes to the next one.
+  const live = new Map((await store.getChunks(ruleHits.map((h) => h.id))).map((c) => [c.id, c]));
+  const liveHits = ruleHits.filter((h) => live.has(h.id)).slice(0, RULES_LIVE_K);
+  const closestHits = liveHits.slice(0, RULES_TOP_K);
   const [pairings, named, core] = await Promise.all([
     missionPairings(text, store),
     namedCoreRules(text, headings, closestHits.map((h) => h.id), store),
     closestCoreRules(vector, headings, closestHits, search, store),
   ]);
-  const chunks = await rulesWithAmendments(ruleHits, store, named, await headings.catch(() => []), core);
+  const chunks = await rulesWithAmendments(liveHits.map((h) => live.get(h.id)!), store, named, await headings.catch(() => []), core);
   // Changes first, so an overview reads them before the rules they changed; then every source is numbered S1, S2….
   const changelog = await changes;
   // The pairings' own chunks too, for the answer to cite.
@@ -577,17 +580,15 @@ function capCoreAmendments(candidates: ChunkRow[], had = 0): ChunkRow[] {
 }
 
 /**
- * The closest RULES_TOP_K chunks (and the Core Rules sections the question names), the sections the found section 25
+ * `all` is the search's hits, closest first. The closest RULES_TOP_K chunks (and the Core Rules sections the question names), the sections the found section 25
  * rules refer to (`headings`, see linkedSectionIds), then the rules updates and FAQs that may change them: amendments among the lower
  * vector hits first, then ones that name a rule or section the found text is about. Without this, a question about a
  * stratagem finds the stratagem and misses the faction pack line that rewrote it.
  */
 export async function rulesWithAmendments(
-  hits: { id: string; score: number }[], store: Store, named: ChunkRow[] = [],
+  all: ChunkRow[], store: Store, named: ChunkRow[] = [],
   headings: { id: string; heading: string; doc_id: string }[] = [], core: ChunkRow[] = [],
 ): Promise<ChunkRow[]> {
-  const order = new Map(hits.map((h, i) => [h.id, i]));
-  const all = (await store.getChunks(hits.map((h) => h.id))).sort((a, b) => order.get(a.id)! - order.get(b.id)!).slice(0, RULES_LIVE_K);
   const closest = all.slice(0, RULES_TOP_K);
   // Rules the question names, and the Core Rules closest to it among themselves (closestCoreRules), count as found too:
   // their neighbours, sections and updates are looked up like the rest.
@@ -621,9 +622,10 @@ export async function rulesWithAmendments(
     const baseDocs = new Set(official.map((c) => c.doc_id));
     // Mostly by how many of the rule's names it mentions; then the rule's own document (a faction's own updates),
     // then the Core Rules' and universal updates. One more name matched outweighs both bonuses together.
-    // The online Core Rules' FAQs get neither: some of the Core Rules are among the sources of every question.
+    // Some of the Core Rules are among the sources of nearly every question, so the online ones' updates don't get the
+    // document's bonus, and their FAQs and errata neither.
     const score = (c: ChunkRow) =>
-      termMatches(c, terms) * 4 + (isCoreAmendment(c) ? 0 : (baseDocs.has(c.doc_id) ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0));
+      termMatches(c, terms) * 4 + (isCoreAmendment(c) ? 0 : (baseDocs.has(c.doc_id) && c.doc_id !== ONLINE_CORE_RULES_DOC ? 2 : 0) + (c.category === "core-rules-and-key-downloads" ? 1 : 0));
     // And only those of the sections found: one that only mentions a rule's name is about another section.
     const sections = new Set([...top, ...sectionRules, ...linked].flatMap((c) => sectionNumber(entrySection(c.heading)) ?? []));
     const about = (c: ChunkRow) => !isCoreAmendment(c) || sections.has(sectionNumber(cleanHeading(c.heading))!);

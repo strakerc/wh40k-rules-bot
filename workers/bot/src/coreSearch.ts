@@ -22,10 +22,10 @@ export const CORE_SCORE_MARGIN = 0.1;
 
 /**
  * Ids read from the index per question at most; the rest are read by the next questions. A new isolate's first question
- * reads the Core Rules' few hundred vectors: about 20 calls of 20, four at a time (cloudflareSearch), well inside the
+ * reads the Core Rules' few hundred vectors: about 20 calls of 20 (25 at most), four at a time (cloudflareSearch), well inside the
  * free plan's 1,000 calls to Cloudflare services, and small beside the answer's own wait on Claude.
  */
-const MAX_LOOKUP_IDS = 400;
+const MAX_LOOKUP_IDS = 500;
 
 /** How long an id the index didn't have (its document not embedded yet) is left alone before it is read again. */
 const ABSENT_RETRY_MS = 10 * 60_000;

@@ -12,6 +12,7 @@ import type { IndexDoc } from "../workers/ingest/src/indexer";
 import { ONLINE_CORE_RULES_DOC } from "../workers/shared/coreRules";
 import { titleCase } from "../workers/shared/heading";
 import { MAX_RESPONSE_BYTES, USER_AGENT, cappedText, robotsAllows } from "./community";
+import type { JobStore } from "./deps";
 import { decode } from "./rapidIngress";
 import { SITE } from "./updateLog";
 
@@ -43,7 +44,7 @@ export interface CoreRules {
   hash: string;
 }
 
-const inline = (html: string) => decode(html.replace(/<[^>]*>/g, "")).replace(/[\s\u00a0]+/g, " ").trim();
+const inline = (html: string) => decode(html.replace(/<(?:br|\/?(?:p|div|li|ul|ol|table|tr|t[dh]))\b[^>]*>/gi, " ").replace(/<[^>]*>/g, "")).replace(/[\s\u00a0]+/g, " ").trim();
 
 /** "24.18 - [IGNORES COVER]" → "24.18 [Ignores Cover]". An entry with no title of its own takes its section's. */
 function sectionHeading(t: string, parent: string): string {
@@ -57,23 +58,42 @@ const ENTRY = /^\d{2}\.\d{2}\.\d{2}(?:\s|$)/;
 const PART_TITLE = /^[^a-z]*[A-Z]{3}[^a-z]*$/;
 const PART = /^(?:faqs?|errata)$/i;
 
+/** Most characters the chunker takes for a heading (chunk.ts isHeading). */
+const MAX_HEADING = 90;
+/** A heading the chunker will take: a long section's title is cut, not the part's name after it ("…: FAQs"). */
+function fitHeading(section: string, part = ""): string {
+  const cut = (t: string, max: number) => (t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t);
+  if (!part) return cut(section, MAX_HEADING);
+  const rest = `: ${cut(part, MAX_HEADING - 2 - Math.min(section.length, 24))}`;
+  return `${cut(section, MAX_HEADING - rest.length)}${rest}`;
+}
+
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /**
  * A table as lines that read on their own. The page marks a data table's column names with <thead>: each row becomes
  * "STRIKE FORCE: Points Total: 2000; Enhancement Limit: 4". Without one, a row's cells are joined ("Strength is EQUAL to the
  * Toughness: 4+"). A row with one cell, or with lists in it, is a box of text (a stratagem's WHEN) and stays as it was.
+ * Column names that don't fit some row, and rows above them, are written out as lines, so no number loses its meaning.
  */
 function tableLines(table: string): string {
   const cells = (html: string) => [...html.matchAll(/<(t[dh])\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((c) => c[2]!);
-  const head = cells(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i.exec(table)?.[1] ?? "").map(inline);
-  return table.replace(/<thead\b[\s\S]*?<\/thead>/gi, "").replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (_, row: string) => {
+  const headRows = [...(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i.exec(table)?.[1] ?? "").matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((r) => cells(r[1]!).map(inline));
+  const head = headRows.at(-1) ?? [];
+  let fits = true;
+  const rows = table.replace(/<thead\b[\s\S]*?<\/thead>/gi, "").replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (_, row: string) => {
     const raw = cells(row);
-    if (raw.length < 2 || raw.some((c) => /<(?:li|div)\b/i.test(c))) return `\n${row}\n`;
+    if (raw.length !== head.length) fits = false;
+    if (raw.length < 2 || raw.some((c) => /<li\b/i.test(c))) {
+      fits = false;
+      return `\n${row}\n`;
+    }
     const values = raw.map(inline);
     const named = head.length === values.length ? values.map((v, i) => (i && head[i] ? `${head[i]}: ${v}` : v)) : values;
     return `\n${escapeHtml(`${named[0]}: ${named.slice(1).join(head.length === values.length ? "; " : ", ")}`)}\n`;
   });
+  const lead = (fits ? headRows.slice(0, -1) : headRows).map((r) => r.filter(Boolean).join(" | ")).filter(Boolean);
+  return `${lead.map((l) => `\n${escapeHtml(l)}`).join("")}\n${rows}`;
 }
 
 /** Reads the page into chapters. Null when it has no chapters at all; see problemWith for a page that has too little. */
@@ -105,9 +125,10 @@ export function parseCoreRules(html: string): CoreRules | null {
   let section = ""; // the heading in force: a numbered one, a chapter's name or an unnumbered rule's
   let parent = ""; // the section an appendix entry belongs to: "05.02 Wound Rolls" for 05.02.01
   let faq = false;
+  let quoted = false; // in an FAQ or errata part: a bold title there belongs to the wording it quotes
   let answer = false; // the next text is an FAQ's answer
-  const setHeading = (h: string) => {
-    heading = h;
+  const setHeading = (h: string, part?: string) => {
+    heading = fitHeading(h, part);
   };
   const add = (t: string) => {
     if (heading) {
@@ -133,21 +154,22 @@ export function parseCoreRules(html: string): CoreRules | null {
         lines = [];
         pages.push({ page: chapter ? Number(chapter[1]) : pages.at(-1)!.page + 1, lines });
         section = parent = chapter ? chapter[2]! : t;
-        faq = false;
+        faq = quoted = false;
         setHeading(section);
         continue;
       }
       if (!pages.length) continue;
       if (level === "4") {
-        if (!faq) setHeading(`${section}: ${titleCase(t)}`);
+        if (!quoted) setHeading(section, titleCase(t));
         else add(t);
       } else if (PART.test(t)) {
         faq = /^faq/i.test(t);
+        quoted = true;
         // A section's FAQs and errata come after all of its appendix entries, and are about the section.
-        setHeading(`${parent}: ${faq ? "FAQs" : "Errata"}`);
+        setHeading(parent, faq ? "FAQs" : "Errata");
       } else {
         const h = sectionHeading(t, parent);
-        faq = false;
+        faq = quoted = false;
         if (NUMBERED.test(h)) {
           sections++;
           section = h;
@@ -156,7 +178,8 @@ export function parseCoreRules(html: string): CoreRules | null {
           // The universal updates' rules keep that name, which says what they are; a chapter's name is repeated over its opening.
           section = parent = /^universal rules updates/i.test(parent) ? `Universal Rules Updates: ${t}` : t;
         }
-        setHeading(section);
+        const [name, rule] = /^(Universal Rules Updates): (.+)$/.exec(section)?.slice(1) ?? [section];
+        setHeading(name!, rule);
       }
       continue;
     }
@@ -242,11 +265,17 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
   return { report: { version: rules.version, sections: rules.sections, changed: !prev || prev.file !== file || prev.removed_at !== null }, rules };
 }
 
-/** Opens the document for the indexer: this run's copy, else a fresh one, and only if it is the version on record. */
-export function coreRulesLoader(checked: CoreRules | null, f?: Fetch): (doc: Pick<IndexDoc, "file">) => Promise<PdfHandle> {
-  let rules = checked;
+/**
+ * Leaves the document out of a run that couldn't read the page. Trying it anyway would count failed attempts, and after a
+ * few of those a version is given up on for good, though the page itself is fine again.
+ */
+export function withoutCoreRules(jobs: JobStore): JobStore {
+  return { ...jobs, planRows: async () => (await jobs.planRows()).filter((r) => r.objectId !== ONLINE_CORE_RULES_DOC) };
+}
+
+/** Opens the document for the indexer: the copy this run read, and only if it is the version on record. */
+export function coreRulesLoader(rules: CoreRules | null): (doc: Pick<IndexDoc, "file">) => Promise<PdfHandle> {
   return async (doc) => {
-    rules ??= await fetchCoreRules(f);
     if (!rules || versionFor(rules) !== doc.file) throw new Error("The online Core Rules changed since they were last checked; they are picked up after the next check");
     const { pages } = rules;
     return {

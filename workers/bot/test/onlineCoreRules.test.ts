@@ -33,6 +33,7 @@ describe("the older copies", () => {
     const job = (status: string) => raw.prepare(`INSERT INTO index_jobs (object_id, file, status, updated_at) VALUES (?, 'v', ?, 'now')
       ON CONFLICT (object_id) DO UPDATE SET status = excluded.status`).run(DOC, status);
     const ids = [PDF, UPDATES, PACK, APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC, DOC];
+    raw.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, ?, 26, 'Universal Rules Updates: Sharing', 'x', 'v')").run(`${DOC}:v:26:0`, DOC);
     const store = d1Store(d1);
     const got = async () => (await store.getChunks(ids.map((d) => `${d}:v:1:0`))).map((c) => c.doc_id).sort();
     return { raw, job, ids, store, got };
@@ -48,8 +49,35 @@ describe("the older copies", () => {
     expect(await got()).toEqual([PACK, DOC].sort());
     // Both scans were cached a moment ago, from documents that are still there but no longer used.
     expect((await store.coreRuleHeadings()).map((h) => h.doc_id)).toEqual([DOC]);
-    expect((await store.amendmentCandidates()).map((c) => c.doc_id).sort()).toEqual([PACK, DOC].sort());
+    expect(new Set((await store.amendmentCandidates()).map((c) => c.doc_id))).toEqual(new Set([PACK, DOC]));
+    // A member's note based on one of them is outdated now.
+    expect(await store.currentFiles([PDF, DOC])).toEqual({ [DOC]: "v" });
     expect((await store.chunksOnPages([`${PDF}:v:1:`]))).toEqual([]);
+  });
+
+  it("keep the Universal Rules Updates PDF when the online copy has none", async () => {
+    const { raw, job, got } = setup();
+    job("done");
+    raw.exec("DELETE FROM chunks WHERE heading LIKE 'Universal Rules Updates%'");
+    expect(await got()).toEqual([UPDATES, PACK, DOC].sort());
+  });
+
+  it("don't list the online FAQs, errata and universal updates as rules to look up", async () => {
+    const { raw, job, store } = setup();
+    for (const [n, h] of ["24.18 Rule: FAQs", "24.18 Rule: Errata", "24.19 Other"].entries()) {
+      raw.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, ?, 24, ?, 'x', 'v')").run(`${DOC}:v:24:${n}`, DOC, h);
+    }
+    job("done");
+    expect((await store.coreRuleHeadings()).map((h) => h.heading).sort()).toEqual(["24.18 Rule", "24.19 Other"]);
+  });
+
+  it("don't take places from live rules when the search still finds them", async () => {
+    const store = new MemoryStore();
+    const rows = Array.from({ length: 12 }, (_, i) => chunk(`pack:v:${i}:0`, { doc_id: "pack", title: "Orks", category: "faction-packs", heading: `Rule ${i}` }));
+    for (const c of rows) store.chunks.set(c.id, c);
+    const search = new FakeSearch();
+    search.ruleHits = [...Array.from({ length: 5 }, (_, i) => ({ id: `old:v:1:${i}`, score: 0.95 })), ...rows.map((c, i) => ({ id: c.id, score: 0.9 - i / 100 }))];
+    expect((await retrieve("q", search, store)).sources.map((s) => s.chunkId)).toEqual(rows.slice(0, 10).map((c) => c.id));
   });
 
   it("come back when the online copy is withdrawn or re-indexed, and a PDF when GW reissues it", async () => {
@@ -85,9 +113,11 @@ describe("answers from the online Core Rules", () => {
   it("bring the errata and FAQs of the sections found, a couple at most, and none that only mention a rule", async () => {
     expect(classifyChunk(errata)).toBe("rules-update");
     const faqs = [1, 2, 3].map((n) => online(24, 20 + n, "24.18 [Ignores Crumbs]: FAQs", `Q: Question ${n}?\nA: No.`));
+    const universal = [1, 2, 3, 4].map((n) => online(26, n, `Universal Rules Updates: Update ${n}`, "Rules like Ignores Crumbs cost 1 less."));
     const other = online(3, 2, "03.02 Eating: FAQs", "Q: Does Ignores Crumbs apply?\nA: No.");
     const pack = chunk("pack:v:9:0", { doc_id: "pack", title: "Faction Pack: Orks", category: "faction-packs", heading: "Rules updates", text: "Change to: this unit has Ignores Crumbs." });
-    const got = (await run("crumbs?", [rule.id], [rule, errata, ...faqs, other, pack])).map((s) => s.chunkId);
+    const own = chunk("pack:v:8:0", { doc_id: "pack", title: "Faction Pack: Orks", category: "faction-packs", heading: "Tidy Eaters" });
+    const got = (await run("crumbs?", [rule.id, own.id], [rule, own, errata, ...faqs, ...universal, other, pack])).map((s) => s.chunkId);
     expect(got).toContain(pack.id);
     expect(got).not.toContain(other.id);
     expect(got.filter((id) => [errata, ...faqs].some((c) => c.id === id))).toHaveLength(MAX_CORE_AMENDMENTS);
