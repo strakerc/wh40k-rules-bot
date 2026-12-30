@@ -235,6 +235,10 @@ export function parseCoreRules(html: string): CoreRules | null {
           sections++;
           section = h;
           if (!ENTRY.test(h)) parent = h;
+        } else if (NUMBERED.test(parent)) {
+          section = parent;
+          setHeading(parent, t); // a part of the numbered section it is in
+          continue;
         } else {
           // The universal updates' rules keep that name, which says what they are; a chapter's name is repeated over its opening.
           section = parent = /^universal rules updates/i.test(parent) ? `Universal Rules Updates: ${t}` : t;
@@ -291,6 +295,8 @@ export interface CoreRulesReport {
 }
 
 type Fetch = typeof fetch;
+/** True when it put the version before back. `remove` deletes chunks and their vectors. */
+export type Undo = (remove: (ids: string[]) => Promise<void>) => Promise<boolean>;
 
 /** Reads the page, politely and only from the rules site. Null when robots.txt says no. */
 export async function fetchCoreRules(f: Fetch = fetch): Promise<CoreRules | null> {
@@ -321,6 +327,7 @@ export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, ve
  * when that isn't known, or when we already had a text of that version: GW corrects the page without a new number too.
  *
  * `undo` puts the version before back in use, for when the run couldn't finish the new one: the next run starts it again.
+ * It also clears away what was indexed of the new one (`remove`), which would take live rules' places in a search.
  * There is none when there was no finished version, or when the new one is too big for a single run to finish.
  *
  * A text that failed MAX_ATTEMPTS times is left alone: the restored job counts its failures, with its version in `error`.
@@ -329,7 +336,7 @@ export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, ve
  *
  * `rules` is null when there is nothing for this run to index: the run must then leave the document alone (JobScope.except).
  */
-export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number; force?: boolean } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null; undo?: () => Promise<boolean> }> {
+export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number; force?: boolean } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null; undo?: Undo }> {
   const rules = await fetchCoreRules(opts.fetch);
   if (!rules) return { report: { version: null, sections: 0, changed: false, skipped: "robots.txt disallows the page" }, rules: null };
   const now = (opts.now ?? new Date()).toISOString();
@@ -356,7 +363,7 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
     : prev.file === file ? prev.last_updated
     : prev.last_updated >= released ? now.slice(0, 10) : released;
   const undo = prev && replaces && prev.chunks !== null && size <= most
-    ? async () => {
+    ? async (remove: (ids: string[]) => Promise<void>) => {
       const [job] = await query<{ status: string }>("SELECT status FROM index_jobs WHERE object_id = ?1 AND file = ?2", [ONLINE_CORE_RULES_DOC, file]);
       if (job?.status === "done") return false;
       // Its chunks are deleted just before a newer version is done: with any gone, going on with the new one is all there is.
@@ -369,6 +376,10 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
          ON CONFLICT (object_id) DO UPDATE SET file = excluded.file, status = 'done', chunks = excluded.chunks, attempts = excluded.attempts,
            error = excluded.error, updated_at = excluded.updated_at`,
         [ONLINE_CORE_RULES_DOC, prev.file, prev.chunks, now, failures + (job?.status === "failed" ? 1 : 0), file]);
+      if (file !== prev.file) {
+        const rows = await query<{ id: string }>("SELECT id FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, file]);
+        if (rows.length) await remove(rows.map((r) => r.id));
+      }
       return true;
     }
     : undefined;

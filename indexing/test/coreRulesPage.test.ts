@@ -59,6 +59,11 @@ describe("parseCoreRules", () => {
     ]);
   });
 
+  it("keeps an unnumbered heading inside the numbered section it is in", () => {
+    const chunks = chunksOf(page(chapter("05", "05. Rolling", section("05.02", "Snack", `${"Eat it. ".repeat(20)}<h3>Example</h3>Like so.`) + part("FAQs", ["Is soup?", "No."]))));
+    expect(chunks.map((c) => c.heading)).toEqual(["05.02 Snack", "05.02 Snack: Example", "05.02 Snack: FAQs"]);
+  });
+
   it("never splits an FAQ's answer from its question", () => {
     const long = (w: string) => `${w} `.repeat(200).trim(); // about 1,000 characters each
     const faqs = chunksOf(page(chapter("05", "05. Rolling", section("05.02", "Snack Rolls", long("roll")) +
@@ -152,6 +157,8 @@ describe("checkCoreRules", () => {
     const old = row(cf)!;
     const done = (file: string) => cf.db.prepare(`INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?1, ?2, 'done', 2, 'now')
       ON CONFLICT (object_id) DO UPDATE SET file = ?2, status = 'done'`).run(ONLINE_CORE_RULES_DOC, file);
+    const removed: string[][] = [];
+    const remove = async (ids: string[]) => void removed.push(ids);
     // Never finished: nothing to go back to.
     expect((await checkCoreRules(cf.query, { fetch: site(whole("cake")) })).undo).toBeUndefined();
     await checkCoreRules(cf.query, { fetch: site(whole()) });
@@ -163,7 +170,9 @@ describe("checkCoreRules", () => {
     const next = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
     const file = row(cf)!.file as string;
     cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'failed', attempts = 1").run(file);
-    expect(await next.undo!()).toBe(true);
+    chunk.run("new", ONLINE_CORE_RULES_DOC, file);
+    expect(await next.undo!(remove)).toBe(true);
+    expect(removed).toEqual([["new"]]); // none of the old version's
     expect(row(cf)!.file).toBe(old.file);
     expect(cf.db.prepare("SELECT file, status, attempts, chunks FROM index_jobs").get()).toMatchObject({ file: old.file, status: "done", attempts: 1, chunks: 2 });
 
@@ -171,7 +180,7 @@ describe("checkCoreRules", () => {
     for (const attempts of [2, 3]) {
       const retry = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
       cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'failed', attempts = 1, error = 'x'").run(file);
-      expect(await retry.undo!()).toBe(true);
+      expect(await retry.undo!(remove)).toBe(true);
       expect(cf.db.prepare("SELECT attempts FROM index_jobs").get()).toMatchObject({ attempts });
     }
     expect(await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) })).toMatchObject({ report: { gaveUp: true }, rules: null });
@@ -182,12 +191,12 @@ describe("checkCoreRules", () => {
     expect((await checkCoreRules(cf.query, { fetch: site(whole()), force: true, room: 0 })).report.waiting).toBe(true);
     const forced = await checkCoreRules(cf.query, { fetch: site(whole()), force: true });
     cf.db.prepare("DELETE FROM index_jobs").run();
-    expect(await forced.undo!()).toBe(true);
+    expect(await forced.undo!(remove)).toBe(true);
     expect(cf.db.prepare("SELECT file, status FROM index_jobs").get()).toMatchObject({ file: old.file, status: "done" });
 
     const again = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
     done(file);
-    expect(await again.undo!()).toBe(false);
+    expect(await again.undo!(remove)).toBe(false);
     expect(row(cf)!.file).toBe(file);
     // With the old chunks already going, there is nothing to go back to.
     cf.db.prepare("UPDATE documents SET file = ?").run(old.file as string);
@@ -195,7 +204,7 @@ describe("checkCoreRules", () => {
     const late = await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
     cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'failed'").run(file);
     cf.db.prepare("DELETE FROM chunks WHERE id = 'a'").run();
-    expect(await late.undo!()).toBe(false);
+    expect(await late.undo!(remove)).toBe(false);
     // Too big for one run: it goes on where it stopped instead.
     expect((await checkCoreRules(cf.query, { fetch: site(whole("cake")), room: 10, most: 10 })).undo).toBeUndefined();
   });
