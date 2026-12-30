@@ -12,7 +12,7 @@ import type { IndexDoc } from "../workers/ingest/src/indexer";
 import type { Cloudflare } from "./cloudflare";
 import {
   BASE, CATEGORY, CORE_RULES_DOC, EXPORT_FILES, ROOT, RULES_APPENDIX_DOC, armyDocId, buildFactionDocs, coreRulesPage, enhancementKey, enhancementWeapons,
-  exportUrl, factionPages, fromMarkdown, givesWeapon, missionPages, parseArmyRules, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage,
+  exportUrl, factionPages, fromMarkdown, givesWeapon, isWholePage, missionPages, parseArmyRules, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage,
   rulesAppendixPage, sha256, toMarkdown, versionFor, weaponEnhancements, type ArmyPage, type Export, type ExportKey, type WahaDoc,
 } from "./wahapedia";
 
@@ -58,8 +58,11 @@ export interface Manifest {
    * enhancementWeapons): used again when that page can't be read, so one failed request doesn't take them out.
    */
   enhancementWeapons?: Record<string, Record<string, string[]>>;
-  /** When each faction's army rules were last read from its page, by faction id; without one they are the export's. */
-  armyPages?: Record<string, string>;
+  /**
+   * The factions whose army rules document was read from their page (without one it is the export's), by faction id:
+   * null, or since when that page can't be read.
+   */
+  armyPages?: Record<string, string | null>;
   /** The version of our reading of the factions (FACTION_READER) that made these documents. */
   factionReader?: number;
   checkedAt: string | null;
@@ -219,6 +222,7 @@ async function readFactionPages(
     const kept = Object.hasOwn(last, factionId) ? last[factionId] : undefined;
     let html: string | null = null;
     try {
+      if (!url) throw new Error(`no page for the faction ${factionId} in the export`);
       html = await page(url);
     } catch (err) {
       report.warnings.push(`Wahapedia faction page (using what was read last time): ${err instanceof Error ? err.message : String(err)}`);
@@ -238,7 +242,7 @@ async function readFactionPages(
     const exported = exp.abilities.some((a) => a.faction_id === factionId);
     const keep = before && !(before.old && exported);
     if (keep) armies.set(factionId, { rules: before.rules, errataDate: before.errataDate, whole: true });
-    const expected = !!before || exported;
+    const expected = !!before || exported || (html !== null && !isWholePage(html));
     if (html === null || expected) retry = true;
     if (html !== null && expected) {
       report.warnings.push(`Wahapedia: no army rules found on ${url}, or only part of the page (has it changed?); ${keep ? "keeping the ones read before" : "using the export's"}`);
@@ -283,9 +287,9 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       const armyPages = m.armyPages ?? {};
       const { weapons, armies, retry } = await readFactionPages(exp, page, report, m.enhancementWeapons, async (id) => {
         // Not for ever: a page that stays unreadable must not hold back what the export has corrected since.
-        const doc = armyPages[id] ? m.docs[armyDocId(id)] : undefined;
+        const doc = armyPages[id] !== undefined ? m.docs[armyDocId(id)] : undefined;
         const rules = doc && (await readFile(docPath(dataDir, doc.path), "utf8").then(fromMarkdown, () => null));
-        return rules ? { rules, errataDate: doc.errataDate, old: age(armyPages[id]) >= ARMY_KEPT_MS } : null;
+        return rules ? { rules, errataDate: doc.errataDate, old: !!armyPages[id] && age(armyPages[id]) >= ARMY_KEPT_MS } : null;
       });
       const docs = buildFactionDocs(exp, weapons, armies);
       const before = Object.keys(m.docs).filter(isFaction).length;
@@ -294,7 +298,7 @@ export async function syncWahapedia(dataDir: string, opts: SyncOptions = {}): Pr
       }
       await applyGroup(dataDir, m, isFaction, docs, today, report);
       m.enhancementWeapons = Object.fromEntries([...weapons].map(([id, w]) => [id, Object.fromEntries(w)]));
-      m.armyPages = Object.fromEntries([...armies].map(([id, a]) => [id, a.whole ? armyPages[id]! : at.toISOString()]));
+      m.armyPages = Object.fromEntries([...armies].map(([id, a]) => [id, a.whole ? armyPages[id] ?? at.toISOString() : null]));
       report.factions = "refreshed";
       // Some pages could not be read: read the export again at the next check (a day later), once.
       if (retry && (m.exportRetried !== update || m.factionReader !== FACTION_READER)) {

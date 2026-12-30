@@ -255,10 +255,10 @@ const ruleNames = (rules: Line[]) => new Set(rules.filter((l) => l.size === SIZE
   .flatMap((name) => [name, name.replace(/(?:\s*\([^()]*\))+$/, "")]));
 export const armyDocId = (factionId: string) => `wp::army::${factionId}`;
 
-/** Every faction's own page, by faction id: only pages on Wahapedia's 11th edition faction pages. */
-export function factionPages(exp: Pick<Export, "factions">): { factionId: string; url: string }[] {
+/** Every faction's own page, by faction id: only a page on Wahapedia's 11th edition faction pages, null for any other link. */
+export function factionPages(exp: Pick<Export, "factions">): { factionId: string; url: string | null }[] {
   const page = new RegExp(`^${ROOT.replace(/\./g, "\\.")}/factions/[a-z0-9-]+/?$`);
-  return exp.factions.filter((f) => f.id && f.name && page.test(f.link ?? "")).map((f) => ({ factionId: f.id!, url: f.link!.replace(/\/?$/, "/") }));
+  return exp.factions.filter((f) => f.id && f.name).map((f) => ({ factionId: f.id!, url: page.test(f.link ?? "") ? f.link!.replace(/\/?$/, "/") : null }));
 }
 
 /** Battle formats we don't index: their detachments and stratagems only apply in that format. */
@@ -690,6 +690,9 @@ function diceWords(dice: string): string {
   return dice.split(/<div\b[^>]*\bcruORw\b[^>]*>/).map(one).filter(Boolean).join(" or ");
 }
 
+/** Whether a page came through to its end. */
+export const isWholePage = (html: string) => /<\/html>/i.test(html);
+
 /** A weapon table as lines: its weapons, then any other row's text (a rule printed in the table). Not a weapon table: as it is. */
 function weaponTable(table: string): string {
   const weapons = weaponLines(table);
@@ -707,7 +710,7 @@ function weaponTable(table: string): string {
  * when the page is cut off, has no army rules section, or has far more or less in it than there should be.
  */
 export function parseArmyRules(html: string): Line[] | null {
-  if (!/<\/html>/i.test(html)) return null;
+  if (!isWholePage(html)) return null;
   const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "")
     // Ads and navigation, whose own headings would end a section early.
     .replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");

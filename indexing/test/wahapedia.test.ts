@@ -358,7 +358,7 @@ describe("enhancementWeapons", () => {
       ])),
     };
     expect(weaponEnhancements(exp).map((e) => e.name)).toEqual(["Big Sword", "Orb", "Odd Orb"]);
-    expect(factionPages(exp)).toEqual([{ factionId: "XX", url: `${R}/factions/test-marines/` }, { factionId: "ZZ", url: `${R}/factions/none/` }]);
+    expect(factionPages(exp)).toEqual([{ factionId: "XX", url: `${R}/factions/test-marines/` }, { factionId: "YY", url: null }, { factionId: "ZZ", url: `${R}/factions/none/` }]);
   });
 });
 
@@ -447,7 +447,7 @@ function fakeSite(f: Record<string, string>, update = "2026-11-23 01:43:36", pag
     [`${R}/the-rules/core-rules/`]: coreHtml,
     [`${R}/the-rules/rules-appendix/`]: appendixHtml,
     [`${R}/factions/test-marines/`]: '<h2 id="Army-Rules" class="outline_header">Army Rules</h2><h3 id="Oath">Oath of Testing</h3>Re-roll hit rolls against one target.<br>Pick it each turn.<br>One only.</html>',
-    [`${R}/factions/other-folk/`]: "<p>No army rules</p>",
+    [`${R}/factions/other-folk/`]: "<p>No army rules</p></html>",
     ...pages,
     ...Object.fromEntries(Object.entries(f).map(([k, v]) => [`${R}/${k}.csv`, v])),
   };
@@ -612,6 +612,9 @@ describe("syncWahapedia", () => {
     const held = await syncWahapedia(lone, { fetch: fakeSite(none, "2026-12-29 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-29T04:00:00Z") });
     expect(held.report.warnings.join(" ")).toMatch(/keeping the ones read before/);
     expect(await readFile(docPath(lone, held.manifest.docs["wp::army::XX"]!.path), "utf8")).toContain("### Test Stances");
+
+    // A failure after a long time without any refresh is still the page's first.
+    expect(half.manifest.armyPages).toEqual({ XX: "2026-11-29T04:00:00.000Z" });
 
     // After two weeks without a readable page, the export's rules are used, as they may have been corrected since.
     const month = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-29 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-29T04:00:00Z") });
