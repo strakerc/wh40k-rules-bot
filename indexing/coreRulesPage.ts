@@ -7,7 +7,7 @@
 // goes to D1 only: never into this repo, its logs or an error message.
 
 import { createHash } from "node:crypto";
-import { bodySize, chunkPages } from "../workers/ingest/src/chunk";
+import { DEFAULT_CHUNK_OPTIONS, bodySize, chunkPages } from "../workers/ingest/src/chunk";
 import type { Line, PageText, PdfHandle } from "../workers/ingest/src/extract";
 import type { IndexDoc } from "../workers/ingest/src/indexer";
 import { ONLINE_CORE_RULES_DOC } from "../workers/shared/coreRules";
@@ -96,6 +96,33 @@ function tableLines(table: string): string {
   return `${lead.map((l) => `\n${escapeHtml(l)}`).join("")}\n${rows}`;
 }
 
+/**
+ * Keeps each FAQ and erratum in one chunk, so an answer is never found without its question: where the chunker would
+ * split one, its heading is written again in front of it. `starts` holds the first line of each.
+ */
+function keepItemsWhole(lines: Line[], starts: Set<Line>): Line[] {
+  const out: Line[] = [];
+  let heading: Line | null = null;
+  let used = 0; // characters under the heading so far, counted as the chunker does
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.size === SIZE.heading) {
+      heading = line;
+      used = 0;
+    } else if (starts.has(line) && used && heading) {
+      let size = 0;
+      for (let j = i; j < lines.length && lines[j]!.size !== SIZE.heading && (j === i || !starts.has(lines[j]!)); j++) size += lines[j]!.text.length + 1;
+      if (used + size > DEFAULT_CHUNK_OPTIONS.maxChars) {
+        out.push({ ...heading });
+        used = 0;
+      }
+    }
+    if (line.size !== SIZE.heading) used += line.text.length + 1;
+    out.push(line);
+  }
+  return out;
+}
+
 /** Reads the page into chapters. Null when it has no chapters at all; see problemWith for a page that has too little. */
 export function parseCoreRules(html: string): CoreRules | null {
   const start = html.search(/<main\b/i);
@@ -126,6 +153,7 @@ export function parseCoreRules(html: string): CoreRules | null {
   let parent = ""; // the section an appendix entry belongs to: "05.02 Wound Rolls" for 05.02.01
   let faq = false;
   let quoted = false; // in an FAQ or errata part: a bold title there belongs to the wording it quotes
+  const starts = new Set<Line>(); // the first line of each FAQ and erratum
   let answer = false; // the next text is an FAQ's answer
   const setHeading = (h: string, part?: string) => {
     heading = fitHeading(h, part);
@@ -187,7 +215,10 @@ export function parseCoreRules(html: string): CoreRules | null {
     if (raw.startsWith("\u0002")) {
       const t = raw.slice(1).trim();
       answer = faq;
-      if (t) add(faq ? `Q: ${t}` : t);
+      if (t) {
+        add(faq ? `Q: ${t}` : t);
+        starts.add(lines.at(-1)!);
+      }
       continue;
     }
     const t = inline(raw.replace("\u0003", ""));
@@ -196,6 +227,7 @@ export function parseCoreRules(html: string): CoreRules | null {
     answer = false;
   }
   if (!pages.length) return null;
+  for (const p of pages) p.lines = keepItemsWhole(p.lines, starts);
   const chars = pages.reduce((n, p) => n + p.lines.reduce((m, l) => m + l.text.length, 0), 0);
   return { version, pages, sections, chars, hash: createHash("sha256").update(JSON.stringify(pages)).digest("hex") };
 }
@@ -248,12 +280,13 @@ export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, ve
 /**
  * Checks the page and records it as a document, for the indexer to pick up when its text is new. Recording a new version
  * takes the one before out of use, so with one in place it waits for a run with `room` (chunks left to embed) for all of
- * it. Its date is the day GW released the rules version it shows (from the update log), or the day we first saw the text
+ * it. A page bigger than `most`, all that any run can have, would wait for ever: that one goes ahead, over several runs.
+ * Its date is the day GW released the rules version it shows (from the update log), or the day we first saw the text
  * when that isn't known, or when we already had a text of that version: GW corrects the page without a new number too.
  *
  * `rules` is null when there is nothing for this run to index: the run must then leave the document alone (JobScope.except).
  */
-export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null }> {
+export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: Date; room?: number; most?: number } = {}): Promise<{ report: CoreRulesReport; rules: CoreRules | null }> {
   const rules = await fetchCoreRules(opts.fetch);
   if (!rules) return { report: { version: null, sections: 0, changed: false, skipped: "robots.txt disallows the page" }, rules: null };
   const now = (opts.now ?? new Date()).toISOString();
@@ -261,7 +294,7 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
   const [prev] = await query<{ file: string; last_updated: string | null; removed_at: string | null }>(
     "SELECT file, last_updated, removed_at FROM documents WHERE object_id = ?1", [ONLINE_CORE_RULES_DOC]);
   const changed = !prev || prev.file !== file || prev.removed_at !== null;
-  if (prev && !prev.removed_at && prev.file !== file && chunkCount(rules) > (opts.room ?? Infinity)) {
+  if (prev && !prev.removed_at && prev.file !== file && Math.min(chunkCount(rules), opts.most ?? Infinity) > (opts.room ?? Infinity)) {
     return { report: { version: rules.version, sections: rules.sections, changed, waiting: true }, rules: null };
   }
   const [release] = rules.version

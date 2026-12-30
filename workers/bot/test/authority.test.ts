@@ -63,6 +63,10 @@ describe("classifyChunk", () => {
 });
 
 describe("ruleTerms", () => {
+  it("takes the rule's name from its online FAQs and errata", () => {
+    expect(ruleTerms(["24.18 [Ignores Crumbs]: Errata", "05.02 Snack Rolls: FAQs"])).toEqual(["24.18", "Ignores Crumbs", "05.02", "Snack Rolls"]);
+  });
+
   it("turns found headings into rule names and section numbers to search updates for", () => {
     expect(ruleTerms(["STINKING MIRE 1CP", "NORMAL FIGHT 12.05", "LANCET OF THE WORLDSORE UPGRADE"])).toEqual([
       "STINKING MIRE", "12.05", "NORMAL FIGHT", "LANCET OF THE WORLDSORE",

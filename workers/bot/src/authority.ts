@@ -92,6 +92,8 @@ export function ruleTerms(headings: (string | null)[]): string[] {
     if (!raw) continue;
     // PDF extraction leaves control characters and replacement marks where spaces and bullets were.
     let h = raw.replace(/[\u0000-\u001f\u007f\ufffd]+/g, " ").replace(LEGENDS_HEADING, " ");
+    // The online Core Rules put a section's FAQs and errata under its own name.
+    h = h.replace(/: (?:FAQs|Errata)\s*$/i, "");
     for (const m of h.matchAll(/\b\d{2}\.\d{2}\b/g)) add(m[0]);
     h = h.replace(/\b\d{2}\.\d{2}\b/g, " ").replace(/\b\d+\s*CP\b/gi, " ").replace(/\bUPGRADE\b/gi, " ");
     for (const part of h.split(HEADING_SEPARATORS)) add(part.replace(/^[\d\s.:–-]+|[\s.:–-]+$/g, ""));

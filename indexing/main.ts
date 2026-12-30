@@ -22,7 +22,8 @@ function required(name: string): string {
   return v;
 }
 
-const budget = Number(process.env.CHUNK_BUDGET || "850");
+const USUAL_BUDGET = 850;
+const budget = Number(process.env.CHUNK_BUDGET || USUAL_BUDGET);
 if (!Number.isSafeInteger(budget) || budget <= 0) throw new Error("CHUNK_BUDGET must be a positive whole number");
 // Shared with the other indexing workflow: both together stay under Workers AI's free daily allowance.
 const dailyCap = dailyCapFrom(process.env.DAILY_CHUNK_CAP);
@@ -71,13 +72,20 @@ else try {
   warn(`Community articles check failed: ${err instanceof Error ? err.message : String(err)}`);
 }
 const query = <Row>(sql: string, params?: unknown[]) => cf.query<Row>(sql, params);
+// Games Workshop's update log, before the Core Rules: it says when the version they show was released.
+let updateLog = "";
+try {
+  updateLog = logSummary(await checkUpdateLog(query, { log: (line) => console.log(oneLine(line)) }));
+} catch (err) {
+  warn(`Official update log check failed: ${err instanceof Error ? err.message : String(err)}`);
+}
 // Games Workshop's online Core Rules, which have the errata the PDF lacks. A failure keeps the copy indexed before.
 const ledger = restLedger(cf);
 let coreRules: CoreRules | null = null;
 let core = "";
 try {
   const left = dailyCap - (await ledger.used(utcDay(new Date())).catch(() => dailyCap)); // unknown: as if none were left
-  const checked = await checkCoreRules(query, { room: Math.min(budget, left) });
+  const checked = await checkCoreRules(query, { room: Math.min(budget, left), most: Math.min(USUAL_BUDGET, dailyCap) });
   coreRules = checked.rules;
   core = coreRulesSummary(checked.report);
 } catch (err) {
@@ -97,6 +105,7 @@ const report = await runIndexing(restDeps(cf, open), restJobStore(cf, { category
   chunkBudget: budget,
   dailyCap: { ledger, cap: dailyCap },
   force,
+  first: ONLINE_CORE_RULES_DOC,
   log: (line) => console.log(oneLine(line)),
 });
 
@@ -108,11 +117,7 @@ try {
 } catch (err) {
   warn(`Changelog failed: ${err instanceof Error ? err.message : String(err)}`);
 }
-try {
-  changelog += logSummary(await checkUpdateLog(query, { log: (line) => console.log(oneLine(line)) }));
-} catch (err) {
-  warn(`Official update log check failed: ${err instanceof Error ? err.message : String(err)}`);
-}
+changelog += updateLog;
 try {
   const r = await checkOfficialPoints(query, { log: (line) => console.log(oneLine(line)) });
   changelog += pointsSummary(r);

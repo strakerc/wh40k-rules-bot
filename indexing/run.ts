@@ -15,6 +15,8 @@ export interface RunOptions {
   /** The cap shared by every indexing job in a UTC day; each embedding batch is reserved against it first. */
   dailyCap: DailyCap;
   force?: string;
+  /** A document to work on before any other: one whose old copy is already out of use, so nothing may use its budget. */
+  first?: string;
   index?: IndexOptions;
   log?: (line: string) => void;
 }
@@ -66,7 +68,9 @@ export async function runIndexing(deps: Omit<IndexDeps, "enqueue">, jobs: JobSto
 
   const titles = await jobs.titles();
   const title = (id: string) => titles.get(id) ?? id;
-  const actions = planIndexing(await jobs.planRows());
+  const planned = planIndexing(await jobs.planRows());
+  const isFirst = (a: (typeof planned)[number]) => (a.kind === "give-up" ? a.objectId : a.msg.objectId) === opts.first;
+  const actions = [...planned.filter(isFirst), ...planned.filter((a) => !isFirst(a))];
   log(`${actions.length} document(s) to work on`);
 
   const queued: { next: IndexMessage | null } = { next: null };

@@ -50,6 +50,14 @@ describe("parseCoreRules", () => {
     ]);
   });
 
+  it("never splits an FAQ's answer from its question", () => {
+    const long = (w: string) => `${w} `.repeat(200).trim(); // about 1,000 characters each
+    const faqs = chunksOf(page(chapter("05", "05. Rolling", section("05.02", "Snack Rolls", long("roll")) +
+      part("FAQs", ["Is a crumb a snack?", long("yes")], ["Is soup?", long("nope")], ["Is tea?", "No."])))).filter((c) => /FAQs$/.test(c.heading!));
+    expect(faqs.map((c) => c.heading)).toEqual(["05.02 Snack Rolls: FAQs", "05.02 Snack Rolls: FAQs"]);
+    expect(faqs.map((c) => c.text.match(/^[QA]: \w+ \w+/gm))).toEqual([["Q: Is a", "A: yes yes"], ["Q: Is soup", "A: nope nope", "Q: Is tea"]]);
+  });
+
   it("writes tables, lists, FAQs and keywords as lines that read on their own", () => {
     const text = Object.fromEntries(chunksOf(small).map((c) => [c.heading, c.text]));
     expect(text["05.02 Snack Rolls"]).toBe("Roll for each snack:\nUnmodified 1: FAILS\nSnack is BIGGER & tastier: 3+");
@@ -127,6 +135,13 @@ describe("checkCoreRules", () => {
     await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), now: new Date("2027-01-10T00:00:00Z") });
     await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), now: new Date("2027-01-11T00:00:00Z") });
     expect(row(cf)).toMatchObject({ last_updated: "2027-01-10" });
+  });
+
+  it("goes ahead with a page bigger than any run can hold, rather than wait for ever", async () => {
+    const cf = db();
+    await checkCoreRules(cf.query, { fetch: site(whole()) });
+    expect((await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), room: 9, most: 10 })).report.waiting).toBe(true);
+    expect((await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), room: 10, most: 10 })).rules).not.toBeNull();
   });
 
   it("keeps the copy in use until a run can embed all of the new one", async () => {
