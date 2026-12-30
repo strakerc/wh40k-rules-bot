@@ -24,7 +24,7 @@ export const CHECK_EVERY_MS = 20 * 3600_000;
 export const FULL_REFRESH_MS = 7 * 24 * 3600_000;
 /** Raise this when we read more of the factions than before, so the next run reads them all again. 2: army rules pages, Legends. */
 export const FACTION_READER = 2;
-/** Army rules read from a page are kept this long while the page can't be read; after that the export's are used, if it has any. */
+/** Army rules read from a page are kept this long while the page can't be read; after that the export's text is used for every rule it has. */
 export const ARMY_KEPT_MS = 14 * 24 * 3600_000;
 /** An export that yields far fewer documents than last time looks like a site change, not an update. */
 const MIN_KEPT_SHARE = 0.8;
@@ -206,7 +206,7 @@ async function applyGroup(dataDir: string, m: Manifest, inGroup: (id: string) =>
  * What only the factions' own pages have (one page a second): the weapons enhancements give and the army rules, by
  * faction id. A page that can't be read, or an enhancement not found on its page, is a warning rather than holding back
  * the whole export: for that page, the weapons read last time (`last`) and the army rules as last written are used.
- * A faction whose page gave none for two weeks (ARMY_KEPT_MS), or never, gets the export's. `retry` says some page wasn't read, so the export should be read again at the next check rather than a week later.
+ * A faction whose page gave none for two weeks (ARMY_KEPT_MS), or never, gets the export's where it has them. `retry` says some page wasn't read, so the export should be read again at the next check rather than a week later.
  */
 async function readFactionPages(
   exp: Export, page: (url: string) => Promise<string>, report: SyncReport, last: Manifest["enhancementWeapons"] = {},
@@ -240,12 +240,11 @@ async function readFactionPages(
     }
     const before = await lastArmy(factionId);
     const exported = exp.abilities.some((a) => a.faction_id === factionId);
-    const keep = before && !(before.old && exported);
-    if (keep) armies.set(factionId, { rules: before.rules, errataDate: before.errataDate, whole: true });
+    if (before) armies.set(factionId, { ...before, whole: true });
     const expected = !!before || exported || (html !== null && !isWholePage(html));
     if (html === null || expected) retry = true;
     if (html !== null && expected) {
-      report.warnings.push(`Wahapedia: no army rules found on ${url}, or only part of the page (has it changed?); ${keep ? "keeping the ones read before" : "using the export's"}`);
+      report.warnings.push(`Wahapedia: no army rules found on ${url}, or only part of the page (has it changed?); ${before && !before.old ? "keeping the ones read before" : "using the export's where it has them"}`);
     }
   }
   const missing = weaponEnhancements(exp)

@@ -243,16 +243,29 @@ export function enhancementWeapons(html: string, whole: ReadonlySet<string> = ne
 
 /**
  * A faction's army rules: `whole` when they are the document as it was last written, for a page that can't be read, with
- * the errata date it had then.
+ * the errata date it had then. Once they are `old` too, the export's text is used for every rule it has.
  */
 export interface ArmyPage {
   rules: Line[];
   errataDate?: string | null;
   whole?: boolean;
+  old?: boolean;
 }
-/** The rules under their own headings, as keys: also without what the page adds to a name ("Oaths (Red Hands)" is "Oaths"). */
-const ruleNames = (rules: Line[]) => new Set(rules.filter((l) => l.size === SIZE.h3).map((l) => enhancementKey(l.text))
-  .flatMap((name) => [name, name.replace(/(?:\s*\([^()]*\))+$/, "")]));
+/**
+ * The names an army rule's heading can stand for, as keys: also without what the page adds to a name ("Oaths (Red Hands)"
+ * is "Oaths"), and either part of "Oaths: Vows".
+ */
+const ruleNames = (heading: string) => [heading, ...heading.split(": ")].map(enhancementKey)
+  .flatMap((name) => [name, name.replace(/(?:\s*\([^()]*\))+$/, "")]);
+
+/** Army rules without the sections named, by key. */
+function withoutRules(rules: Line[], names: ReadonlySet<string>): Line[] {
+  let drop = false;
+  return rules.filter((l) => {
+    if (l.size === SIZE.h3) drop = ruleNames(l.text).some((n) => names.has(n));
+    return !drop;
+  });
+}
 export const armyDocId = (factionId: string) => `wp::army::${factionId}`;
 
 /** Every faction's own page, by faction id: only a page on Wahapedia's 11th edition faction pages, null for any other link. */
@@ -307,15 +320,19 @@ export function buildFactionDocs(
   for (const [fid, f] of factions) {
     const page = armies.get(fid);
     const d = new Doc();
-    const onPage = ruleNames(page?.rules ?? []);
-    for (const a of page?.whole ? [] : shared.get(fid) ?? []) {
+    const rows = shared.get(fid) ?? [];
+    const rules = page?.old
+      ? withoutRules(page.rules, new Set(rows.filter((a) => htmlToLines(a.description ?? "").length).map((a) => enhancementKey(a.name ?? ""))))
+      : page?.rules ?? [];
+    const onPage = new Set(rules.filter((l) => l.size === SIZE.h3).flatMap((l) => ruleNames(l.text)));
+    for (const a of page?.whole && !page.old ? [] : rows) {
       if (onPage.has(enhancementKey(a.name ?? ""))) continue;
       d.section(a.name ?? "");
       d.add(...htmlToLines(a.description ?? ""));
     }
-    const lines = [...(page?.rules ?? []), ...d.lines];
+    const lines = [...rules, ...d.lines];
     if (!lines.length) continue;
-    docs.push({ objectId: armyDocId(fid), title: `Wahapedia: ${f.name} - Army rules`, url: factionUrl(fid), path: `${factionSlug(fid)}/army-rules.md`, lines, errataDate: (page?.whole ? page.errataDate : factionErrata.get(fid)) ?? null });
+    docs.push({ objectId: armyDocId(fid), title: `Wahapedia: ${f.name} - Army rules`, url: factionUrl(fid), path: `${factionSlug(fid)}/army-rules.md`, lines, errataDate: (page?.whole && !page.old ? page.errataDate : factionErrata.get(fid)) ?? null });
   }
 
   // Detachments.
@@ -339,7 +356,11 @@ export function buildFactionDocs(
       const cost = e.cost ? ` (${e.cost} pts)` : "";
       d.section(`${e.upgrade === "true" ? "Upgrade" : "Enhancement"}: ${e.name}${cost}`);
       d.add(...htmlToLines(e.support_leader ?? ""), ...htmlToLines(e.description ?? ""));
-      if (givesWeapon(e) || hasNoText(e)) d.add(...(weapons.get(e.faction_id ?? "")?.get(enhancementKey(e.name ?? "")) ?? []));
+      if (givesWeapon(e) || hasNoText(e)) {
+        // Not the text above the table again, read for another enhancement of the same name (see enhancementWeapons).
+        const text = htmlToLines(e.description ?? "");
+        d.add(...(weapons.get(e.faction_id ?? "")?.get(enhancementKey(e.name ?? "")) ?? []).filter((l) => !text.includes(l)));
+      }
     }
     for (const s of stratagems.get(det.id) ?? []) {
       if (SKIPPED_TYPES.test(s.type ?? "")) continue;
@@ -746,7 +767,7 @@ export function parseArmyRules(html: string): Line[] | null {
       return picture ? `<br>${escapeHtml(picture)}<br>` : /^d[1-6]\.png$/.test(file) ? ` ${file[1]} ` : "";
     });
   const marked = markRulesBody(body, (level, attrs, inner) => {
-    const whose = /<\u0002(\w+)>/.exec(inner)?.[1]?.replace(/([a-z])([A-Z])/g, "$1 $2");
+    const whose = [...inner.matchAll(/<\u0002(\w+)>/g)].map((m) => m[1]!.replace(/([a-z])([A-Z])/g, "$1 $2")).join(", ");
     const name = tagsOut(inner.replace(/<\u0002\w+>/g, "")) + (whose ? ` (${whose})` : "");
     return /\sid="/.test(attrs) || level === "2" ? `S${name}` : `I${name}`;
   });

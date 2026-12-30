@@ -371,7 +371,7 @@ const armyHtml = (first = "Test Stances") => `<h2 id="Books" class="outline_head
   <div class="stratName_CS">GLOOM<div class="cruD6wrap"><div class="cruD2"></div></div></div><div class="stratName_CS">DARK<div class="cruD6wrap">N/A</div></div>
   <!--noindex--><h2 class="outline_header">Ad</h2><!--/noindex--><img src="/wh40k10ed/img/ContagionRange2.png"><img src="/x/ArrowRight.png">
   <div class="faqErrataSpoiler"><h3>FAQ</h3><span class="FaqErrataToggleText">Show</span><table><tr><td class="faq_Q">Q:</td><td>Twice?</td></tr><tr><td class="faq_A">A:</td><td>No.</td></tr></table></div>
-  <h3 id="Oaths" class="padHeader"><img src="/x/img/RedHands_logo3.png">Oaths</h3>
+  <h3 id="Oaths" class="padHeader"><img src="/x/img/RedHands_logo3.png"><img src="/x/img/BlueFists_logo3.png">Oaths</h3>
   <table><tr><td><b>Vow</b></td><td><b>D6</b></td></tr><tr><td><p class="ShowFluff legend2">We go up...</p>Hold a hill.</td><td><b><img src="/x/d1.png">&nbsp;<img src="/x/d2.png"></b></td></tr></table>
   <div class="str11Name">QUICK MOVE<span class="h_number">18.07</span></div><div class="str11Text">Set up.</div>
   <h2 id="Hammer-Host" class="outline_header">Hammer Host</h2><h3 id="Hammer-Blow">Hammer Blow</h3>Not an army rule.
@@ -389,7 +389,7 @@ describe("parseArmyRules", () => {
       "LOW STANCE", "Requires a double 6", "+1 to duck.",
       "GLOOM (D6 result 2)", "DARK", '2nd battle round: Contagion Range is 6"',
       "### Test Stances: FAQ", "Q: Twice?", "A: No.",
-      "### Oaths (Red Hands)", "Vow D6", "D6 result 1 or 2, We go up: Hold a hill.", "QUICK MOVE (18.07)", "Set up.",
+      "### Oaths (Red Hands, Blue Fists)", "Vow D6", "D6 result 1 or 2, We go up: Hold a hill.", "QUICK MOVE (18.07)", "Set up.",
       "### Drones", "Place a token.", "ZAP DRONE", 'Zapper: Range 20", A 6, BS 2+, S 7, AP -3, D 3', "Zap: on a 1, ouch.", "Twice.",
     ]);
   });
@@ -413,7 +413,7 @@ describe("parseArmyRules", () => {
 
   it("puts the page's rules first, then the export's rules the page doesn't have", () => {
     const rules = parseArmyRules(armyHtml("Oath of Testing"))!;
-    const army = (page?: { rules: typeof rules; whole?: boolean }) =>
+    const army = (page?: { rules: typeof rules; whole?: boolean; old?: boolean }) =>
       toMarkdown(buildFactionDocs(exportOf(), new Map(), page ? new Map([["XX", page]]) : new Map()).find((d) => d.objectId === "wp::army::XX")!);
     expect(army()).toContain("### Oath of Testing\nRe-roll hit rolls");
     expect(army({ rules })).toContain("### Oath of Testing\nPick one stance.");
@@ -424,6 +424,12 @@ describe("parseArmyRules", () => {
     expect(army({ rules: other })).toMatch(/### Test Stances[\s\S]*### Oath of Testing\nRe-roll hit rolls/);
     const kept = buildFactionDocs(exportOf(), new Map(), new Map([["XX", { rules: other, whole: true, errataDate: "2026-01-01" }]]));
     expect(kept.find((d) => d.objectId === "wp::army::XX")!.errataDate).toBe("2026-01-01");
+    // Once old, the export's text replaces the rules it has, and the rest stay.
+    const mixed = [...rules, ...other];
+    const old = army({ rules: mixed, whole: true, old: true });
+    expect(old).toContain("### Oath of Testing\nRe-roll hit rolls");
+    expect(old).toContain("### Test Stances\nPick one stance.");
+    expect(old.match(/Pick one stance\./g)).toHaveLength(1);
     expect(army({ rules: other, whole: true })).not.toContain("Oath of Testing");
   });
 });
@@ -540,7 +546,7 @@ describe("syncWahapedia", () => {
     expect(md).toContain("### Enhancement: Big Sword (30 pts)\nCaptain model only. This model has the following weapon:\nBig Sword: Melee, A 6, WS 2+, S 7, AP -3, D 3\n");
     expect(md).toContain("### Enhancement: Lost Blade (20 pts)\nThis model has the following weapon:\n");
     expect(res.report.warnings).toEqual([
-      `Wahapedia: no army rules found on ${R}/factions/test-marines/, or only part of the page (has it changed?); using the export's`,
+      `Wahapedia: no army rules found on ${R}/factions/test-marines/, or only part of the page (has it changed?); using the export's where it has them`,
       "Wahapedia: no weapon profile found for the enhancements Lost Blade",
     ]);
 
@@ -620,7 +626,7 @@ describe("syncWahapedia", () => {
     const month = await syncWahapedia(dir, { fetch: fakeSite(bigExport(), "2026-12-29 00:00:00", page("<p>New layout</p>")).get, sleep, now: () => new Date("2026-12-29T04:00:00Z") });
     expect(month.report.warnings.join(" ")).toMatch(/using the export's/);
     expect(await readFile(path, "utf8")).toContain("### Oath of Testing\nRe-roll");
-    expect(await readFile(path, "utf8")).not.toContain("Test Stances");
+    expect(await readFile(path, "utf8")).toContain("### Test Stances"); // the export doesn't have it
   });
 
   it("keeps the weapons read before for enhancements the faction page no longer shows", async () => {
