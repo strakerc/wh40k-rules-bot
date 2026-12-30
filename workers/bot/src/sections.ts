@@ -5,6 +5,7 @@
 
 import { classifyChunk } from "./authority";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
+import { ONLINE_CORE_RULES_DOC } from "../../shared/coreRules";
 import type { ChunkRow, Store } from "./store";
 
 /** Longest heading cleanHeading keeps whole (shared/heading.ts MAX_LENGTH). */
@@ -170,7 +171,8 @@ export async function withSectionRules(
   /** Receives the rules added, so the caller can look for updates and FAQs about them too. */
   addedRules: ChunkRow[] = [],
 ): Promise<ChunkRow[]> {
-  const unnumbered = new Set(found.filter((c) => classifyChunk(c) === "core-rules" && !sectionNumber(cleanHeading(c.heading))));
+  // The online Core Rules' headings all say which section they are in, and their "pages" are chapters.
+  const unnumbered = new Set(found.filter((c) => c.doc_id !== ONLINE_CORE_RULES_DOC && classifyChunk(c) === "core-rules" && !sectionNumber(cleanHeading(c.heading))));
   const prefixes = [...unnumbered].flatMap((c) => {
     const s = slot(c.id);
     return s ? [`${s[0]}${s[1]}:`, `${s[0]}${s[1] - 1}:`] : [];

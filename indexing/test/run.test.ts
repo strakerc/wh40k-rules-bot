@@ -102,6 +102,12 @@ describe("runIndexing", () => {
     expect((await runIndexing(w.deps, w.store, { chunkBudget: 100, dailyCap: w.cap(), index })).chunks).toBe(0);
   });
 
+  it("works on the document named first before any other", async () => {
+    const w = world([doc(1), doc(2)], { "entry::1::english": await rulesPdf(1), "entry::2::english": await rulesPdf(1) });
+    const r = await runIndexing(w.deps, w.store, { chunkBudget: 1, dailyCap: w.cap(), index, first: "entry::2::english" });
+    expect(r.done).toEqual(["Doc 2"]);
+  });
+
   it("pauses on its budget and resumes there next run without counting an attempt", async () => {
     const w = world([doc(1), doc(2)], { "entry::1::english": await rulesPdf(5), "entry::2::english": await rulesPdf(1) });
     const first = await runIndexing(w.deps, w.store, { chunkBudget: 2, dailyCap: w.cap(), index });

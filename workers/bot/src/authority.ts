@@ -82,7 +82,8 @@ const MAX_TERMS = 10;
 export function ruleTerms(headings: (string | null)[]): string[] {
   const terms: string[] = [];
   const add = (t: string) => {
-    const clean = t.replace(/\s+/g, " ").trim();
+    // "[Ignores Cover]" is also written without its brackets. A one-word ability keeps them: "assault" is an everyday word.
+    const clean = t.replace(/\s+/g, " ").trim().replace(/^\[([^[\]]+\s[^[\]]+)\]$/, "$1");
     const key = clean.toLowerCase();
     if (clean.length < 4 || clean.length > 60 || GENERIC_HEADINGS.has(key)) return;
     if (!terms.some((x) => x.toLowerCase() === key)) terms.push(clean);
@@ -91,6 +92,8 @@ export function ruleTerms(headings: (string | null)[]): string[] {
     if (!raw) continue;
     // PDF extraction leaves control characters and replacement marks where spaces and bullets were.
     let h = raw.replace(/[\u0000-\u001f\u007f\ufffd]+/g, " ").replace(LEGENDS_HEADING, " ");
+    // The online Core Rules put a section's FAQs and errata under its own name.
+    h = h.replace(/: (?:FAQs|Errata)\s*$/i, "");
     for (const m of h.matchAll(/\b\d{2}\.\d{2}\b/g)) add(m[0]);
     h = h.replace(/\b\d{2}\.\d{2}\b/g, " ").replace(/\b\d+\s*CP\b/gi, " ").replace(/\bUPGRADE\b/gi, " ");
     for (const part of h.split(HEADING_SEPARATORS)) add(part.replace(/^[\d\s.:–-]+|[\s.:–-]+$/g, ""));

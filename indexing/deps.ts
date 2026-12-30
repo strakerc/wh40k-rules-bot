@@ -175,18 +175,20 @@ export interface JobStore {
 export interface JobScope {
   category: string;
   only: boolean;
+  /** A document this run can't index (its page couldn't be read): its job is left exactly as it is, FORCE or not. */
+  except?: string;
 }
 
 export function restJobStore(cf: Cloudflare, scope?: JobScope): JobStore {
-  const inScope = scope ? `d.category ${scope.only ? "=" : "!="} ?1` : "1 = 1";
-  const scopeArgs = scope ? [scope.category] : [];
+  const inScope = scope ? `d.category ${scope.only ? "=" : "!="} ?1${scope.except ? " AND d.object_id != ?2" : ""}` : "1 = 1";
+  const scopeArgs = scope ? [scope.category, ...(scope.except ? [scope.except] : [])] : [];
   return {
     async forget(force) {
       if (force === "faction-packs") await purgeFactionPacks(cf);
       else if (force === "all" && scope) {
         await cf.query(`DELETE FROM index_jobs WHERE object_id IN (SELECT d.object_id FROM documents d WHERE ${inScope})`, scopeArgs);
       } else if (force === "all") await cf.query("DELETE FROM index_jobs");
-      else await cf.query("DELETE FROM index_jobs WHERE object_id = ?1", [force]);
+      else if (force !== scope?.except) await cf.query("DELETE FROM index_jobs WHERE object_id = ?1", [force]);
     },
 
     async planRows() {
