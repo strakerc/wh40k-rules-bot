@@ -107,7 +107,7 @@ function tableLines(table: string): string {
     if (raw.length !== head.length) fits = false;
     if (raw.length < 2 || raw.some((c) => /<li\b/i.test(c))) {
       fits = false;
-      return `\n${row}\n`;
+      return `\n${raw.filter((c, i) => c !== raw[i - 1]).join("\n")}\n`;
     }
     const values = raw.map(inline);
     const named = head.length === values.length ? values.map((v, i) => (i && head[i] ? `${head[i]}: ${v}` : v)) : values;
@@ -156,6 +156,8 @@ export function parseCoreRules(html: string): CoreRules | null {
   const version = /<h2\b[^>]*>\s*(v\d+(?:\.\d+)*)\s*<\/h2>/i.exec(body)?.[1] ?? null;
 
   body = body
+    // A heading inside a table is a cell's text, not a section.
+    .replace(/<table\b[^>]*>(?:(?!<table\b)[\s\S])*?<\/table>/gi, (t) => t.replace(/<\/?h[1-6]\b[^>]*>/gi, " "))
     .replace(/<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level: string, inner: string) => `\n\u0001${level}${inline(inner)}\n`)
     // An FAQ or erratum: <span><div id="…">question or title</div></span><span>answer or new wording</span>.
     .replace(/<span\b[^>]*>\s*<div\b[^>]*\bid="[^"]*"[^>]*>((?:(?!<\/?div\b)[\s\S])*?)<\/div>\s*<\/span>/gi, (_, inner: string) => `\n\u0002${inline(inner)}\n\u0003`)
@@ -177,6 +179,7 @@ export function parseCoreRules(html: string): CoreRules | null {
   const starts = new Set<Line>(); // the first line of each FAQ and erratum
   let answer = false; // the next text is an FAQ's answer
   let title: string | null = null; // a bold title waiting for its text
+  let inList = false; // the last line was one of a list's bold lines
   const setHeading = (h: string, part?: string) => {
     heading = fitHeading(h, part);
   };
@@ -190,6 +193,7 @@ export function parseCoreRules(html: string): CoreRules | null {
     }
     lines.push({ text: t, size: SIZE.body });
     title = null;
+    inList = false;
   };
   // Bold words with nothing under them were no title but text, such as a keyword on its own line.
   const keepTitle = () => {
@@ -204,6 +208,8 @@ export function parseCoreRules(html: string): CoreRules | null {
       const t = raw.slice(2).trim();
       if (!t) continue;
       answer = false;
+      // One of several bold lines in a row, or one that a colon leads up to, is a list's: "Pick: / CAVALRY / MONSTER".
+      const listed = title !== null || inList || (heading === null && !!lines.at(-1)?.text.endsWith(":"));
       keepTitle();
       if (level === "1") {
         const chapter = /^(\d{1,2})\.\s+(.+)$/.exec(t);
@@ -218,7 +224,10 @@ export function parseCoreRules(html: string): CoreRules | null {
       }
       if (!pages.length) continue;
       if (level === "4") {
-        if (quoted) add(t);
+        if (quoted || listed) {
+          add(t);
+          inList = true;
+        }
         else {
           setHeading(section, titleCase(t));
           title = t;
@@ -316,6 +325,39 @@ export async function fetchCoreRules(f: Fetch = fetch): Promise<CoreRules | null
   return rules;
 }
 
+interface Finished {
+  file: string;
+  last_updated: string | null;
+  sha256: string;
+  fetched_at: string;
+}
+const CHUNKS = "chunks:";
+
+/** Puts a finished version back in use, noting which text failed how often. False when some of its chunks are gone. */
+async function putBack(query: Query, v: Finished, chunks: number, failed: { attempts: number; file: string } | null, now: string): Promise<boolean> {
+  // They are deleted just before a newer version is done: with any gone, going on with the new one is all there is.
+  const [left] = await query<{ n: number }>("SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, v.file]);
+  if (!chunks || (left?.n ?? 0) < chunks) return false;
+  await query("UPDATE documents SET file = ?1, last_updated = ?2, sha256 = ?3, fetched_at = ?4 WHERE object_id = ?5",
+    [v.file, v.last_updated, v.sha256, v.fetched_at, ONLINE_CORE_RULES_DOC]);
+  await query(
+    `INSERT INTO index_jobs (object_id, file, status, chunks, updated_at, attempts, error) VALUES (?1, ?2, 'done', ?3, ?4, ?5, ?6)
+     ON CONFLICT (object_id) DO UPDATE SET file = excluded.file, status = 'done', chunks = excluded.chunks, attempts = excluded.attempts,
+       error = excluded.error, updated_at = excluded.updated_at`,
+    [ONLINE_CORE_RULES_DOC, v.file, chunks, now, failed?.attempts ?? 0, failed?.file ?? null]);
+  return true;
+}
+
+/** Puts back the version a killed run took out of use, if the one that was to replace it isn't done. */
+async function recover(query: Query, now: string): Promise<void> {
+  const [v] = await query<Finished & { r2_key: string }>(
+    `SELECT v.file, v.last_updated, v.sha256, v.fetched_at, v.r2_key FROM document_versions v JOIN documents d ON d.object_id = v.object_id
+     WHERE v.object_id = ?1 AND d.removed_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM index_jobs j WHERE j.object_id = d.object_id AND j.file = d.file AND j.status = 'done')
+     ORDER BY v.id DESC LIMIT 1`, [ONLINE_CORE_RULES_DOC]);
+  if (v?.r2_key.startsWith(CHUNKS)) await putBack(query, v, Number(v.r2_key.slice(CHUNKS.length)) || 0, null, now);
+}
+
 /** How many chunks the indexer will make of it. */
 export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, versionFor(r), r.pages, bodySize(r.pages), null).chunks.length;
 
@@ -330,6 +372,8 @@ export const chunkCount = (r: CoreRules) => chunkPages(ONLINE_CORE_RULES_DOC, ve
  * It also clears away what was indexed of the new one (`remove`), which would take live rules' places in a search.
  * There is none when there was no finished version, or when the new one is too big for a single run to finish.
  *
+ * A run killed before it could undo leaves the version before on record (document_versions), and the next one puts it back.
+ *
  * A text that failed MAX_ATTEMPTS times is left alone: the restored job counts its failures, with its version in `error`.
  *
  * `force` is for a run that indexes the document again even if its text is the same, which takes it out of use as well.
@@ -341,7 +385,8 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
   if (!rules) return { report: { version: null, sections: 0, changed: false, skipped: "robots.txt disallows the page" }, rules: null };
   const now = (opts.now ?? new Date()).toISOString();
   const file = versionFor(rules);
-  const [prev] = await query<{ file: string; last_updated: string | null; removed_at: string | null; sha256: string; fetched_at: string; chunks: number | null; attempts: number | null; error: string | null }>(
+  await recover(query, now);
+  const [prev] = await query<Finished & { removed_at: string | null; chunks: number | null; attempts: number | null; error: string | null }>(
     `SELECT d.file, d.last_updated, d.removed_at, d.sha256, d.fetched_at, j.chunks, j.attempts, j.error FROM documents d
      LEFT JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done' WHERE d.object_id = ?1`, [ONLINE_CORE_RULES_DOC]);
   const changed = !prev || prev.file !== file || prev.removed_at !== null;
@@ -366,16 +411,7 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
     ? async (remove: (ids: string[]) => Promise<void>) => {
       const [job] = await query<{ status: string }>("SELECT status FROM index_jobs WHERE object_id = ?1 AND file = ?2", [ONLINE_CORE_RULES_DOC, file]);
       if (job?.status === "done") return false;
-      // Its chunks are deleted just before a newer version is done: with any gone, going on with the new one is all there is.
-      const [left] = await query<{ n: number }>("SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, prev.file]);
-      if ((left?.n ?? 0) < prev.chunks!) return false;
-      await query("UPDATE documents SET file = ?1, last_updated = ?2, sha256 = ?3, fetched_at = ?4 WHERE object_id = ?5 AND file = ?6",
-        [prev.file, prev.last_updated, prev.sha256, prev.fetched_at, ONLINE_CORE_RULES_DOC, file]);
-      await query(
-        `INSERT INTO index_jobs (object_id, file, status, chunks, updated_at, attempts, error) VALUES (?1, ?2, 'done', ?3, ?4, ?5, ?6)
-         ON CONFLICT (object_id) DO UPDATE SET file = excluded.file, status = 'done', chunks = excluded.chunks, attempts = excluded.attempts,
-           error = excluded.error, updated_at = excluded.updated_at`,
-        [ONLINE_CORE_RULES_DOC, prev.file, prev.chunks, now, failures + (job?.status === "failed" ? 1 : 0), file]);
+      if (!(await putBack(query, prev, prev.chunks!, { attempts: failures + (job?.status === "failed" ? 1 : 0), file }, now))) return false;
       if (file !== prev.file) {
         const rows = await query<{ id: string }>("SELECT id FROM chunks WHERE doc_id = ?1 AND doc_version = ?2", [ONLINE_CORE_RULES_DOC, file]);
         if (rows.length) await remove(rows.map((r) => r.id));
@@ -383,6 +419,12 @@ export async function checkCoreRules(query: Query, opts: { fetch?: Fetch; now?: 
       return true;
     }
     : undefined;
+  await query("DELETE FROM document_versions WHERE object_id = ?1", [ONLINE_CORE_RULES_DOC]);
+  if (prev && undo) {
+    // There is no PDF to archive, so the key's place holds how many chunks the version has.
+    await query("INSERT INTO document_versions (object_id, file, last_updated, r2_key, sha256, fetched_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      [ONLINE_CORE_RULES_DOC, prev.file, prev.last_updated, `${CHUNKS}${prev.chunks}`, prev.sha256, prev.fetched_at]);
+  }
   await query(
     `INSERT INTO documents (object_id, title, slug, category, file, url, file_size, created_at, last_updated, r2_key, sha256, fetched_at, removed_at)
      VALUES (?1, ?2, 'core-rules-online', ?3, ?4, ?5, NULL, ?6, ?6, '', ?7, ?8, NULL)

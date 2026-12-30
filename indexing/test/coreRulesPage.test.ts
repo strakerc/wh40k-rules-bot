@@ -52,10 +52,10 @@ describe("parseCoreRules", () => {
 
   it("keeps bold keywords in the text, and gives merged cells to every row they cover", () => {
     const chunks = chunksOf(page(chapter("05", "05. Rolling", section("05.02", "Snack", `Select one <b>FRIENDLY</b> <b>INFANTRY</b>\nunit. It can move.\nPick:\n<b>CAVALRY</b>\n<b>MONSTER</b>\nThen go.`) +
-      section("05.03", "Sizes", `<table><tbody><tr><td rowspan="2">BIG</td><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr><tr><td colspan="3">All sizes.</td></tr></tbody></table>`))));
+      section("05.03", "Sizes", `<table><tbody><tr><td rowspan="3">BIG</td><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr><tr><td colspan="2"><ul><li>One.</li></ul></td></tr><tr><td><h3>All sizes</h3></td><td><h3>9</h3></td></tr></tbody></table>`))));
     expect(chunks.map((c) => [c.heading, c.text])).toEqual([
-      ["05.02 Snack", "Select one FRIENDLY INFANTRY\nunit. It can move.\nPick:"], ["05.02 Snack", "CAVALRY"], ["05.02 Snack: Monster", "Then go."],
-      ["05.03 Sizes", "BIG: 1, 2\nBIG: 3, 4\nAll sizes."],
+      ["05.02 Snack", "Select one FRIENDLY INFANTRY\nunit. It can move.\nPick:\nCAVALRY\nMONSTER\nThen go."],
+      ["05.03 Sizes", "BIG: 1, 2\nBIG: 3, 4\nBIG\n• One.\nAll sizes: 9"],
     ]);
   });
 
@@ -207,6 +207,21 @@ describe("checkCoreRules", () => {
     expect(await late.undo!(remove)).toBe(false);
     // Too big for one run: it goes on where it stopped instead.
     expect((await checkCoreRules(cf.query, { fetch: site(whole("cake")), room: 10, most: 10 })).undo).toBeUndefined();
+  });
+
+  it("puts back the version a killed run took out of use", async () => {
+    const cf = db();
+    await checkCoreRules(cf.query, { fetch: site(whole()) });
+    const old = row(cf)!.file as string;
+    cf.db.prepare("INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?, ?, 'done', 1, 'now')").run(ONLINE_CORE_RULES_DOC, old);
+    cf.db.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES ('a', ?, 1, 'h', 't', ?)").run(ONLINE_CORE_RULES_DOC, old);
+    await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) });
+    cf.db.prepare("UPDATE index_jobs SET file = ?, status = 'pending'").run(row(cf)!.file as string);
+    // The next run has no room for the new one, or can't finish it either: the old one is in use again.
+    expect((await checkCoreRules(cf.query, { fetch: site(whole("biscuit")), room: 0 })).report.waiting).toBe(true);
+    expect(row(cf)!.file).toBe(old);
+    expect(cf.db.prepare("SELECT file, status FROM index_jobs").get()).toMatchObject({ file: old, status: "done" });
+    expect((await checkCoreRules(cf.query, { fetch: site(whole("biscuit")) })).undo).toBeDefined();
   });
 
   it("goes ahead with a page bigger than any run can hold, rather than wait for ever", async () => {
