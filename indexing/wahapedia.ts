@@ -250,6 +250,9 @@ export interface ArmyPage {
   errataDate?: string | null;
   whole?: boolean;
 }
+/** The rules under their own headings, as keys: also without what the page adds to a name ("Oaths (Red Hands)" is "Oaths"). */
+export const ruleNames = (rules: Line[]) => new Set(rules.filter((l) => l.size === SIZE.h3).map((l) => enhancementKey(l.text))
+  .flatMap((name) => [name, name.replace(/\s*\([^()]*\)$/, "")]));
 export const armyDocId = (factionId: string) => `wp::army::${factionId}`;
 
 /** Every faction's own page, by faction id: only pages on Wahapedia's 11th edition faction pages. */
@@ -304,9 +307,7 @@ export function buildFactionDocs(
   for (const [fid, f] of factions) {
     const page = armies.get(fid);
     const d = new Doc();
-    // Also without what a page's heading adds to the name, such as whose rule it is: "Oaths (Red Hands)" is "Oaths".
-    const onPage = new Set((page?.rules ?? []).filter((l) => l.size === SIZE.h3).map((l) => enhancementKey(l.text))
-      .flatMap((name) => [name, name.replace(/\s*\([^()]*\)$/, "")]));
+    const onPage = ruleNames(page?.rules ?? []);
     for (const a of page?.whole ? [] : shared.get(fid) ?? []) {
       if (onPage.has(enhancementKey(a.name ?? ""))) continue;
       d.section(a.name ?? "");

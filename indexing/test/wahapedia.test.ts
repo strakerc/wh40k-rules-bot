@@ -611,6 +611,27 @@ describe("syncWahapedia", () => {
     expect(await readFile(path, "utf8")).not.toContain("Test Stances");
   });
 
+  it("takes a page as whole however much the export adds to it, but not one with far less of a rule than the export", async () => {
+    const page = (html: string) => ({ [`${R}/factions/test-marines/`]: html });
+    const short = '<h2 id="Army-Rules" class="outline_header">Army Rules</h2><h3 id="Stances">Test Stances</h3>Pick<br>one<br>stance.';
+    const withLong = (lines: number, name = "Long Rule") => ({
+      ...bigExport(),
+      Abilities: csv("id|name|legend|faction_id|description", [["F1", name, "", "XX", Array.from({ length: lines }, (_, i) => `Line ${i}.`).join("<br>")]]),
+    });
+    const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    await syncWahapedia(dir, { fetch: fakeSite(withLong(20), undefined, page(short)).get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    const again = await syncWahapedia(dir, { fetch: fakeSite(withLong(20), "2026-11-29 00:00:00", page(short)).get, sleep, now: () => new Date("2026-11-29T03:00:00Z") });
+    expect(again.report.warnings).toEqual([]);
+    expect(again.manifest.armyPages!.XX).toEqual({ readAt: "2026-11-29T03:00:00.000Z", lines: 3 });
+    expect(await readFile(docPath(dir, again.manifest.docs["wp::army::XX"]!.path), "utf8")).toContain("Line 19.");
+
+    const fresh = await mkdtemp(join(tmpdir(), "wahapedia-"));
+    const cut = await syncWahapedia(fresh, { fetch: fakeSite(withLong(20, "Test Stances"), undefined, page(short)).get, sleep, now: () => new Date("2026-11-28T03:00:00Z") });
+    expect(cut.report.warnings.join(" ")).toMatch(/far fewer army rules found .*using the export's/);
+    expect(cut.manifest.exportUpdate).toBeNull();
+    expect(await readFile(docPath(fresh, cut.manifest.docs["wp::army::XX"]!.path), "utf8")).toContain("### Test Stances\nLine 0.");
+  });
+
   it("keeps the weapons read before for enhancements the faction page no longer shows", async () => {
     const dir = await mkdtemp(join(tmpdir(), "wahapedia-"));
     const withWeapons = {
