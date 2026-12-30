@@ -101,9 +101,9 @@ describe("parseCoreRules", () => {
 
   it("keeps a heading short enough for the chunker, and a quoted title inside its erratum", () => {
     const long = "A Very Long Rule Title That Goes On And On For Quite A While Until It Is Nearly Ninety Letters";
-    const got = chunksOf(page(chapter("01", "01. A", section("01.01", long, `${"first ".repeat(60)}end.\n<b>PACKING THE BIGGEST BASKET OF THEM ALL BEFORE LUNCH</b>\nsecond`) +
+    const got = chunksOf(page(chapter("01", "01. A", section("01.01", long, `${"first ".repeat(60)}end.\n<b>PACKING THE BIGGEST BASKET OF THEM ALL BEFORE LUNCH</b>\nSecond.`) +
       entry("01.01.01", "Entry", "third") + part("Errata", ["01.01", "Change to:\n<b>NEW TITLE</b>\nNew wording."]))));
-    expect(got.map((c) => c.text)).toEqual([`${"first ".repeat(60)}end.`, "second", "third", "01.01\nChange to:\nNEW TITLE\nNew wording."]);
+    expect(got.map((c) => c.text)).toEqual([`${"first ".repeat(60)}end.`, "Second.", "third", "01.01\nChange to:\nNEW TITLE\nNew wording."]);
     expect(got.every((c) => c.heading!.length <= 90)).toBe(true);
     expect(got[1]!.heading).toMatch(/^01\.01 A Very.*…: Packing the Biggest Basket of Them All Before Lunch$/);
     expect(got[3]!.heading).toMatch(/^01\.01 A Very.*…: Errata$/);
