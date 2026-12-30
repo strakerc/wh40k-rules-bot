@@ -43,7 +43,7 @@ export type Export = Record<ExportKey, Row[]>;
 export const exportUrl = (file: string) => `${ROOT}/${file}.csv`;
 
 // Sizes that make the chunker treat "###" lines as headings and everything else as body text.
-export const SIZE = { h1: 24, h2: 18, h3: 14, body: 10 } as const;
+const SIZE = { h1: 24, h2: 18, h3: 14, body: 10 } as const;
 
 export interface WahaDoc {
   objectId: string;
@@ -251,8 +251,8 @@ export interface ArmyPage {
   whole?: boolean;
 }
 /** The rules under their own headings, as keys: also without what the page adds to a name ("Oaths (Red Hands)" is "Oaths"). */
-export const ruleNames = (rules: Line[]) => new Set(rules.filter((l) => l.size === SIZE.h3).map((l) => enhancementKey(l.text))
-  .flatMap((name) => [name, name.replace(/\s*\([^()]*\)$/, "")]));
+const ruleNames = (rules: Line[]) => new Set(rules.filter((l) => l.size === SIZE.h3).map((l) => enhancementKey(l.text))
+  .flatMap((name) => [name, name.replace(/(?:\s*\([^()]*\))+$/, "")]));
 export const armyDocId = (factionId: string) => `wp::army::${factionId}`;
 
 /** Every faction's own page, by faction id: only pages on Wahapedia's 11th edition faction pages. */
@@ -704,9 +704,10 @@ function weaponTable(table: string): string {
  * Reads the army rules from a faction's page. The export leaves some out altogether (Martial Ka'tah) and loses whatever
  * the page shows as a picture, dice or a table: the Contagion Range of each battle round, the dice a Blessing of Khorne
  * needs, a drone's weapon. A rule only one Chapter or subfaction has says whose it is, as the page's logo does. Null
- * when the page has no army rules section, or far more in it than there should be.
+ * when the page is cut off, has no army rules section, or has far more or less in it than there should be.
  */
 export function parseArmyRules(html: string): Line[] | null {
+  if (!/<\/html>/i.test(html)) return null;
   const page = html.replace(/<(script|style|svg|noscript|select|form|button)\b[\s\S]*?<\/\1>/gi, "")
     // Ads and navigation, whose own headings would end a section early.
     .replace(/<!--noindex-->(?:(?!<!--noindex-->)[\s\S])*?<!--\/noindex-->/gi, "").replace(/<!--\/?noindex-->/gi, "");
