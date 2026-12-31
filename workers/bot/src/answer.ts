@@ -5,6 +5,7 @@ import type { TermHit } from "./glossary";
 import { citationKeys } from "./render";
 import type { Context, Lore, Note, Source } from "./retrieve";
 
+/** Used until the daily check has moved the bot to a newer Opus (model.ts). */
 export const DEFAULT_MODEL = "claude-opus-5-5";
 
 export interface Answer {
@@ -183,6 +184,25 @@ export const ANSWER_SCHEMA = {
 
 export class RefusedError extends Error {}
 
+/** From Opus 5.6 on, a reply can end without fitting the JSON schema it was given, and must then be thrown away. */
+export function missedSchema(response: { stop_reason: string | null }): boolean {
+  return response.stop_reason === "schema_enforcement_failed"; // newer than the SDK's own list of stop reasons
+}
+
+/**
+ * A resend starts at most this long after the first request, and gets one shorter try. Both together (5 minutes) stay
+ * under what one request with its retry may already take (8, see index.ts), so it never makes an answer any later.
+ */
+export const RESEND_WITHIN_MS = 2 * 60 * 1000;
+const RESEND_OPTIONS = { timeout: 3 * 60 * 1000, maxRetries: 0 };
+
+/** Sends a request, and once more if the reply missed its schema: it comes back as a success, so the SDK won't retry it. */
+export async function sendForSchema<T extends { stop_reason: string | null }>(send: (options?: { timeout: number; maxRetries: number }) => Promise<T>, nowMs: () => number = Date.now): Promise<T> {
+  const started = nowMs();
+  const response = await send();
+  return missedSchema(response) && nowMs() - started < RESEND_WITHIN_MS ? send(RESEND_OPTIONS) : response;
+}
+
 export async function askClaude(
   client: Anthropic,
   question: string,
@@ -190,7 +210,7 @@ export async function askClaude(
   model: string = DEFAULT_MODEL,
   followUp?: FollowUp,
 ): Promise<Answer> {
-  const response = await client.beta.messages.create({
+  const response = await sendForSchema((options) => client.beta.messages.create({
     model,
     max_tokens: 16000,
     betas: ["server-side-fallback-2026-07-01"],
@@ -198,10 +218,11 @@ export async function askClaude(
     output_config: { effort: "medium", format: { type: "json_schema", schema: ANSWER_SCHEMA } },
     system: SYSTEM_PROMPT,
     messages: [{ role: "user", content: buildUserMessage(question, ctx, followUp) }],
-  });
+  }, options));
 
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to answer");
   if (response.stop_reason === "max_tokens") throw new Error("answer was cut off (max_tokens)");
+  if (missedSchema(response)) throw new Error("answer didn't fit the output format");
 
   const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
   const parsed = JSON.parse(text) as { answer: string; source_ids: string[]; note_ids: string[]; lore_ids?: string[]; confidence: Answer["confidence"]; missing_rules?: string[] };

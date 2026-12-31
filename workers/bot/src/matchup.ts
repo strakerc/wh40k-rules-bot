@@ -6,7 +6,7 @@
 // never reads these articles.
 
 import Anthropic from "@anthropic-ai/sdk";
-import { DEFAULT_MODEL, RefusedError } from "./answer";
+import { DEFAULT_MODEL, missedSchema, RefusedError, sendForSchema } from "./answer";
 import { MATCHUP_COMMAND } from "./commands";
 import { invoker, json, MessageFlags, option, ResponseType, truncate, type DiscordMessageBody, type Interaction } from "./discord";
 import { MATCHUP_NOTES, type Disposition, type MatchupNote } from "./matchupNotes";
@@ -253,7 +253,7 @@ export interface MatchupAnswer {
 }
 
 export async function askMatchup(client: Anthropic, question: string, articles: ArticleContext[], missions: string[] = [], model: string = DEFAULT_MODEL): Promise<MatchupAnswer> {
-  const response = await client.beta.messages.create({
+  const response = await sendForSchema((options) => client.beta.messages.create({
     model,
     max_tokens: 8000,
     betas: ["server-side-fallback-2026-07-01"],
@@ -261,9 +261,10 @@ export async function askMatchup(client: Anthropic, question: string, articles: 
     output_config: { effort: "low", format: { type: "json_schema", schema: MATCHUP_SCHEMA } },
     system: MATCHUP_SYSTEM_PROMPT,
     messages: [{ role: "user", content: buildMatchupMessage(question, articles, missions) }],
-  });
+  }, options));
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to answer");
   if (response.stop_reason === "max_tokens") throw new Error("answer was cut off (max_tokens)");
+  if (missedSchema(response)) throw new Error("answer didn't fit the output format");
   const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
   const parsed = JSON.parse(text) as { answer: string; article_ids: string[] };
   const inline = new Set([...parsed.answer.matchAll(/\bA\d+\b/g)].map((m) => m[0]));

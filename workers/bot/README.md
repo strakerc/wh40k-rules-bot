@@ -76,7 +76,13 @@ A weekly scheduled Claude session reads all of this feedback and ships one small
 3. Shorthand in the question is spelled out (see above), then the question is embedded with Workers AI (`@cf/baai/bge-base-en-v1.5`, same model the ingest Worker indexes with). Vectorize finds the 10 closest rules chunks in `wh40k-rules` and up to 5 corrections in `wh40k-corrections`.
 4. Rules updates, errata and FAQs that may change those rules are added (up to 6 more chunks, `rulesWithAmendments` in `src/retrieve.ts`): first any among the next 20 vector hits, then ones that name a rule or section number from the found chunks' headings. The list of update and FAQ chunks comes from one D1 scan that is cached for 30 minutes. An update is often worded nothing like the question ("Change to: …"), so the vector search alone ranks it too low.
 5. Each chunk is labelled with what kind of text it is (`src/authority.ts`: core rules, faction rules, rules update, FAQ, event companion, Legends, or Rapid Ingress summary) and its document's date. A chunk counts as an update when its document, its heading or its wording says so ("Change to:", "Q: … A: …"), or when it comes after a "Rules updates" or "FAQs" heading on its page.
-6. Claude (`CLAUDE_MODEL`, default `claude-opus-5-5`) answers in JSON with the ids of the sources and notes it used. The system prompt (`src/answer.ts`) has it find the base rule, check every update and FAQ for one that changes that rule, rule from the updated wording (newest document wins between updates), then apply specific over general, and name both the base rule and the change with a citation each. Event companion changes only apply at those events. The answer replaces the "thinking…" message.
+6. Claude (the newest Opus, see [Which Claude model](#which-claude-model)) answers in JSON with the ids of the sources and notes it used. The system prompt (`src/answer.ts`) has it find the base rule, check every update and FAQ for one that changes that rule, rule from the updated wording (newest document wins between updates), then apply specific over general, and name both the base rule and the change with a citation each. Event companion changes only apply at those events. The answer replaces the "thinking…" message.
+
+### Which Claude model
+
+With `CLAUDE_MODEL` empty, the bot moves to each new Opus by itself (`src/model.ts`). Once a day the cron asks Anthropic's Models API for the newest Opus. If it is newer than the one in use, it has to answer a test question first, sent just like a member's question: a made-up rule and an update that changes it. Only if the answer comes from that model, rules from the update and cites it does the bot use it from then on. If not (or if the account can't use the model), the bot stays on the one it has and tests again the next day (within the hour if Anthropic was down). If the newest won't do, one of the others is tested too, a different one each day. Only Opus is considered, never another family or a preview, and never an older version, unless the one in use has been retired.
+
+The table `bot_model` (`migrations/0112_bot_model.sql`) holds the model in use and how the last check ended. To go back to an older model, set `CLAUDE_MODEL` to its id: that turns the check off.
 
 The bot only reads the ingest Worker's `documents` and `chunks` tables. Its own tables are in `migrations/0100_bot_answers_corrections.sql`.
 
@@ -147,7 +153,7 @@ With `DISCORD_GUILD_ID` the commands show up in that server immediately. (Right-
 
 - `ALLOWED_GUILD_ID` in `wrangler.jsonc` (recommended): your server id. The bot then ignores every other server, so nobody elsewhere can add or verify corrections. Also turn off **Public Bot** on the Discord app's Bot page.
 - `JUDGE_ROLE_ID` in `wrangler.jsonc`: a role whose members can verify and reject corrections.
-- `CLAUDE_MODEL`: another Claude model id, e.g. `claude-sonnet-5-5` for lower cost.
+- `CLAUDE_MODEL` in `wrangler.jsonc`: a Claude model id to stay on, e.g. `claude-sonnet-5-6` for lower cost. Empty, the bot keeps itself on the newest Opus.
 
 ### Posting as the bot (status updates)
 
