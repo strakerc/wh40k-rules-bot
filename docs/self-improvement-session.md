@@ -28,10 +28,10 @@ WHERE a.created_at <= ?2 AND a.is_private = 0 AND a.answer IS NOT NULL
     OR EXISTS (SELECT 1 FROM bot_reactions r WHERE r.answer_id = a.id AND r.updated_at > ?1))))
 ORDER BY a.created_at;
 
--- Corrections (button and reply) since then, also to older answers, with what moderators decided
-SELECT c.id, c.answer_id, c.question, c.correction, c.reference, c.status, c.source, c.author_id, c.created_at
+-- Corrections (button and reply) made or decided by a moderator since then, also to older answers
+SELECT c.id, c.answer_id, c.question, c.correction, c.reference, c.status, c.source, c.author_id, c.created_at, c.reviewed_at
 FROM bot_corrections c LEFT JOIN bot_answers a ON a.id = c.answer_id
-WHERE c.created_at > ?1 AND COALESCE(a.is_private, 0) = 0;
+WHERE (c.created_at > ?1 OR c.reviewed_at > ?1) AND COALESCE(a.is_private, 0) = 0;
 
 -- Replies since then, and how they were sorted
 SELECT r.answer_id, r.kind, r.content, r.author_id FROM bot_replies r LEFT JOIN bot_answers a ON a.id = r.answer_id
