@@ -20,6 +20,7 @@ import {
 import type { Answer, FollowUp } from "./answer";
 import { RefusedError, storedAnswerText } from "./answer";
 import { withoutCitations } from "./followups";
+import { askWithSecondLook, SECOND_LOOK_BEFORE_MS } from "./secondLook";
 import { noteEmbeddingText, retrieve, type Context, type Search } from "./retrieve";
 import type { ReplyVerdict } from "./classify";
 import {
@@ -239,14 +240,17 @@ async function answerInto(t: AnswerTarget, deps: Deps): Promise<void> {
     });
     const verified = memberTerms.filter((t) => t.status === "verified").map(toEntry);
     // A follow-up is searched with the question it follows, so "what about tournaments?" finds the right rules.
-    const ctx = await retrieve(question, deps.search, deps.store, Glossary.withMemberTerms(verified));
+    let ctx = await retrieve(question, deps.search, deps.store, Glossary.withMemberTerms(verified));
     if (!ctx.sources.length && !ctx.notes.length) {
       body = renderNothingIndexed();
     } else {
-      const answer = previous
-        // Its [S#]/[N#] numbered another answer's sources and notes, which mean something else in this one.
-        ? await deps.ask(t.question, ctx, { previousQuestion: previous.question, previousAnswer: withoutCitations(previous.answer) })
-        : await deps.ask(t.question, ctx);
+      // Its [S#]/[N#] numbered another answer's sources and notes, which mean something else in this one.
+      const followUp = previous ? { previousQuestion: previous.question, previousAnswer: withoutCitations(previous.answer) } : undefined;
+      const looked = await askWithSecondLook((c) => deps.ask(t.question, c, followUp), ctx, {
+        search: deps.search, store: deps.store, hasTime: () => deps.nowMs() - t.enqueuedAt < SECOND_LOOK_BEFORE_MS,
+      });
+      const answer = looked.answer;
+      ctx = looked.ctx;
       const sources: SourceRef[] = ctx.sources
         .filter((s) => answer.sourceKeys.includes(s.key))
         .map((s) => ({ chunk_id: s.chunkId, doc_id: s.docId, doc_version: s.docVersion, page: s.page, ...(s.unofficial ? { unofficial: true as const } : {}) }));

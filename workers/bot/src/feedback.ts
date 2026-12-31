@@ -414,7 +414,7 @@ async function retryCard(d: FeedbackDeps, r: ReplyToSort): Promise<void> {
 }
 
 async function cardFailed(d: FeedbackDeps, replyId: string, id: number, why: "card" | "index" = "card"): Promise<void> {
-  // Logged when it gives up, so the weekly review can see it.
+  // Logged when it gives up, so the daily review can see it.
   if ((await d.feedback.replySortFailed(replyId)) >= MAX_SORT_ATTEMPTS) {
     log(why === "card" ? "correction_card_given_up" : "correction_index_given_up", {
       id, reply: replyId, ...(why === "index" ? { note: "the card is visible but answers can't use the note" } : {}),
