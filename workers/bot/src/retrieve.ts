@@ -118,9 +118,9 @@ export const MAX_NAMED_CHUNKS = 6;
 /**
  * A short rule a question names often leaves what it does to another section: Stealth only says the unit "has the
  * benefit of cover (13.08)", and 13.08 says what cover does. So the sections a named rule of at most
- * SHORT_CHUNK_CHARS refers to come with it, at most this many chunks.
+ * SHORT_CHUNK_CHARS refers to come with it, at most this many chunks in all, whole sections only.
  */
-export const MAX_NAMED_REFS = 2;
+export const MAX_NAMED_REFS = 3;
 /**
  * Everyday words for a rule whose own name members rarely write out. "Cover" is too common a heading to look up by
  * name (COMMON_NAMES), but a question that says it is nearly always about 13.08.
@@ -271,11 +271,13 @@ async function namedCoreRules(
     const byId = new Map([...closest, ...named].map((c) => [c.id, c]));
     const short = rulesNamed(question, pdf).flatMap((r) => r.ids.flatMap((id) => byId.get(id) ?? []))
       .filter((c) => c.text.length <= SHORT_CHUNK_CHARS);
-    const refs = [...new Set(short.flatMap((c) => sectionRefs(c.text).flatMap((n) => {
+    const refs: string[] = [];
+    for (const c of short) for (const n of sectionRefs(c.text)) {
       const list = ownSections(pdf).get(n);
       const section = list?.find((x) => x.doc_id === c.doc_id) ?? list?.[0];
-      return section && !section.tooLong ? section.ids : [];
-    })))].filter((id) => !byId.has(id)).slice(0, MAX_NAMED_REFS);
+      const ids = section && !section.tooLong ? section.ids.filter((id) => !byId.has(id) && !refs.includes(id)) : [];
+      if (refs.length + ids.length <= MAX_NAMED_REFS) refs.push(...ids);
+    }
     return [...named, ...(await chunksInOrder(refs, store))];
   } catch (err) {
     console.error("named rule lookup failed", err);
@@ -322,7 +324,7 @@ export function sectionRefs(text: string): string[] {
 export const isMusterChunk = (c: Pick<ChunkRow, "doc_id" | "heading">) =>
   c.doc_id === APP_ONLY_CORE_RULES_DOC || (c.doc_id === ONLINE_CORE_RULES_DOC && /^25\.\d{2}\b/.test(cleanHeading(c.heading) ?? ""));
 
-type HeadingRef = { id: string; heading: string; doc_id: string };
+export type HeadingRef = { id: string; heading: string; doc_id: string };
 type OwnSection = { doc_id: string; ids: string[]; heading: string; tooLong?: boolean };
 
 /**

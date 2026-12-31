@@ -47,10 +47,12 @@ describe("cover questions", () => {
     store.chunks.set(stealth.id, { ...stealth, text: stealth.text + "x".repeat(500) });
     expect(ids(await retrieve("stealth?", search, store))).not.toContain(cover.id);
     const refs = [1, 2, 3].map((n) => core(40 + n, 0, `4${n}.01 Rule`, "x".repeat(500)));
+    refs.push(...[0, 1].map((n) => core(44, n, "44.01 Two Parts", "x".repeat(500))));
     for (const c of refs) store.chunks.set(c.id, c);
-    store.chunks.set(stealth.id, { ...stealth, text: "See (41.01), (42.01) and (43.01)." });
+    // The first two, not half of 44.01, then the next that fits whole.
+    store.chunks.set(stealth.id, { ...stealth, text: "See (41.01), (42.01), (44.01) and (43.01)." });
     const got = ids(await retrieve("stealth?", search, store));
-    expect(refs.filter((c) => got.includes(c.id))).toHaveLength(MAX_NAMED_REFS);
+    expect(refs.filter((c) => got.includes(c.id))).toEqual(refs.slice(0, MAX_NAMED_REFS));
   });
 });
 
@@ -93,19 +95,35 @@ describe("findMissing, when the lookup is awkward", () => {
 
   it("gives the rest of a section the sources hold the start of, and searches by name when the number is wrong", async () => {
     const s = setup([]);
-    const parts = [0, 1, 2, 3].map((n) => core(50, n, "50.01 Long Rule", "x".repeat(500)));
+    const parts = [0, 1, 2, 3, 4, 5, 6].map((n) => core(50, n, "50.01 Long Rule", "x".repeat(500)));
     const other = core(51, 0, "51.01 Another Rule", "x".repeat(500));
     for (const c of [...parts, other]) s.store.chunks.set(c.id, c);
     const have = { ...empty, sources: (await findMissing(["50.01"], empty, s)) };
-    expect(ids(have)).toEqual(parts.slice(0, 3).map((c) => c.id));
-    expect(ids({ sources: await findMissing(["50.01 Long Rule"], have, s) })).toEqual([parts[3]!.id]);
+    expect(ids(have)).toEqual(parts.slice(0, 6).map((c) => c.id));
+    expect(ids({ sources: await findMissing(["50.01 Long Rule"], have, s) })).toEqual([parts[6]!.id]);
     expect(ids({ sources: await findMissing(["51.01 Benefit of Cover"], empty, s) })).toEqual([other.id, cover.id]);
   });
 
-  it("finds the other rules when one lookup fails", async () => {
+  it("keeps what it found by number and name when the search is down", async () => {
     const s = setup([]);
     s.search.embed = async () => { throw new Error("AI down"); };
-    expect(ids({ sources: await findMissing(["Some Datasheet", "13.08"], empty, s) })).toEqual([cover.id]);
+    expect(ids({ sources: await findMissing(["Some Datasheet", "13.08", "Rules Sequencing"], empty, s) })).toEqual([cover.id, sequencing.id]);
+  });
+
+  it("searches for nothing when the rule is only a number, or is there already", async () => {
+    const s = setup(filler);
+    for (const rule of ["Core Rules (13.08)", "(13.08)", "see section 13.08"]) expect(ids({ sources: await findMissing([rule], empty, s) })).toEqual([cover.id]);
+    const have = { ...empty, sources: await findMissing(["13.08"], empty, s) };
+    expect(await findMissing(["13.08 Benefit of Cover"], have, s)).toEqual([]);
+    expect(s.search.embedded).toEqual([]);
+  });
+
+  it("brings the section 25 table a looked-up section 25 rule points at", async () => {
+    const s = setup([]);
+    const table = core(25, 3, "25.03 Select Battle Size", "x".repeat(500));
+    const fill = core(25, 4, "25.04 Fill Your Army Roster", "Never exceed the Select Battle Size table (25.03). " + "x".repeat(500));
+    for (const c of [table, fill]) s.store.chunks.set(c.id, c);
+    expect(ids({ sources: await findMissing(["25.04"], empty, s) })).toEqual([fill.id, table.id]);
   });
 
   it("looks up the whole of a chunk the sources only hold a line of", async () => {

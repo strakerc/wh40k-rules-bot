@@ -9,14 +9,14 @@ import { cleanHeading } from "../../shared/heading";
 import type { Answer } from "./answer";
 import { termMatches } from "./authority";
 import { closestCoreIds } from "./coreSearch";
-import { chunksInOrder, namedRuleIds, rulesWithAmendments, toSource, type Context, type Search, type Source } from "./retrieve";
+import { chunksInOrder, namedRuleIds, rulesWithAmendments, toSource, type Context, type HeadingRef, type Search, type Source } from "./retrieve";
 import type { Store } from "./store";
 
 /** Missing rules looked up per answer, and the most of one's name that is searched for. */
 const MAX_MISSING = 3;
 const MAX_NAME_CHARS = 200;
 /** Chunks added per missing rule: a section's own, or the closest ones in all the rules and in the Core Rules alone. */
-const MAX_SECTION_CHUNKS = 3;
+const MAX_SECTION_CHUNKS = 6;
 const CLOSEST_RULES = 3;
 const CLOSEST_CORE = 2;
 /** Hits asked for to get CLOSEST_RULES that are in use and new. */
@@ -35,23 +35,23 @@ interface Lookup {
 }
 
 const SECTION = /(?<![\d.])\d{2}\.\d{2}(?:\.\d{2})?(?!\.?\d)/g;
-type Heading = { id: string; heading: string };
+/** What is left of "Core Rules (13.08)" or "see section 13.08" without the number names no rule. */
+const FILLER = /\b(?:core rules|sections?|see|the|rules?)\b|[()[\]]/gi;
 
-/** The chunks not in `have` of the sections whose numbers a missing rule gives ("13.08", "01.03.02"), in reading order. */
-function sectionChunks(rule: string, headings: Heading[], have: ReadonlySet<string>): Heading[] {
+/** The chunks of the sections whose numbers a missing rule gives ("13.08", "01.03.02"), in reading order. */
+function sectionChunks(rule: string, headings: HeadingRef[]): HeadingRef[] {
   return [...new Set(rule.match(SECTION) ?? [])].flatMap((n) =>
-    headings.filter((h) => !have.has(h.id) && cleanHeading(h.heading)?.startsWith(`${n} `))
-      .sort((a, b) => byPosition(a.id, b.id)).slice(0, MAX_SECTION_CHUNKS));
+    headings.filter((h) => cleanHeading(h.heading)?.startsWith(`${n} `)).sort((a, b) => byPosition(a.id, b.id)));
 }
 
 /** Whether a section found by number is the rule named with it: "15.08 Benefit of Cover" isn't 15.08 Fire Overwatch. */
-function sameRule(name: string, h: Heading): boolean {
+function sameRule(name: string, h: HeadingRef): boolean {
   const title = (cleanHeading(h.heading) ?? "").replace(/^[\d.]+ /, "").replace(/ \d+ ?CP$/i, "");
   return termMatches({ heading: null, text: title }, [name]) > 0 || termMatches({ heading: null, text: name }, [title]) > 0;
 }
 
 /** The Rules Appendix entries it names in full ("Rules Sequencing", 01.03.02), which namedRuleIds leaves to the search. */
-function appendixIds(rule: string, headings: Heading[]): string[] {
+function appendixIds(rule: string, headings: HeadingRef[]): string[] {
   return headings.filter((h) => {
     const name = /^\d{2}\.\d{2}\.\d{2} (.{5,})$/.exec(cleanHeading(h.heading) ?? "")?.[1];
     return !!name && termMatches({ heading: null, text: rule }, [name]) > 0;
@@ -68,21 +68,25 @@ function byPosition(a: string, b: string): number {
  * Ids of the chunks not in `have` that hold one missing rule: its section's, and unless that is plainly the rule it
  * names (a number can be wrong), its name's and the closest ones too.
  */
-async function lookUp(rule: string, headings: Heading[], have: ReadonlySet<string>, { search, store }: Lookup): Promise<string[]> {
-  const sections = sectionChunks(rule, headings, have);
-  const name = rule.replace(SECTION, " ").replace(/\b(?:core rules|sections?)\b/gi, " ").replace(/\s+/g, " ").replace(/^[\s:,–-]+|[\s:,–-]+$/g, "");
-  const numbered = sections.map((h) => h.id);
-  if (!name || sections.some((h) => sameRule(name, h))) return numbered;
+async function lookUp(rule: string, headings: HeadingRef[], have: ReadonlySet<string>, { search, store }: Lookup): Promise<string[]> {
+  const sections = sectionChunks(rule, headings);
+  const numbered = sections.map((h) => h.id).filter((id) => !have.has(id)).slice(0, MAX_SECTION_CHUNKS);
+  const name = rule.replace(SECTION, " ").replace(/\s+/g, " ").replace(/^[\s:,–-]+|[\s:,–-]+$/g, "");
+  const nameless = !/\p{L}/u.test(name.replace(FILLER, " "));
+  if (nameless || sections.some((h) => sameRule(name, h))) return numbered;
   // Its name may be one of the Core Rules', or only hold one ("Callidus Assassin: Fights First"), so search as well.
-  // The closest chunks always count as found: their scores can't tell related from not (CORE_SCORE_MARGIN), and
-  // asking again with unrelated text costs little.
-  const named = [...namedRuleIds(name, headings), ...appendixIds(name, headings)].filter((id) => !have.has(id));
-  const vector = await search.embed(name);
-  const hits = (await search.queryRules(vector, QUERY_K)).map((h) => h.id).filter((id) => !have.has(id));
-  const closest = (await chunksInOrder(hits, store)).slice(0, CLOSEST_RULES).map((c) => c.id);
-  const core = await closestCoreIds(vector, headings.map((h) => h.id), new Set([...have, ...closest]), search, CLOSEST_CORE)
-    .catch((err) => { console.error("core rules search failed", err); return []; });
-  return [...numbered, ...named, ...closest, ...core];
+  const known = [...numbered, ...[...namedRuleIds(name, headings), ...appendixIds(name, headings)].filter((id) => !have.has(id))];
+  try {
+    // The closest chunks always count as found: their scores can't tell related from not (CORE_SCORE_MARGIN), and
+    // asking again with unrelated text costs little.
+    const vector = await search.embed(name);
+    const hits = (await search.queryRules(vector, QUERY_K)).map((h) => h.id).filter((id) => !have.has(id));
+    known.push(...(await chunksInOrder(hits, store)).slice(0, CLOSEST_RULES).map((c) => c.id));
+    known.push(...await closestCoreIds(vector, headings.map((h) => h.id), new Set([...have, ...known]), search, CLOSEST_CORE));
+  } catch (err) {
+    console.error("missing rule search failed", err); // what was found so far still counts
+  }
+  return known;
 }
 
 /** The missing rules' text that `ctx` doesn't have yet, as sources numbered on from its own. */
@@ -90,14 +94,11 @@ export async function findMissing(missing: string[], ctx: Context, d: Lookup): P
   const rules = [...new Set(missing.map((m) => m.replace(/\s+/g, " ").trim().slice(0, MAX_NAME_CHARS)).filter(Boolean))].slice(0, MAX_MISSING);
   const headings = await d.store.coreRuleHeadings();
   const have = new Set(ctx.sources.filter((s) => !s.excerpt).map((s) => s.chunkId));
-  const found = await Promise.all(rules.map((rule) => lookUp(rule, headings, have, d).catch((err) => {
-    console.error("missing rule lookup failed", err); // the others may still be found
-    return [];
-  })));
+  const found = await Promise.all(rules.map((rule) => lookUp(rule, headings, have, d)));
   const rows = await chunksInOrder([...new Set(found.flat())], d.store);
   if (!rows.length) return [];
   // With the updates and FAQs that change them, like the rules the search finds.
-  const all = await rulesWithAmendments([], d.store, rows, [], [], have);
+  const all = await rulesWithAmendments([], d.store, rows, headings, [], have);
   return all.filter((c) => !have.has(c.id)).map((c, i) => toSource(c, ctx.sources.length + i));
 }
 
