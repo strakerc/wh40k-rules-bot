@@ -9,6 +9,8 @@ import type { Context } from "./retrieve";
 
 /** A little under a day, so the check doesn't drift later with every run. */
 export const CHECK_EVERY_MS = 23.5 * 60 * 60 * 1000;
+/** Models tested per check: if the newest won't do, the next one may. Keeps the cron run inside its request limit. */
+export const MAX_TESTS = 2;
 
 /**
  * [major, minor] of a released Opus ("claude-opus-5-6", "claude-opus-6", or an older id ending in its date), or null
@@ -25,8 +27,17 @@ export function isNewerOpus(a: string, b: string): boolean {
   return !!x && !!y && (x[0] - y[0] || x[1] - y[1]) > 0;
 }
 
-export function newestOpus(ids: string[]): string | null {
-  return ids.filter((id) => opusVersion(id)).reduce<string | null>((best, id) => (best === null || isNewerOpus(id, best) ? id : best), null);
+/**
+ * The models worth testing, best first: every Opus open to new users that is later than the one in use. If the one in
+ * use has been retired (it is no longer listed), the others from the default up count too, since answers fail with it.
+ */
+export function candidates(listed: Pick<Anthropic.ModelInfo, "id" | "line" | "lifecycle">[], using: string): string[] {
+  const gone = !listed.some((m) => m.id === using);
+  return listed
+    .filter((m) => m.line === "opus" && m.lifecycle === "active" && opusVersion(m.id) !== null)
+    .map((m) => m.id)
+    .filter((id) => id !== using && (isNewerOpus(id, using) || (gone && !isNewerOpus(DEFAULT_MODEL, id))))
+    .sort((x, y) => (isNewerOpus(x, y) ? -1 : isNewerOpus(y, x) ? 1 : 0));
 }
 
 export interface ModelStore {
@@ -114,29 +125,41 @@ export interface ModelCheckDeps {
   nowMs?: () => number;
 }
 
-/** The daily check. At most 3 D1 queries and 2 Claude requests (before retries). Never throws: failures are logged. */
+/**
+ * The daily check. At most 3 D1 queries and 1 + MAX_TESTS Claude requests (before retries). Never throws: failures are
+ * logged and kept with the result.
+ */
 export async function checkForNewerModel(d: ModelCheckDeps): Promise<ModelCheck> {
   if (d.pinned?.trim()) return "pinned";
   const nowMs = d.nowMs ?? Date.now;
-  let newest: string | null = null;
+  const failures: string[] = [];
+  const failed = (what: string, err: unknown) => {
+    console.error(JSON.stringify({ event: "model_check_failed", what, error: String(err) }));
+    failures.push(`${what} failed: ${String(err).slice(0, 300)}`);
+  };
   try {
     const started = nowMs();
     if (!(await d.store.claimCheck(new Date(started).toISOString(), new Date(started - CHECK_EVERY_MS).toISOString()))) return "not_due";
     const using = await currentModel(d.store);
-    // One page holds far more models than there are.
-    newest = newestOpus((await d.client.models.list({ limit: 1000 })).data.map((m) => m.id));
-    if (!newest || !isNewerOpus(newest, using)) {
-      await d.store.finishCheck(`up to date: ${using}`);
-      return "up_to_date";
+    // Without a lifecycle filter the list leaves out only retired models. One page holds far more than there are.
+    const listed = (await d.client.models.list({ limit: 1000 })).data;
+    if (!listed.some((m) => m.id === using)) failed(using, "the model in use is no longer offered");
+    for (const model of candidates(listed, using).slice(0, MAX_TESTS)) {
+      try {
+        await testModel(d.client, model);
+      } catch (err) {
+        failed(model, err);
+        continue;
+      }
+      await d.store.finishCheck([`moved from ${using} to ${model}`, ...failures].join("; "), { model, at: new Date(nowMs()).toISOString() });
+      console.log(JSON.stringify({ event: "model_switched", from: using, to: model }));
+      return "switched";
     }
-    await testModel(d.client, newest);
-    await d.store.finishCheck(`moved from ${using} to ${newest}`, { model: newest, at: new Date(nowMs()).toISOString() });
-    console.log(JSON.stringify({ event: "model_switched", from: using, to: newest }));
-    return "switched";
+    await d.store.finishCheck([failures.length ? `staying on ${using}` : `up to date: ${using}`, ...failures].join("; "));
+    return failures.length ? "failed" : "up_to_date";
   } catch (err) {
-    console.error(JSON.stringify({ event: "model_check_failed", model: newest, error: String(err) }));
-    await d.store.finishCheck(`failed${newest ? ` for ${newest}` : ""}: ${String(err).slice(0, 300)}`)
-      .catch(() => undefined); // already logged above; the bot stays on the model it has
+    failed("check", err);
+    await d.store.finishCheck(failures.join("; ")).catch(() => undefined); // already logged; the bot stays on the model it has
     return "failed";
   }
 }

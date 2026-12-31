@@ -4,22 +4,27 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MODEL } from "../src/answer";
-import { checkForNewerModel, currentModel, d1ModelStore, isNewerOpus, modelLookup, newestOpus } from "../src/model";
+import { candidates, checkForNewerModel, currentModel, d1ModelStore, isNewerOpus, modelLookup } from "../src/model";
 import { sqliteD1 } from "./d1-sqlite";
 
 const NEWER = "claude-opus-5-6";
 const GOOD = { answer: "It reaches 14\" [S2].", source_ids: ["S2"], note_ids: [], lore_ids: [], confidence: "high" };
 
-function setup(opts: { models?: string[]; reply?: object; answeredBy?: string; stop?: string; error?: Error } = {}) {
+type Listed = Parameters<typeof candidates>[0][number];
+const info = (id: string, lifecycle: Listed["lifecycle"] = "active"): Listed =>
+  ({ id, lifecycle, line: id.split("-")[1] as Listed["line"] });
+
+function setup(opts: { models?: string[]; reply?: object; answeredBy?: string; stop?: string; error?: Error; badModel?: string } = {}) {
   const { d1, raw } = sqliteD1();
   const store = d1ModelStore(d1);
   const asked: string[] = [];
-  const list = vi.fn(async () => ({ data: (opts.models ?? ["claude-sonnet-9", DEFAULT_MODEL, NEWER]).map((id) => ({ id })) }));
+  const list = vi.fn(async () => ({ data: (opts.models ?? ["claude-sonnet-9", DEFAULT_MODEL, NEWER]).map((id) => info(id)) }));
   const client = {
     models: { list },
     beta: { messages: { create: async (body: { model: string }) => {
       asked.push(body.model);
       if (opts.error) throw opts.error;
+      if (body.model === opts.badModel) throw new Error("400 not available");
       return { model: opts.answeredBy ?? body.model, stop_reason: opts.stop ?? "end_turn", content: [{ type: "text", text: JSON.stringify(opts.reply ?? GOOD) }] };
     } } },
   } as unknown as Anthropic;
@@ -31,11 +36,18 @@ function setup(opts: { models?: string[]; reply?: object; answeredBy?: string; s
 beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); vi.spyOn(console, "error").mockImplementation(() => {}); });
 afterEach(() => vi.restoreAllMocks());
 
-describe("newestOpus", () => {
-  it("picks the highest released Opus, whatever the order", () => {
-    expect(newestOpus(["claude-opus-5-5", "claude-opus-5-10", "claude-opus-5-6", "claude-fable-9", "claude-opus-4-1-20250805"])).toBe("claude-opus-5-10");
-    expect(newestOpus(["claude-opus-5-10", "claude-opus-6"])).toBe("claude-opus-6");
-    expect(newestOpus(["claude-opus-7-preview", "claude-opus-7-fast", "claude-sonnet-7"])).toBeNull();
+describe("candidates", () => {
+  it("lists every later released Opus, newest first, whatever the order", () => {
+    const listed = ["claude-opus-5-5", "claude-opus-5-6", "claude-opus-6", "claude-opus-5-10", "claude-fable-9", "claude-opus-4-8", "claude-opus-7-preview", "claude-opus-7-fast"];
+    expect(candidates(listed.map((id) => info(id)), "claude-opus-5-5")).toEqual(["claude-opus-6", "claude-opus-5-10", "claude-opus-5-6"]);
+  });
+
+  it("leaves out models on their way out", () => {
+    expect(candidates([info(DEFAULT_MODEL), info(NEWER, "deprecated")], DEFAULT_MODEL)).toEqual([]);
+  });
+
+  it("goes back, but never past the default, when the model in use is retired", () => {
+    expect(candidates([info("claude-opus-4-8"), info(DEFAULT_MODEL)], NEWER)).toEqual([DEFAULT_MODEL]);
   });
 
   it("reads a date in an id as a date, not a version", () => {
@@ -75,17 +87,33 @@ describe("checkForNewerModel", () => {
     const t = setup(opts);
     expect(await t.check()).toBe("failed");
     expect(await currentModel(t.store)).toBe(DEFAULT_MODEL);
-    expect(t.row()!.result).toMatch(new RegExp(`^failed for ${NEWER}: `));
+    expect(t.row()!.result).toMatch(new RegExp(`${NEWER} failed: `));
     expect(await t.check("2027-01-02T00:05:00.000Z")).toBe("failed");
     expect(t.asked).toHaveLength(2);
   });
 
   it("keeps the model it moved to when a later one fails", async () => {
-    const t = setup({ models: ["claude-opus-6"], stop: "refusal" });
+    const t = setup({ models: [NEWER, "claude-opus-6"], stop: "refusal" });
     await t.store.claimCheck("2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z");
     await t.store.finishCheck("moved", { model: NEWER, at: "2026-12-01T00:00:00.000Z" });
     expect(await t.check()).toBe("failed");
     expect(await currentModel(t.store)).toBe(NEWER);
+  });
+
+  it("takes the next newest when the newest fails", async () => {
+    const t = setup({ models: [DEFAULT_MODEL, NEWER, "claude-opus-6"], badModel: "claude-opus-6" });
+    expect(await t.check()).toBe("switched");
+    expect(t.asked).toEqual(["claude-opus-6", NEWER]);
+    expect(await currentModel(t.store)).toBe(NEWER);
+    expect(t.row()!.result).toContain("claude-opus-6 failed: ");
+  });
+
+  it("returns to the default when the model in use is retired", async () => {
+    const t = setup({ models: [DEFAULT_MODEL] });
+    await t.store.claimCheck("2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z");
+    await t.store.finishCheck("moved", { model: NEWER, at: "2026-12-01T00:00:00.000Z" });
+    expect(await t.check()).toBe("switched");
+    expect(await currentModel(t.store)).toBe(DEFAULT_MODEL);
   });
 
   it("does nothing when a model is pinned, and the bot uses that one", async () => {
