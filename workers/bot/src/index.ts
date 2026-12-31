@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { askClaude, DEFAULT_MODEL } from "./answer";
+import { askClaude } from "./answer";
 import { handleAnnounce } from "./announce";
 import { editOriginal, verifySignature, type Interaction } from "./discord";
 import { answerJob, correctionJob, handle, isCorrectionJob, type AnswerJob, type CorrectionJob, type Deps } from "./handlers";
@@ -8,6 +8,7 @@ import { botApi } from "./botApi";
 import { d1DispatchStore, dispatchWahapediaRefresh } from "./dispatch";
 import { d1FollowupStore, followupJob, isFollowupJob, type FollowupJob } from "./followups";
 import { isMatchupJob, matchupDeps, matchupJob, type MatchupJob } from "./matchup";
+import { checkForNewerModel, d1ModelStore, modelLookup } from "./model";
 import { cloudflareSearch } from "./retrieve";
 import { cronPlan, runScheduled } from "./scheduled";
 import { d1Store } from "./store";
@@ -23,6 +24,7 @@ export interface Env {
   ANSWERS: Queue<QueueJob>;
   DISCORD_PUBLIC_KEY: string;
   ANTHROPIC_API_KEY: string;
+  /** Optional: a Claude model id to stay on. Empty: the bot keeps itself on the newest Opus (model.ts). */
   CLAUDE_MODEL?: string;
   JUDGE_ROLE_ID?: string;
   ALLOWED_GUILD_ID?: string;
@@ -53,6 +55,8 @@ const MAX_BODY_BYTES = 64 * 1024;
  */
 const CLAUDE_TIMEOUT_MS = 4 * 60 * 1000;
 const CLAUDE_MAX_RETRIES = 1;
+/** The daily check of a newer model asks one short question. */
+const MODEL_CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 
 function syncDeps(env: Env): SyncDeps {
   return {
@@ -67,12 +71,12 @@ function syncDeps(env: Env): SyncDeps {
 
 function deps(env: Env, ctx: ExecutionContext): Deps {
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
-  const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
+  const model = modelLookup(env);
   return {
     store: d1Store(env.DB),
     search: cloudflareSearch(env),
-    ask: (question, context, followUp) => askClaude(client, question, context, model, followUp),
-    classify: (question, answer, text) => classifyReply(client, model, question, answer, text),
+    ask: async (question, context, followUp) => askClaude(client, question, context, await model(), followUp),
+    classify: async (question, answer, text) => classifyReply(client, await model(), question, answer, text),
     editOriginal: (appId, token, msg) => editOriginal(appId, token, msg),
     enqueueAnswer: async (job) => void (await env.ANSWERS.send(job)),
     defer: (work) => ctx.waitUntil(work),
@@ -126,6 +130,7 @@ export default {
   // Answers /rules and /matchup questions and writes follow-ups. One message per batch so nobody waits on someone else's question.
   async queue(batch, env, ctx): Promise<void> {
     const d = deps(env, ctx);
+    const model = modelLookup(env);
     for (const msg of batch.messages) {
       const job = msg.body;
       if (isFollowupJob(job)) {
@@ -134,14 +139,13 @@ export default {
         // Without the bot token nothing can be posted; the cron finds the job dropped and retries it later.
         if (botToken && guildId) {
           const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
-          const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
           const api = botApi(botToken, guildId);
           await followupJob(job, {
             followups: d1FollowupStore(env.DB),
             store: d.store,
             search: d.search,
             glossary: d.glossary,
-            ask: (question, context, followUp) => askClaude(client, question, context, model, followUp),
+            ask: async (question, context, followUp) => askClaude(client, question, context, await model(), followUp),
             post: (channelId, body) => api.postMessage(channelId, body),
             now: d.now,
           }); // never throws; a failure is recorded and retried by the cron
@@ -154,7 +158,7 @@ export default {
         }
       } else if (isMatchupJob(job)) {
         const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: CLAUDE_MAX_RETRIES });
-        await matchupJob(job, matchupDeps(env.DB, client, env.CLAUDE_MODEL || DEFAULT_MODEL, d.editOriginal)); // never throws
+        await matchupJob(job, matchupDeps(env.DB, client, await model(), d.editOriginal)); // never throws
       } else {
         await answerJob(job, d); // never throws; failures are posted to Discord
       }
@@ -167,6 +171,7 @@ export default {
   // Every 30 minutes, first: keep the slash commands registered and the roster in step with the server.
   // Once a day, on the first run at or after 04:20 UTC without the 15-minute jobs (so it fits the invocation's
   // request and query limits): start the Wahapedia refresh in the data repo.
+  // Once a day, also on a run without the 15-minute jobs: look for a newer Opus, test it and move to it.
   // Awaited rather than passed to waitUntil, so the run gets a cron trigger's full time limit.
   async scheduled(event, env): Promise<void> {
     const plan = cronPlan(event.scheduledTime);
@@ -177,6 +182,13 @@ export default {
         ? undefined
         : dispatchWahapediaRefresh({ token: env.GITHUB_DISPATCH_TOKEN, store: d1DispatchStore(env.DB), scheduledTimeMs: event.scheduledTime })
           .catch((err) => console.error(JSON.stringify({ event: "wahapedia_dispatch_failed", error: String(err) }))),
+      plan.full
+        ? undefined
+        : checkForNewerModel({
+          client: new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: MODEL_CHECK_TIMEOUT_MS, maxRetries: 0 }),
+          store: d1ModelStore(env.DB),
+          pinned: env.CLAUDE_MODEL,
+        }), // never throws
       runScheduled(env, sync, { full: plan.full }).catch((err) => console.error(JSON.stringify({ event: "scheduled_failed", error: String(err) }))),
     ]);
   },

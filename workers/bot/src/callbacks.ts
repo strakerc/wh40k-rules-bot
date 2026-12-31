@@ -13,7 +13,7 @@
 // Workers can't hold a Gateway connection, so like feedback.ts this polls Discord's REST API from the cron.
 
 import Anthropic from "@anthropic-ai/sdk";
-import { RefusedError } from "./answer";
+import { missedSchema, RefusedError } from "./answer";
 import { compareSnowflakes, DiscordHttpError, RateLimitedError, type Channel, type ChatApi, type DiscordMessage } from "./botApi";
 import type { Budget } from "./feedback";
 import { LIMITS, tidbitKey } from "./members";
@@ -530,6 +530,7 @@ export async function pickCallbacks(client: Anthropic, model: string, transcript
   });
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to read the chat");
   if (response.stop_reason === "max_tokens") throw new BadOutputError("callback picks were cut off (max_tokens)");
+  if (missedSchema(response)) throw new BadOutputError("callback picks didn't fit the output format");
   const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
   let v: { callbacks?: CallbackPick[] };
   try {

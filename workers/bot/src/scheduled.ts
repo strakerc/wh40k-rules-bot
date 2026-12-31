@@ -3,7 +3,6 @@
 // callbacks from public chat.
 
 import Anthropic from "@anthropic-ai/sdk";
-import { DEFAULT_MODEL } from "./answer";
 import { botApi, DiscordHttpError, matchChannel, RateLimitedError, type BotApi } from "./botApi";
 import { classifyReply } from "./classify";
 import { d1ChatStore, learnFromChat, pickCallbacks } from "./callbacks";
@@ -12,6 +11,7 @@ import { d1FeedbackStore, type ReleaseStore } from "./feedbackStore";
 import { d1FollowupStore, queueFollowups } from "./followups";
 import { d1MemberStore, type MemberStore } from "./members";
 import type { Env } from "./index";
+import { modelLookup } from "./model";
 import { announceReleases, MAX_ITEMS_PER_POST, NotSentError, writeWithClaude, type CastMember } from "./release";
 import notes from "./release-notes.json";
 import type { ReleaseNotesFile } from "./releaseNotes";
@@ -182,8 +182,8 @@ export async function runScheduled(env: Env, first?: () => Promise<void>, opts: 
   }
   // Before the lock, so a problem in the jobs below (or a run still holding it) never stops the roster sync.
   if (first) await first().catch((err) => console.error(JSON.stringify({ event: "scheduled_sync_failed", error: String(err) })));
-  // Taking and releasing the lock are 2 queries; follow-ups and announcements take what they use, the feedback job the rest.
-  const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 2 };
+  // Taking and releasing the lock are 2 queries and looking up the model 1; follow-ups and announcements take what they use, the feedback job the rest.
+  const budget: Budget = { requests: REQUEST_BUDGET, queries: QUERY_BUDGET - 3 };
   const now = () => new Date().toISOString();
   // Corrections whose 5-minute window has closed get a follow-up answer, written by the queue consumer. Before the
   // lock, so a long run before this one never holds them up (a correction is claimed once, so two runs can't queue it twice),
@@ -208,7 +208,7 @@ export async function runScheduled(env: Env, first?: () => Promise<void>, opts: 
     const api = botApi(botToken, guildId);
     const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: CLAUDE_TIMEOUT_MS, maxRetries: 0 });
     const releaseClient = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: RELEASE_TIMEOUT_MS, maxRetries: 0 });
-    const model = env.CLAUDE_MODEL || DEFAULT_MODEL;
+    const model = modelLookup(env);
 
     const channelName = env.RELEASE_CHANNEL?.trim();
     try {
@@ -221,9 +221,9 @@ export async function runScheduled(env: Env, first?: () => Promise<void>, opts: 
           items: (notes as ReleaseNotesFile).items,
           silent: (notes as ReleaseNotesFile).silent,
           store: countedReleaseStore(feedback, budget),
-          write: (system, user) => {
+          write: async (system, user) => {
             budget.requests--;
-            return writeWithClaude(releaseClient, model, system, user);
+            return writeWithClaude(releaseClient, await model(), system, user);
           },
           lookupCast: rosterCast(d1MemberStore(env.DB), budget, { builderName: env.BUILDER_NAME?.trim() || "Builder" }),
           post: async (content) => {
@@ -246,7 +246,7 @@ export async function runScheduled(env: Env, first?: () => Promise<void>, opts: 
       await learnFromChat({
         api,
         store: d1ChatStore(env.DB),
-        classify: (transcript) => pickCallbacks(chatClient, model, transcript),
+        classify: async (transcript) => pickCallbacks(chatClient, await model(), transcript),
         now,
         nowMs: () => Date.now(),
         guildId,
@@ -259,7 +259,7 @@ export async function runScheduled(env: Env, first?: () => Promise<void>, opts: 
       feedback,
       api,
       search: cloudflareSearch(env),
-      classify: (q, a, r) => classifyReply(client, model, q, a, r),
+      classify: async (q, a, r) => classifyReply(client, await model(), q, a, r),
       now,
       nowMs: () => Date.now(),
       guildId,

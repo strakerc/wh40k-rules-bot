@@ -6,6 +6,7 @@ import { citationKeys } from "./render";
 import type { Context, Lore, Note, Source } from "./retrieve";
 import { coreRulesText, TooMuchTextError } from "./wholeCore";
 
+/** Used until the daily check has moved the bot to a newer Opus (model.ts). */
 export const DEFAULT_MODEL = "claude-opus-5-5";
 
 export interface Answer {
@@ -195,6 +196,25 @@ function notTaken(err: InstanceType<typeof Anthropic.APIError>): boolean {
   return status === undefined || status === 413 || status === 429 || status >= 500 || (status === 400 && /too long/i.test(err.message));
 }
 
+/** From Opus 5.6 on, a reply can end without fitting the JSON schema it was given, and must then be thrown away. */
+export function missedSchema(response: { stop_reason: string | null }): boolean {
+  return response.stop_reason === "schema_enforcement_failed"; // newer than the SDK's own list of stop reasons
+}
+
+/**
+ * A resend starts at most this long after the first request, and gets one shorter try. Both together (5 minutes) stay
+ * under what one request with its retry may already take (8, see index.ts), so it never makes an answer any later.
+ */
+export const RESEND_WITHIN_MS = 2 * 60 * 1000;
+const RESEND_OPTIONS = { timeout: 3 * 60 * 1000, maxRetries: 0 };
+
+/** Sends a request, and once more if the reply missed its schema: it comes back as a success, so the SDK won't retry it. */
+export async function sendForSchema<T extends { stop_reason: string | null }>(send: (options?: { timeout: number; maxRetries: number }) => Promise<T>, nowMs: () => number = Date.now): Promise<T> {
+  const started = nowMs();
+  const response = await send();
+  return missedSchema(response) && nowMs() - started < RESEND_WITHIN_MS ? send(RESEND_OPTIONS) : response;
+}
+
 export async function askClaude(
   client: Anthropic,
   question: string,
@@ -203,7 +223,7 @@ export async function askClaude(
   followUp?: FollowUp,
 ): Promise<Answer> {
   const core = coreRulesText(ctx, inert);
-  const request = client.beta.messages.create({
+  const response = await sendForSchema((options) => client.beta.messages.create({
     model,
     max_tokens: 16000,
     betas: ["server-side-fallback-2026-07-01"],
@@ -218,17 +238,16 @@ export async function askClaude(
         { type: "text", text: buildUserMessage(question, ctx, followUp) },
       ],
     }],
-    // The excerpts are the retry (askWhatFits), and don't wait out a rate limit first.
-  }, core ? { maxRetries: 0 } : undefined);
-  const response = await request.catch((err) => {
+    // With the Core Rules the excerpts are the retry (askWhatFits), and don't wait out a rate limit first.
+  }, options ?? (core ? { maxRetries: 0 } : undefined))).catch((err) => {
     if (core && err instanceof Anthropic.APIError && notTaken(err)) throw new TooMuchTextError(String(err));
     throw err;
   });
-  const { input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens } = response.usage;
-  console.log(JSON.stringify({ event: "answer_usage", input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens }));
+  console.log(JSON.stringify({ event: "answer_usage", model: response.model, usage: response.usage })); // token counts, to see what answers cost
 
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to answer");
   if (response.stop_reason === "max_tokens") throw new Error("answer was cut off (max_tokens)");
+  if (missedSchema(response)) throw new Error("answer didn't fit the output format");
 
   const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
   const parsed = JSON.parse(text) as { answer: string; source_ids: string[]; note_ids: string[]; lore_ids?: string[]; confidence: Answer["confidence"]; missing_rules?: string[] };

@@ -1,7 +1,7 @@
 // Sorts a member's reply to one of the bot's answers: is it a correction the bot should learn from?
 
 import Anthropic from "@anthropic-ai/sdk";
-import { RefusedError } from "./answer";
+import { missedSchema, RefusedError } from "./answer";
 import type { ReplyKind } from "./feedbackStore";
 
 export interface ReplyVerdict {
@@ -62,6 +62,7 @@ export async function classifyReply(client: Anthropic, model: string, question: 
   });
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to sort the reply");
   if (response.stop_reason === "max_tokens") throw new Error("reply verdict was cut off (max_tokens)");
+  if (missedSchema(response)) throw new Error("reply verdict didn't fit the output format");
   const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
   const v = JSON.parse(text) as ReplyVerdict;
   return { kind: v.kind, correction: v.correction.trim(), reference: v.reference.trim(), quip: (v.quip ?? "").trim() };

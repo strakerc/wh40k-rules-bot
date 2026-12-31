@@ -39,7 +39,8 @@
   "vars": {
     // Not secret: the Discord app's id, used to register commands from the cron.
     "DISCORD_APPLICATION_ID": "1576001132306636940",
-    "CLAUDE_MODEL": "claude-opus-5-5",
+    // Empty: the bot keeps itself on the newest Opus, tested before it is used (src/model.ts). Set a model id to pin it.
+    "CLAUDE_MODEL": "",
     // Optional: Discord role id whose members can verify/reject corrections (besides Manage Messages).
     "JUDGE_ROLE_ID": "",
     // Recommended: your Discord server id. The bot then refuses to work in any other server.
