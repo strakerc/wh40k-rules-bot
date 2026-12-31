@@ -1,7 +1,7 @@
 // The steps of a battle in order: a question about redeploying must learn that the first turn isn't decided yet.
 import { describe, expect, it } from "vitest";
 import { buildUserMessage } from "../src/answer";
-import { asksBattleOrder, battleSequenceLines, checkBattleSteps, readBattleSequences } from "../src/battleSteps";
+import { asksBattleOrder, battleSequenceLines, checkBattleSteps, readBattleSequences, stepChunks } from "../src/battleSteps";
 import { retrieve } from "../src/retrieve";
 import { battleStepRows, type ChunkRow } from "../src/store";
 import { sqliteD1 } from "./d1-sqlite";
@@ -64,6 +64,8 @@ describe("readBattleSequences", () => {
     const rows = [...companion(), ...companion({ title: "Warhammer Doubles - Event Companion" }, "doubles")];
     expect(readBattleSequences(rows, "who goes first?").map((s) => s.from)).toEqual(["Warhammer Events (Games Workshop's Event Companion)"]);
     expect(readBattleSequences(rows, "In a double event, who goes first?")[1]!.from).toBe("Warhammer Doubles events (Games Workshop's Doubles Event Companion)");
+    expect(readBattleSequences(rows, "My team has a double-shot gun, who goes first?")).toHaveLength(1);
+    expect(stepChunks(readBattleSequences([...rows, ...deck()], "At Doubles, who deploys first?")).filter((c) => c.heading!.endsWith("Deploy Armies")).map((c) => c.doc_id)).toEqual(["doubles"]);
     const broken = readBattleSequences(rows.filter((c) => c.id !== rows.at(-3)!.id), "At a Doubles event, who goes first?");
     expect(battleSequenceLines(broken)[1]).toBe("Warhammer Doubles events (Games Workshop's Doubles Event Companion): the order couldn't be read");
   });

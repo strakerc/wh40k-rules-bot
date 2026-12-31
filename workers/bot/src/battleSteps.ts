@@ -16,6 +16,8 @@ export interface BattleSequence {
   from: string;
   /** Games Workshop's own document, rather than Wahapedia's transcription of the mission deck. */
   official: boolean;
+  /** From the companion of a kind of event the question names. */
+  event?: boolean;
   /** The steps by name, in order, up to the start of the battle, each with its first chunk. None when they couldn't be read. */
   steps: { name: string; row: ChunkRow }[];
 }
@@ -82,25 +84,30 @@ export function readBattleSequences(rows: ChunkRow[], question = ""): BattleSequ
     return all.length ? [{ from, official, steps: readSteps(all.filter((c) => c.doc_id === all[0]!.doc_id)) }] : [];
   };
   const companion = (is: (title: string) => boolean) => (c: ChunkRow) => c.category === "event-companions" && is(c.title);
-  // "a double event" names Doubles too.
-  const words = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/s\b/g, "").trim()} `;
+  const words = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  // "At Doubles" and "a double event" name Doubles; "my team" doesn't name Teams.
+  const names = (event: string) =>
+    new RegExp(`\\b(?:${words(event)}|${words(event).replace(/s$/, "")} (?:events?|games?|tournaments?|battles?))\\b`).test(words(question));
   const events = [...new Set(rows.flatMap((c) => (c.category === "event-companions" ? eventOf(c.title) ?? [] : [])))]
-    .filter((e) => words(question).includes(words(e)));
+    .filter((e) => names(e));
   const read = [
     ...newest(companion(isMainCompanion), "Warhammer Events (Games Workshop's Event Companion)", true),
-    ...events.flatMap((e) => newest(companion((t) => eventOf(t) === e), `Warhammer ${e} events (Games Workshop's ${e} Event Companion)`, true)),
+    ...events.flatMap((e) => newest(companion((t) => eventOf(t) === e), `Warhammer ${e} events (Games Workshop's ${e} Event Companion)`, true).map((s) => ({ ...s, event: true }))),
     ...newest(isDeck, "Chapter Approved games (the mission deck, via Wahapedia)", false),
   ];
   return read.some((s) => s.steps.length) ? read : [];
 }
 
 /**
- * The chunks to give with the lists: how each source says the first turn is decided, and for the last one (the mission
- * deck, when it can be read) what happens in every step before it, such as who sets up a unit first.
+ * The chunks to give with the lists: how each source says the first turn is decided, and what happens in the other setup
+ * steps, such as who sets up a unit first. Those come from the event's companion when the question names one, else
+ * from the last source (the mission deck, when it can be read).
  */
 export function stepChunks(sequences: BattleSequence[]): ChunkRow[] {
-  const last = sequences.filter((s) => s.steps.length).at(-1);
-  return sequences.flatMap((s) => s.steps.filter((x) => (s === last ? isSetupStep(x.name) : FIRST_TURN.test(x.name))).map((x) => x.row));
+  const read = sequences.filter((s) => s.steps.length);
+  const events = read.filter((s) => s.event);
+  const whole = events.length ? events : read.slice(-1);
+  return sequences.flatMap((s) => s.steps.filter((x) => (whole.includes(s) ? isSetupStep(x.name) : FIRST_TURN.test(x.name))).map((x) => x.row));
 }
 
 /** The chunk of a sequence that says how the first turn is decided; none when its steps couldn't be read. */
