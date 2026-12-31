@@ -489,7 +489,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   const sequences = asksBattleOrder(text, chunks) ? await battleSequences(text, store) : [];
   const cited = [
     ...(pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []),
-    ...sequences.map((s) => toSource(firstTurnStep(s), 0)),
+    ...sequences.flatMap((s) => { const row = firstTurnStep(s); return row ? [toSource(row, 0)] : []; }),
   ].filter((s) => !found.has(s.chunkId));
   const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i))]
     .map((s, i) => ({ ...s, key: `S${i + 1}` }));
@@ -518,7 +518,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   return {
     sources, notes, terms, ...(lore.length ? { lore } : {}), ...(changelog ? { changelog: changelog.status } : {}),
     ...(pairings ? { pairings: pairingLines(pairings.all, (p) => ` [${keyOf.get(p.row.id)}]`) } : {}),
-    ...(sequences.length ? { battleSequence: battleSequenceLines(sequences, (s) => ` [${keyOf.get(firstTurnStep(s).id)}]`) } : {}),
+    ...(sequences.length ? { battleSequence: battleSequenceLines(sequences, (s) => ` [${keyOf.get(firstTurnStep(s)!.id)}]`) } : {}),
   };
 }
 

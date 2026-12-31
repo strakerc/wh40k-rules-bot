@@ -38,8 +38,8 @@ describe("readBattleSequences", () => {
   });
 
   it("counts a step split over two chunks once, and an FAQ box not at all", () => {
-    const rows = deck(["Select Secondary Missions", "Select Secondary Missions", "FAQ", "Determine First Turn", "Begin the Battle"]);
-    expect(names(rows)).toEqual([["Select Secondary Missions", "Determine First Turn", "Begin the Battle"]]);
+    const rows = deck([...SETUP.slice(0, 2), "Select Secondary Missions", "FAQ", ...SETUP.slice(2)]);
+    expect(names(rows)).toEqual([SETUP]);
   });
 
   it("leaves out an order with a step missing, and one without the first turn or the battle's start", () => {
@@ -51,18 +51,25 @@ describe("readBattleSequences", () => {
   it("isn't thrown off by another numbered heading in the companion", () => {
     const stray = chunk("companion:v1:9:0", { page: 9, heading: "2 Player Teams", title: "Warhammer Event Companion", category: "event-companions", last_updated: "2026-12-09" });
     expect(names([...companion(), stray])).toEqual([SETUP]);
+    const days = { ...stray, id: "companion:v1:1:0", page: 1, heading: "1 Day Events" };
+    const later = companion().map((c) => ({ ...c, id: c.id.replace(/:(\d):/, (_, p) => `:${Number(p) + 1}:`), page: c.page + 1 }));
+    expect(names([days, ...later])).toEqual([SETUP]);
   });
 
   it("reads another event's companion only when the question names the event", () => {
     const rows = [...companion(), ...companion({ title: "Warhammer Doubles - Event Companion" }, "doubles")];
     expect(readBattleSequences(rows, "who goes first?").map((s) => s.from)).toEqual(["Warhammer Events (Games Workshop's Event Companion)"]);
     expect(readBattleSequences(rows, "At a Doubles event, who goes first?")[1]!.from).toBe("Warhammer Doubles events (Games Workshop's Doubles Event Companion)");
+    const broken = readBattleSequences(rows.filter((c) => c.id !== rows.at(-3)!.id), "At a Doubles event, who goes first?");
+    expect(battleSequenceLines(broken)[1]).toBe("Warhammer Doubles events (Games Workshop's Doubles Event Companion): the order couldn't be read");
   });
 
   it("reads the newest of two companions, and none when that one can't be read", () => {
-    const old = companion({ last_updated: "2026-06-01" }, "old", ["Determine First Turn", "Begin the Battle"]);
+    const old = companion({ last_updated: "2026-06-01" }, "old", [...SETUP].reverse());
     expect(names([...old, ...companion()])).toEqual([SETUP]);
     expect(names([...old, ...companion().filter((_, i) => i !== 2)])).toEqual([]);
+    const pack = chunk("pack:v1:1:0", { page: 1, heading: "1 Terrain", title: "Warhammer Event Terrain Pack", category: "event-companions", last_updated: "2027-01-01" });
+    expect(names([...companion(), pack])).toEqual([SETUP]);
   });
 });
 
@@ -141,7 +148,7 @@ describe("battleStepRows", () => {
     add(c);
     add(d);
     add({ ...companion(v1)[3]!, id: "companion:v0:2:10", doc_version: "v0" }); // the version before
-    add({ ...companion(v1)[4]!, id: "companion:v1:9:0", heading: "Layout a" });
+    add({ ...companion(v1)[4]!, id: "companion:v1:9:0", page: 9, heading: "Layout a" });
     add(companion(v1, "gone")[0]!, false);
     add(chunk("core:v1:1:0", { ...v1, page: 1, heading: "01.01 Rounds" }));
     expect((await battleStepRows(d1)).map((r) => r.id).sort()).toEqual([c.id, d.id].sort());

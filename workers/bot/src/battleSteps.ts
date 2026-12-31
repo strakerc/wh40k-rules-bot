@@ -21,11 +21,12 @@ export interface BattleSequence {
 }
 
 const FIRST_TURN = /^determine first turn$/i;
-const BEGIN = /^begin the battle$/i;
 /** The steps between choosing sides and the first battle round: a question that finds one is about this order. */
-const SETUP_STEP = /^(?:declare battle formations|deploy armies|redeploy units|determine first turn|resolve pre-battle rules)$/i;
+const SETUP_STEPS = ["declare battle formations", "deploy armies", "redeploy units", "determine first turn", "resolve pre-battle rules"];
+const isSetupStep = (name: string) => SETUP_STEPS.includes(name.toLowerCase());
 
-/** "Warhammer Doubles - Event Companion" gives "Doubles": it is for that kind of event only. null for the main companion. */
+const isMainCompanion = (title: string) => /^warhammer event companion$/i.test(title.trim());
+/** "Warhammer Doubles - Event Companion" gives "Doubles": it is for that kind of event only. null for any other title. */
 const eventOf = (title: string) => /^(?:warhammer\s+)?(.+?)\s+[-–]\s*event companion/i.exec(title)?.[1] ?? null;
 const isDeck = (c: Pick<ChunkRow, "doc_id">) => c.doc_id.startsWith("wp::mission::");
 
@@ -47,24 +48,27 @@ function readingOrder(a: ChunkRow, b: ChunkRow): number {
 }
 
 /**
- * One document's steps. Numbered ones are read as the run counting up from 1, so another numbered heading elsewhere
- * isn't a step, and a step that is missing ends the run. null unless it goes through Determine First Turn to the start
- * of the battle: a list that stops short would pass for the whole order.
+ * One document's steps. Numbered ones are read as the run counting up from a 1, so another numbered heading elsewhere
+ * isn't a step, and a step that is missing ends the run. null unless it has every step from the battle formations to the
+ * start of the battle: a list without one would pass for the whole order.
  */
 function readSteps(rows: ChunkRow[]): BattleSequence["steps"] | null {
-  const steps: BattleSequence["steps"] = [];
+  let steps: BattleSequence["steps"] = [];
+  const whole = () => [...SETUP_STEPS, "begin the battle"].every((n) => steps.some((s) => s.name.toLowerCase() === n));
   for (const row of [...rows].sort(readingOrder)) {
     const step = stepOf(row);
+    if (step?.n === 1 && !whole()) steps = []; // the one before it was another heading, like "1 Day Events"
     if (!step || steps.some((s) => s.name === step.name)) continue; // a long step carries on in its next chunk
     if (step.n === null || step.n === steps.length + 1) steps.push({ name: step.name, row });
   }
-  return [FIRST_TURN, BEGIN].every((re) => steps.some((s) => re.test(s.name))) ? steps : null;
+  return whole() ? steps : null;
 }
 
 /**
  * The order of a battle's steps in each source (from Store.battleStepRows), official first: the main Event Companion,
  * the companion of each other kind of event the question names ("Doubles"), and the mission deck. Of two versions the
- * newest counts, and none is read when that one can't be: an older order must not pass for the current one.
+ * newest counts, and none is read when that one can't be: an older order must not pass for the current one. A named
+ * event whose companion can't be read has no steps, so the answer can say so.
  */
 export function readBattleSequences(rows: ChunkRow[], question = ""): BattleSequence[] {
   const newest = (of: (c: ChunkRow) => boolean, from: string, official: boolean): BattleSequence[] => {
@@ -72,23 +76,29 @@ export function readBattleSequences(rows: ChunkRow[], question = ""): BattleSequ
     const steps = all.length ? readSteps(all.filter((c) => c.doc_id === all[0]!.doc_id)) : null;
     return steps ? [{ from, official, steps }] : [];
   };
-  const companion = (event: string | null) => (c: ChunkRow) => c.category === "event-companions" && eventOf(c.title) === event;
+  const companion = (is: (title: string) => boolean) => (c: ChunkRow) => c.category === "event-companions" && is(c.title);
   const asked = ` ${question.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `;
   const events = [...new Set(rows.flatMap((c) => (c.category === "event-companions" ? eventOf(c.title) ?? [] : [])))]
     .filter((e) => asked.includes(` ${e.toLowerCase()} `));
   return [
-    ...newest(companion(null), "Warhammer Events (Games Workshop's Event Companion)", true),
-    ...events.flatMap((e) => newest(companion(e), `Warhammer ${e} events (Games Workshop's ${e} Event Companion)`, true)),
+    ...newest(companion(isMainCompanion), "Warhammer Events (Games Workshop's Event Companion)", true),
+    ...events.flatMap((e) => {
+      const from = `Warhammer ${e} events (Games Workshop's ${e} Event Companion)`;
+      const read = newest(companion((t) => eventOf(t) === e), from, true);
+      return read.length ? read : [{ from, official: true, steps: [] }];
+    }),
     ...newest(isDeck, "Chapter Approved games (the mission deck, via Wahapedia)", false),
   ];
 }
 
-/** The chunk of a sequence that says how the first turn is decided. */
-export const firstTurnStep = (s: BattleSequence): ChunkRow => s.steps.find((x) => FIRST_TURN.test(x.name))!.row;
+/** The chunk of a sequence that says how the first turn is decided; none when its steps couldn't be read. */
+export const firstTurnStep = (s: BattleSequence): ChunkRow | undefined => s.steps.find((x) => FIRST_TURN.test(x.name))?.row;
 
 /** One line per source: its steps in order, with what `cite` gives after the source's name. */
 export function battleSequenceLines(sequences: BattleSequence[], cite: (s: BattleSequence) => string = () => ""): string[] {
-  return sequences.map((s) => `${s.from}${cite(s)}: ${s.steps.map((x, i) => `${i + 1}. ${x.name}`).join("; ")}`);
+  return sequences.map((s) => s.steps.length
+    ? `${s.from}${cite(s)}: ${s.steps.map((x, i) => `${i + 1}. ${x.name}`).join("; ")}`
+    : `${s.from}: the order couldn't be read`);
 }
 
 const ORDER_QUESTION = new RegExp([
@@ -106,7 +116,7 @@ const ORDER_QUESTION = new RegExp([
 
 /** Whether a question is about the steps before the first turn: it says so, or it found one of them. */
 export function asksBattleOrder(question: string, found: Pick<ChunkRow, "category" | "doc_id" | "heading">[]): boolean {
-  return ORDER_QUESTION.test(question) || found.some((c) => SETUP_STEP.test(stepOf(c)?.name ?? ""));
+  return ORDER_QUESTION.test(question) || found.some((c) => isSetupStep(stepOf(c)?.name ?? ""));
 }
 
 /** What is wrong with the live steps, for the eval after each indexing run: a source that can't be read, or two that disagree. */
@@ -118,7 +128,7 @@ export function checkBattleSteps(rows: ChunkRow[]): string[] {
   // The deck's steps have no numbers to show one is missing or isn't a step, so all of them from here on are compared.
   const orders = read.map((s) => {
     const names = s.steps.map((x) => x.name.toLowerCase());
-    return names.slice(Math.max(0, names.indexOf("determine attacker and defender")), names.findIndex((n) => BEGIN.test(n)) + 1).join(" > ");
+    return names.slice(Math.max(0, names.indexOf("determine attacker and defender")), names.indexOf("begin the battle") + 1).join(" > ");
   });
   if (new Set(orders).size > 1) fails.push("The sources give different steps between choosing Attacker and Defender and the first turn");
   return fails;
