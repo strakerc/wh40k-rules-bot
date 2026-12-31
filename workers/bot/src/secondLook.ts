@@ -103,41 +103,57 @@ export async function findMissing(missing: string[], ctx: Context, d: Lookup): P
   return all.filter((c) => !have.has(c.id)).map((c, i) => toSource(c, ctx.sources.length + i));
 }
 
+/** The work's result, or an error once it has taken `ms`. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("took too long")), ms);
+  });
+  try {
+    return await Promise.race([work, tooLong]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface Asked { answer: Answer; ctx: Context }
+
+/**
+ * Asks, and when the whole Core Rules are too much for Claude's API, asks with the excerpts the search found instead,
+ * if there is time.
+ */
+async function askWhatFits(ask: (ctx: Context) => Promise<Answer>, ctx: Context, hasTime: () => boolean, limitMs: number): Promise<Asked> {
+  try {
+    return { answer: await ask(ctx), ctx };
+  } catch (err) {
+    const less = err instanceof TooMuchTextError && hasTime() ? withoutWholeCore(ctx) : null;
+    if (!less) throw err;
+    console.error(JSON.stringify({ event: "core_rules_not_sent", error: String(err) }));
+    return { answer: await within(limitMs, ask(less)), ctx: less };
+  }
+}
+
 /**
  * Asks, and when the answer lists missing rules that can be found, asks once more with them added. The first answer
- * stands when there is no time, nothing new is found, or the second look fails or takes too long. When the whole Core
- * Rules are too much for Claude's API, it asks with the excerpts the search found instead.
+ * stands when there is no time, nothing new is found, or the second look fails or takes too long.
  */
 export async function askWithSecondLook(
   ask: (ctx: Context) => Promise<Answer>, full: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
-): Promise<{ answer: Answer; ctx: Context }> {
-  let ctx = full;
-  const answer = await ask(full).catch((err) => {
-    const less = err instanceof TooMuchTextError ? withoutWholeCore(full) : null;
-    if (!less) throw err;
-    console.error(JSON.stringify({ event: "core_rules_not_sent", error: err.message }));
-    ctx = less;
-    return ask(less);
-  });
-  const missing = answer.missing ?? [];
-  if (!missing.length || !d.hasTime()) return { answer, ctx };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const tooLong = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("took too long")), d.limitMs ?? SECOND_LOOK_MS);
-  });
-  const look = async () => {
-    const added = await findMissing(missing, ctx, d);
+): Promise<Asked> {
+  const limitMs = d.limitMs ?? SECOND_LOOK_MS;
+  const first = await askWhatFits(ask, full, d.hasTime, limitMs);
+  const missing = first.answer.missing ?? [];
+  if (!missing.length || !d.hasTime()) return first;
+  const look = async (): Promise<Asked> => {
+    const added = await findMissing(missing, first.ctx, d);
     console.log(JSON.stringify({ event: "second_look", missing: missing.length, added: added.length }));
-    if (!added.length) return { answer, ctx };
-    const more = { ...ctx, sources: [...ctx.sources, ...added] };
-    return { answer: await ask(more), ctx: more };
+    if (!added.length) return first;
+    return askWhatFits(ask, { ...first.ctx, sources: [...first.ctx.sources, ...added] }, d.hasTime, limitMs);
   };
   try {
-    return await Promise.race([look(), tooLong]);
+    return await within(limitMs, look());
   } catch (err) {
     console.error(JSON.stringify({ event: "second_look_failed", error: String(err) }));
-    return { answer, ctx };
-  } finally {
-    clearTimeout(timer);
+    return first;
   }
 }

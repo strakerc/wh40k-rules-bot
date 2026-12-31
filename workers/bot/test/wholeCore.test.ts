@@ -85,9 +85,38 @@ describe("the whole Core Rules", () => {
     expect(texts[0]).toContain("benefit of cover (13.08)");
     expect(got.ctx.sources.map((x) => x.key)).toEqual(["S1", "S1003"]);
     expect(got.answer.sourceKeys).toEqual(["S1003"]);
+    const tooLong = new Anthropic.BadRequestError(400, undefined, "prompt is too long: 1200000 tokens > 1000000 maximum", new Headers());
+    await expect(askClaude(client(async () => { throw tooLong; }), "Q?", ctx)).rejects.toBeInstanceOf(TooMuchTextError);
+    // No time left: a late answer couldn't be posted.
+    await expect(askWithSecondLook(async () => { throw new TooMuchTextError("429"); }, ctx, { search: s.search, store: s.store, hasTime: () => false })).rejects.toThrow("429");
     // Any other failure is still one.
     await expect(askWithSecondLook(async () => { throw new Error("down"); }, ctx, { search: s.search, store: s.store, hasTime: () => true })).rejects.toThrow("down");
     vi.restoreAllMocks();
+  });
+
+  it("give way in the second look too, keeping the rule it found", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const s = setup();
+    const ctx = await s.ctx();
+    const unit = chunk("unit:1:0", { title: "Codex", category: "faction-packs", heading: "Callidus Assassin", text: "Reign of Confusion" });
+    s.store.chunks.set(unit.id, unit);
+    s.search.ruleHits = [{ id: unit.id, score: 0.9 }];
+    const base: Answer = { answer: "?", sourceKeys: [], noteKeys: [], confidence: "low", model: "m", missing: ["Callidus Assassin"] };
+    let asks = 0;
+    const got = await askWithSecondLook(async (c) => {
+      if (++asks === 2) throw new TooMuchTextError("429");
+      return { ...base, answer: `${c.sources.length} sources` };
+    }, ctx, { search: s.search, store: s.store, hasTime: () => true });
+    expect(asks).toBe(3);
+    expect(got.ctx.sources.map((x) => x.chunkId)).toEqual([PACK.id, STEALTH.id, unit.id]);
+    expect(got.answer.answer).toBe("3 sources");
+    vi.restoreAllMocks();
+  });
+
+  it("say which entries are updates or FAQs, which win over the rules", async () => {
+    const update = online(26, 0, "Universal Rules Updates: Sharing", "Change to: x");
+    expect(coreRulesText(await setup([COVER, update]).ctx(), (t) => t)).toContain("[S1001] 13.08 Benefit of Cover\nWorsen the BS of the attack by 1.\n\n[S1002] (rules-update) Universal");
   });
 
   it("need no second look for a Core Rules section", async () => {
@@ -117,6 +146,10 @@ describe("onlineCoreRules", () => {
     const rows = await store.onlineCoreRules();
     expect(rows.map((c) => c.id)).toEqual([`${DOC}:v2:2:9`, `${DOC}:v2:2:10`, `${DOC}:v2:10:0`]);
     expect(await store.onlineCoreRules()).toBe(rows); // kept until the version changes
+    // Re-indexed by hand from the same page: the version stays, the text may not.
+    raw.prepare("UPDATE chunks SET text = 'new' WHERE doc_version = 'v2'").run();
+    raw.prepare("UPDATE index_jobs SET updated_at = 'later'").run();
+    expect((await store.onlineCoreRules())[0]!.text).toBe("new");
     raw.prepare("UPDATE documents SET file = 'v3' WHERE object_id = ?").run(DOC);
     expect(await store.onlineCoreRules()).toEqual([]); // the new version isn't indexed yet
   });

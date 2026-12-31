@@ -223,8 +223,8 @@ const MAX_AMENDMENT_CANDIDATES = 3000;
  */
 export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
 const amendmentCache = new WeakMap<D1Database, { at: number; rows: Promise<ChunkRow[]> }>();
-/** The online Core Rules' text by the version it is from. */
-const coreRulesCache = new WeakMap<D1Database, { file: string; rows: ChunkRow[] }>();
+/** The online Core Rules' text by the version it is from and when that was indexed: a forced re-index keeps the version. */
+const coreRulesCache = new WeakMap<D1Database, { file: string; indexed: string; rows: ChunkRow[] }>();
 type HeadingRow = { id: string; heading: string; doc_id: string; doc_version: string };
 const headingCache = new WeakMap<D1Database, { at: number; ttl: number; rows: Promise<HeadingRow[]> }>();
 /**
@@ -420,20 +420,20 @@ export function d1Store(db: D1Database): Store {
     async onlineCoreRules() {
       // One small query to see which version is live; the text is read again only when that changes.
       const doc = await db
-        .prepare(`SELECT d.file FROM documents d JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done'
+        .prepare(`SELECT d.file, j.updated_at AS indexed FROM documents d JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done'
            WHERE d.object_id = ?1 AND d.removed_at IS NULL`)
         .bind(ONLINE_CORE_RULES_DOC)
-        .first<{ file: string }>();
+        .first<{ file: string; indexed: string }>();
       if (!doc) return [];
       const hit = coreRulesCache.get(db);
-      if (hit?.file === doc.file) return hit.rows;
+      if (hit?.file === doc.file && hit.indexed === doc.indexed) return hit.rows;
       const { results } = await db
         .prepare(`SELECT ${CHUNK_COLUMNS}, 0 AS on_update_page FROM chunks c JOIN documents d ON d.object_id = c.doc_id
            WHERE c.doc_id = ?1 AND c.doc_version = ?2 AND d.file = ?2`)
         .bind(ONLINE_CORE_RULES_DOC, doc.file)
         .all<ChunkRow>();
       const rows = results.sort((a, b) => a.page - b.page || pageSlot(a.id)[1] - pageSlot(b.id)[1]);
-      if (rows.length) coreRulesCache.set(db, { file: doc.file, rows });
+      if (rows.length) coreRulesCache.set(db, { ...doc, rows });
       return rows;
     },
 

@@ -68,6 +68,6 @@ export function coreRulesText(ctx: Context, clean: (s: string) => string): strin
   const core = ctx.sources.filter((s) => s.core).sort((a, b) => Number(a.key.slice(1)) - Number(b.key.slice(1)));
   if (!core.length) return null;
   const updated = core[0]!.updated ? ` updated="${core[0]!.updated.replace(/[^\d-]/g, "")}"` : "";
-  const entries = core.map((s) => `[${s.key}] ${clean(cleanHeading(s.heading) ?? "")}\n${clean(s.text)}`);
+  const entries = core.map((s) => `[${s.key}]${s.kind === "core-rules" ? "" : ` (${s.kind})`} ${clean(cleanHeading(s.heading) ?? "")}\n${clean(s.text)}`);
   return `<core_rules${updated}>\n${entries.join("\n\n")}\n</core_rules>`;
 }
