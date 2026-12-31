@@ -110,6 +110,8 @@ export interface Store extends Partial<ChangeStore> {
    * an id from a re-issued document simply isn't found by getChunks.
    */
   coreRuleHeadings(): Promise<{ id: string; heading: string; doc_id: string; doc_version: string }[]>;
+  /** Every chunk of GW's online Core Rules in reading order, once they are fully indexed; none before that. */
+  onlineCoreRules(): Promise<ChunkRow[]>;
   /** The live chunks that say which Primary Mission each Force Disposition plays against each other (see pairings.ts). */
   missionRows(): Promise<ChunkRow[]>;
   /** The live chunks that are a step of a battle, in the Event Companion and the mission deck (see battleSteps.ts). */
@@ -221,6 +223,8 @@ const MAX_AMENDMENT_CANDIDATES = 3000;
  */
 export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
 const amendmentCache = new WeakMap<D1Database, { at: number; rows: Promise<ChunkRow[]> }>();
+/** The online Core Rules' text by the version it is from. */
+const coreRulesCache = new WeakMap<D1Database, { file: string; rows: ChunkRow[] }>();
 type HeadingRow = { id: string; heading: string; doc_id: string; doc_version: string };
 const headingCache = new WeakMap<D1Database, { at: number; ttl: number; rows: Promise<HeadingRow[]> }>();
 /**
@@ -410,6 +414,26 @@ export function d1Store(db: D1Database): Store {
         else if (!appOnly.every((d) => r.some((x) => x.doc_id === d))) entry.ttl = PARTIAL_HEADINGS_MS;
       },
         () => { if (headingCache.get(db) === entry) headingCache.delete(db); });
+      return rows;
+    },
+
+    async onlineCoreRules() {
+      // One small query to see which version is live; the text is read again only when that changes.
+      const doc = await db
+        .prepare(`SELECT d.file FROM documents d JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done'
+           WHERE d.object_id = ?1 AND d.removed_at IS NULL`)
+        .bind(ONLINE_CORE_RULES_DOC)
+        .first<{ file: string }>();
+      if (!doc) return [];
+      const hit = coreRulesCache.get(db);
+      if (hit?.file === doc.file) return hit.rows;
+      const { results } = await db
+        .prepare(`SELECT ${CHUNK_COLUMNS}, 0 AS on_update_page FROM chunks c JOIN documents d ON d.object_id = c.doc_id
+           WHERE c.doc_id = ?1 AND c.doc_version = ?2 AND d.file = ?2`)
+        .bind(ONLINE_CORE_RULES_DOC, doc.file)
+        .all<ChunkRow>();
+      const rows = results.sort((a, b) => a.page - b.page || pageSlot(a.id)[1] - pageSlot(b.id)[1]);
+      if (rows.length) coreRulesCache.set(db, { file: doc.file, rows });
       return rows;
     },
 

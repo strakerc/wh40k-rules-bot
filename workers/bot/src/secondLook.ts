@@ -11,6 +11,7 @@ import { termMatches } from "./authority";
 import { closestCoreIds } from "./coreSearch";
 import { chunksInOrder, namedRuleIds, rulesWithAmendments, toSource, type Context, type HeadingRef, type Search, type Source } from "./retrieve";
 import type { Store } from "./store";
+import { TooMuchTextError, withoutWholeCore } from "./wholeCore";
 
 /** Missing rules looked up per answer, and the most of one's name that is searched for. */
 const MAX_MISSING = 3;
@@ -104,12 +105,20 @@ export async function findMissing(missing: string[], ctx: Context, d: Lookup): P
 
 /**
  * Asks, and when the answer lists missing rules that can be found, asks once more with them added. The first answer
- * stands when there is no time, nothing new is found, or the second look fails or takes too long.
+ * stands when there is no time, nothing new is found, or the second look fails or takes too long. When the whole Core
+ * Rules are too much for Claude's API, it asks with the excerpts the search found instead.
  */
 export async function askWithSecondLook(
-  ask: (ctx: Context) => Promise<Answer>, ctx: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
+  ask: (ctx: Context) => Promise<Answer>, full: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
 ): Promise<{ answer: Answer; ctx: Context }> {
-  const answer = await ask(ctx);
+  let ctx = full;
+  const answer = await ask(full).catch((err) => {
+    const less = err instanceof TooMuchTextError ? withoutWholeCore(full) : null;
+    if (!less) throw err;
+    console.error(JSON.stringify({ event: "core_rules_not_sent", error: err.message }));
+    ctx = less;
+    return ask(less);
+  });
   const missing = answer.missing ?? [];
   if (!missing.length || !d.hasTime()) return { answer, ctx };
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -9,6 +9,7 @@ import { askedAbout, facesNamed, pairingExcerpt, pairingLines, pairingQuestion, 
 import { asksBattleOrder, battleSequenceLines, firstTurnStep, readBattleSequences, stepChunks, type BattleSequence } from "./battleSteps";
 import { withSectionRules } from "./sections";
 import { closestCoreRules } from "./coreSearch";
+import { numberSources, wholeCoreRules } from "./wholeCore";
 import type { Disposition } from "./matchupNotes";
 import { APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC, type ChunkRow, type CorrectionRow, type Store } from "./store";
 import { changeSourcesFor, type ChangeContext, type ChangeStore } from "./changes";
@@ -43,6 +44,8 @@ export interface Source {
   updated?: string | null;
   /** The text is only a line of the chunk's (a mission pairing), so the whole of it can still be looked up. */
   excerpt?: true;
+  /** Part of the whole Core Rules sent with every question (see wholeCore.ts), and whether the search found it as well. */
+  core?: "found" | "rest";
 }
 
 export interface Note {
@@ -501,6 +504,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   ]);
 
   // "What changed?" questions also get the changelog. It is a nice-to-have: if it can't be read, answer from the rules.
+  const whole = wholeCoreRules(store); // never rejects
   const changes: Promise<ChangeContext | null> = hasChangelog(store)
     ? changeSourcesFor(question, store, glossary).catch((err) => {
         console.error(JSON.stringify({ event: "changelog_failed", error: String(err) }));
@@ -525,8 +529,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   const unfound = (list: Source[]) => list.filter((s) => !found.has(s.chunkId));
   const cited = unfound(pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []);
   const steps = unfound(stepChunks(sequences).map((c) => toSource(c, 0)));
-  const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i)), ...steps]
-    .map((s, i) => ({ ...s, key: `S${i + 1}` }));
+  const sources = numberSources([...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i)), ...steps], await whole);
   const keyOf = new Map(sources.map((s) => [s.chunkId, s.key]));
 
   const noteIds = noteHits.filter((h) => h.score >= NOTE_MIN_SCORE).map((h) => Number(h.id.replace(/^c:/, "")));
