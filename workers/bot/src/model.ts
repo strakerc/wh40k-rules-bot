@@ -1,0 +1,142 @@
+// Which Claude model the bot uses. It keeps itself on the newest Opus: once a day the cron asks Anthropic's Models API
+// what there is, has a newer Opus answer a test question exactly as a member's would be answered, and moves to it only
+// if that answer is right. A model that fails stays unused, and is tested again the next day.
+// CLAUDE_MODEL turns this off: the bot then uses that model and nothing else.
+
+import Anthropic from "@anthropic-ai/sdk";
+import { askClaude, DEFAULT_MODEL } from "./answer";
+import type { Context } from "./retrieve";
+
+/** A little under a day, so the check doesn't drift later with every run. */
+export const CHECK_EVERY_MS = 23.5 * 60 * 60 * 1000;
+
+/**
+ * [major, minor] of a released Opus ("claude-opus-5-6", "claude-opus-6", or an older id ending in its date), or null
+ * for any other id: other families, and variants like a preview or "-fast".
+ */
+export function opusVersion(id: string): [number, number] | null {
+  const m = /^claude-opus-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
+  return m ? [Number(m[1]), Number(m[2] ?? 0)] : null;
+}
+
+/** True when `a` is a later Opus than `b`. False when either isn't an Opus. */
+export function isNewerOpus(a: string, b: string): boolean {
+  const [x, y] = [opusVersion(a), opusVersion(b)];
+  return !!x && !!y && (x[0] - y[0] || x[1] - y[1]) > 0;
+}
+
+export function newestOpus(ids: string[]): string | null {
+  return ids.filter((id) => opusVersion(id)).reduce<string | null>((best, id) => (best === null || isNewerOpus(id, best) ? id : best), null);
+}
+
+export interface ModelStore {
+  /** The model the bot last moved to, if any. */
+  current(): Promise<string | null>;
+  /** Claims a check when the last one started at or before `cutoff`. True only for the run that claimed it. */
+  claimCheck(at: string, cutoff: string): Promise<boolean>;
+  /** Records how the check ended and, when it found a better model, moves the bot to it. */
+  finishCheck(result: string, moveTo?: { model: string; at: string }): Promise<void>;
+}
+
+export function d1ModelStore(db: D1Database): ModelStore {
+  return {
+    async current() {
+      return (await db.prepare("SELECT model FROM bot_model WHERE id = 1").first<{ model: string | null }>())?.model ?? null;
+    },
+    async claimCheck(at, cutoff) {
+      const r = await db.prepare(
+        "INSERT INTO bot_model (id, checked_at) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET checked_at = excluded.checked_at WHERE checked_at <= ?",
+      ).bind(at, cutoff).run();
+      return (r.meta.changes ?? 0) > 0;
+    },
+    async finishCheck(result, moveTo) {
+      await db.prepare("UPDATE bot_model SET result = ?, model = COALESCE(?, model), switched_at = COALESCE(?, switched_at) WHERE id = 1")
+        .bind(result, moveTo?.model ?? null, moveTo?.at ?? null).run();
+    },
+  };
+}
+
+/** The model to use now: the pinned one, else the later of the one the bot moved to and the default. Never throws. */
+export async function currentModel(store: Pick<ModelStore, "current">, pinned?: string): Promise<string> {
+  if (pinned?.trim()) return pinned.trim();
+  try {
+    const moved = await store.current();
+    if (moved && isNewerOpus(moved, DEFAULT_MODEL)) return moved;
+  } catch (err) {
+    console.error(JSON.stringify({ event: "model_lookup_failed", using: DEFAULT_MODEL, error: String(err) }));
+  }
+  return DEFAULT_MODEL;
+}
+
+/** currentModel, looked up at most once per invocation (one D1 query) and only if Claude is needed. */
+export function modelLookup(env: { DB: D1Database; CLAUDE_MODEL?: string }): () => Promise<string> {
+  let found: Promise<string> | undefined;
+  return () => (found ??= currentModel(d1ModelStore(env.DB), env.CLAUDE_MODEL));
+}
+
+/**
+ * The test question. The rule is made up, so the answer can only come from the sources, and the update changes it, so
+ * a right answer needs what every real one does: the output format, a citation, and the update winning over the rule.
+ */
+const TEST_QUESTION = "How far does the Beacon Relay ability reach?";
+const testSource = { docVersion: "test", page: 1, url: "https://example.com/" };
+const TEST_CONTEXT: Context = {
+  sources: [
+    {
+      ...testSource, key: "S1", chunkId: "test:1", docId: "test-faction", docTitle: "Test Faction", heading: "Beacon Relay",
+      text: "Beacon Relay: While a friendly unit is within 6\" of this model, that unit can re-roll Hit rolls of 1.",
+      kind: "faction-rules", updated: "2026-06-01",
+    },
+    {
+      ...testSource, key: "S2", chunkId: "test:2", docId: "test-update", docTitle: "Test Faction Rules Updates", heading: "Beacon Relay",
+      text: "Beacon Relay ability. Change to: \"While a friendly unit is within 14\" of this model, that unit can re-roll Hit rolls of 1.\"",
+      kind: "rules-update", updated: "2026-09-01",
+    },
+  ],
+  notes: [],
+};
+
+/** Has the model answer the test question the way members' questions are answered. Throws, saying why, if it won't do. */
+export async function testModel(client: Anthropic, model: string): Promise<void> {
+  const a = await askClaude(client, TEST_QUESTION, TEST_CONTEXT, model);
+  // A refused question is answered by a fallback model, which says nothing about this one.
+  if (a.model !== model && !a.model.startsWith(`${model}-20`)) throw new Error(`answered by ${a.model} instead`);
+  if (!/\b(?:14|fourteen)\b/i.test(a.answer)) throw new Error("gave the wrong ruling on the test question");
+  if (!a.sourceKeys.includes("S2")) throw new Error("didn't cite the rule on the test question");
+}
+
+export type ModelCheck = "pinned" | "not_due" | "up_to_date" | "switched" | "failed";
+
+export interface ModelCheckDeps {
+  client: Anthropic;
+  store: ModelStore;
+  pinned?: string;
+  nowMs?: () => number;
+}
+
+/** The daily check. At most 3 D1 queries and 2 Claude requests (before retries). Never throws: failures are logged. */
+export async function checkForNewerModel(d: ModelCheckDeps): Promise<ModelCheck> {
+  if (d.pinned?.trim()) return "pinned";
+  const nowMs = d.nowMs ?? Date.now;
+  let newest: string | null = null;
+  try {
+    const started = nowMs();
+    if (!(await d.store.claimCheck(new Date(started).toISOString(), new Date(started - CHECK_EVERY_MS).toISOString()))) return "not_due";
+    const using = await currentModel(d.store);
+    // One page holds far more models than there are.
+    newest = newestOpus((await d.client.models.list({ limit: 1000 })).data.map((m) => m.id));
+    if (!newest || !isNewerOpus(newest, using)) {
+      await d.store.finishCheck(`up to date: ${using}`);
+      return "up_to_date";
+    }
+    await testModel(d.client, newest);
+    await d.store.finishCheck(`moved from ${using} to ${newest}`, { model: newest, at: new Date(nowMs()).toISOString() });
+    console.log(JSON.stringify({ event: "model_switched", from: using, to: newest }));
+    return "switched";
+  } catch (err) {
+    console.error(JSON.stringify({ event: "model_check_failed", model: newest, error: String(err) }));
+    await d.store.finishCheck(`failed${newest ? ` for ${newest}` : ""}: ${String(err).slice(0, 300)}`)
+      .catch(() => undefined); // already logged above; the bot stays on the model it has
+    return "failed";
+  }
+}

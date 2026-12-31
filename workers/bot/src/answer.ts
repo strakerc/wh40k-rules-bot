@@ -5,6 +5,7 @@ import type { TermHit } from "./glossary";
 import { citationKeys } from "./render";
 import type { Context, Lore, Note, Source } from "./retrieve";
 
+/** Used until the daily check has moved the bot to a newer Opus (model.ts). */
 export const DEFAULT_MODEL = "claude-opus-5-5";
 
 export interface Answer {
@@ -176,6 +177,11 @@ export const ANSWER_SCHEMA = {
 
 export class RefusedError extends Error {}
 
+/** From Opus 5.6 on, a reply can end without fitting the JSON schema it was given, and must then be thrown away. */
+export function missedSchema(response: { stop_reason: string | null }): boolean {
+  return response.stop_reason === "schema_enforcement_failed"; // newer than the SDK's own list of stop reasons
+}
+
 export async function askClaude(
   client: Anthropic,
   question: string,
@@ -195,6 +201,7 @@ export async function askClaude(
 
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to answer");
   if (response.stop_reason === "max_tokens") throw new Error("answer was cut off (max_tokens)");
+  if (missedSchema(response)) throw new Error("answer didn't fit the output format");
 
   const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
   const parsed = JSON.parse(text) as { answer: string; source_ids: string[]; note_ids: string[]; lore_ids?: string[]; confidence: Answer["confidence"] };
