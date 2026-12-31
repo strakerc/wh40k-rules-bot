@@ -41,12 +41,12 @@ export function candidates(listed: Pick<Anthropic.ModelInfo, "id" | "line" | "li
 }
 
 /**
- * The models to test in this check: the newest, then one of the others, a different one each day, so two that keep
+ * The models to test in this check: the newest, then one of the others, a different one each `turn`, so two that keep
  * failing never hide a third that would pass. Only two, to keep the cron run inside its request limit.
  */
-export function toTest(models: string[], day: number): string[] {
+export function toTest(models: string[], turn: number): string[] {
   const [newest, ...others] = models;
-  return newest === undefined ? [] : others.length ? [newest, others[day % others.length]!] : [newest];
+  return newest === undefined ? [] : others.length ? [newest, others[turn % others.length]!] : [newest];
 }
 
 export interface ModelStore {
@@ -165,11 +165,13 @@ export async function checkForNewerModel(d: ModelCheckDeps): Promise<ModelCheck>
     const using = await currentModel(d.store);
     // Without a lifecycle filter the list leaves out only retired models. One page holds far more than there are.
     const listed = (await d.client.models.list({ limit: 1000 })).data;
-    if (!listed.some((m) => m.id === using)) {
+    const gone = !listed.some((m) => m.id === using);
+    if (gone) {
       failed(using, "the model in use is no longer offered");
       retrySoon(); // no answer works until the bot has moved
     }
-    for (const model of toTest(candidates(listed, using), Math.floor(started / 86_400_000))) {
+    const turn = Math.floor(started / (gone ? RETRY_AFTER_MS : 24 * 60 * 60 * 1000)); // as often as it checks
+    for (const model of toTest(candidates(listed, using), turn)) {
       try {
         await testModel(d.client, model);
       } catch (err) {

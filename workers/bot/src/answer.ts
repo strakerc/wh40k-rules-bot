@@ -182,14 +182,18 @@ export function missedSchema(response: { stop_reason: string | null }): boolean 
   return response.stop_reason === "schema_enforcement_failed"; // newer than the SDK's own list of stop reasons
 }
 
-/** A resend only starts while it can still finish inside the 15 minutes Discord gives an answer. */
-export const RESEND_WITHIN_MS = 3 * 60 * 1000;
+/**
+ * A resend starts at most this long after the first request, and gets one shorter try. Both together (5 minutes) stay
+ * under what one request with its retry may already take (8, see index.ts), so it never makes an answer any later.
+ */
+export const RESEND_WITHIN_MS = 2 * 60 * 1000;
+const RESEND_OPTIONS = { timeout: 3 * 60 * 1000, maxRetries: 0 };
 
 /** Sends a request, and once more if the reply missed its schema: it comes back as a success, so the SDK won't retry it. */
-export async function sendForSchema<T extends { stop_reason: string | null }>(send: () => Promise<T>, nowMs: () => number = Date.now): Promise<T> {
+export async function sendForSchema<T extends { stop_reason: string | null }>(send: (options?: { timeout: number; maxRetries: number }) => Promise<T>, nowMs: () => number = Date.now): Promise<T> {
   const started = nowMs();
   const response = await send();
-  return missedSchema(response) && nowMs() - started < RESEND_WITHIN_MS ? send() : response;
+  return missedSchema(response) && nowMs() - started < RESEND_WITHIN_MS ? send(RESEND_OPTIONS) : response;
 }
 
 export async function askClaude(
@@ -199,7 +203,7 @@ export async function askClaude(
   model: string = DEFAULT_MODEL,
   followUp?: FollowUp,
 ): Promise<Answer> {
-  const response = await sendForSchema(() => client.beta.messages.create({
+  const response = await sendForSchema((options) => client.beta.messages.create({
     model,
     max_tokens: 16000,
     betas: ["server-side-fallback-2026-07-01"],
@@ -207,7 +211,7 @@ export async function askClaude(
     output_config: { effort: "medium", format: { type: "json_schema", schema: ANSWER_SCHEMA } },
     system: SYSTEM_PROMPT,
     messages: [{ role: "user", content: buildUserMessage(question, ctx, followUp) }],
-  }));
+  }, options));
 
   if (response.stop_reason === "refusal") throw new RefusedError("Claude declined to answer");
   if (response.stop_reason === "max_tokens") throw new Error("answer was cut off (max_tokens)");

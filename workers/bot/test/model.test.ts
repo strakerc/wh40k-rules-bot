@@ -57,8 +57,8 @@ describe("candidates", () => {
 });
 
 describe("toTest", () => {
-  it("always tests the newest, and works through the others day by day", () => {
-    expect([0, 1, 2].map((day) => toTest(["a", "b", "c"], day))).toEqual([["a", "b"], ["a", "c"], ["a", "b"]]);
+  it("always tests the newest, and works through the others turn by turn", () => {
+    expect([0, 1, 2].map((turn) => toTest(["a", "b", "c"], turn))).toEqual([["a", "b"], ["a", "c"], ["a", "b"]]);
     expect(toTest(["a"], 5)).toEqual(["a"]);
     expect(toTest([], 5)).toEqual([]);
   });
@@ -69,6 +69,7 @@ describe("sendForSchema", () => {
   it("sends once more when the reply missed its schema, unless that took too long", async () => {
     const quick = vi.fn().mockResolvedValueOnce(missed).mockResolvedValueOnce({ stop_reason: "end_turn" });
     expect(await sendForSchema(quick)).toEqual({ stop_reason: "end_turn" });
+    expect(quick.mock.calls).toEqual([[], [{ timeout: 180_000, maxRetries: 0 }]]);
     const times = [0, RESEND_WITHIN_MS];
     const slow = vi.fn(async () => missed);
     expect(await sendForSchema(slow, () => times.shift()!)).toBe(missed);
