@@ -14,6 +14,7 @@ import { Glossary } from "./glossary";
 import { toEntry, type GlossaryStore } from "./glossaryStore";
 import { renderAnswer } from "./render";
 import { isOutdated, NOTES_TOP_K, retrieve, type Context, type Note, type Search } from "./retrieve";
+import { askWithSecondLook, SECOND_LOOK_BEFORE_MS } from "./secondLook";
 import type { CorrectionRow, SourceRef, Store } from "./store";
 
 /** Corrections this close together are answered in one follow-up. */
@@ -514,6 +515,7 @@ export async function followupJob(job: FollowupJob, d: FollowupDeps): Promise<vo
   if (target.is_private || !target.channel_id || !target.message_id || !target.answer) return fail("skipped", "not a public posted answer");
 
   const newAnswerId = followupAnswerId(id);
+  const startedMs = Date.parse(d.now());
   let body: DiscordMessageBody;
   try {
     // Corrections rejected since, or whose author asked to be forgotten, drop out here.
@@ -525,12 +527,15 @@ export async function followupJob(job: FollowupJob, d: FollowupDeps): Promise<vo
     const found = await retrieve(target.question, d.search, d.store, Glossary.withMemberTerms(verified));
     const rows = [...fresh, ...earlier];
     const docIds = [...new Set(rows.flatMap((r) => Object.keys(JSON.parse(r.doc_versions || "{}") as Record<string, string>)))];
-    const { ctx, keys } = withCorrections(found, fresh, earlier, await d.store.currentFiles(docIds));
+    const { ctx: first, keys } = withCorrections(found, fresh, earlier, await d.store.currentFiles(docIds));
     // What members see as the ruling now: the last follow-up's, if one was posted, else the answer's.
     const previousAnswer = withoutCitations(target.latest_ruling ?? target.answer);
-    let answer: Answer;
+    const question = target.question;
+    let answer: Answer, ctx: Context;
     try {
-      answer = await d.ask(target.question, ctx, { previousAnswer, noteKeys: keys });
+      ({ answer, ctx } = await askWithSecondLook((c) => d.ask(question, c, { previousAnswer, noteKeys: keys }), first, {
+        search: d.search, store: d.store, hasTime: () => Date.parse(d.now()) - startedMs < SECOND_LOOK_BEFORE_MS,
+      }));
     } catch (err) {
       // Claude won't answer it: trying again gets the same, so it is never retried.
       if (err instanceof RefusedError) return fail("skipped", String(err));

@@ -10,6 +10,8 @@ Reading other members' text needs the **Message Content** intent on the Discord 
 
 Members can also teach the bot shorthand with `/glossary add` (`PB` = Plaguebearers). It is posted with **Verify / Reject** for moderators, and used to read questions once verified.
 
+Before any of that, an answer checks itself: when Claude says the ruling depends on a rule its sources don't include, the bot looks that rule up by section number, name or meaning and asks once more with it (`src/secondLook.ts`).
+
 ## 2. Follow-up answers (within about 10 minutes)
 
 When an answer gets a correction, the bot answers the question again and posts the new ruling as a reply under the old answer, headed "🔄 Second look, after a correction from @member". Corrections made within 5 minutes of the first one on an answer are answered together, in one follow-up (`src/followups.ts`, `migrations/0108_bot_followups.sql`).
@@ -22,12 +24,12 @@ When an answer gets a correction, the bot answers the question again and posts t
 - **Once only:** a follow-up is posted only by the delivery that moves it from queued to posting. A failed Claude call, or a post Discord refused, is tried again by the cron (3 tries in all, and only within a day of being made), and so is one the queue dropped (still queued or being written after 20 minutes). One that may have gone out (a timeout, or a dropped job whose ruling was already written) is never retried. Claude declining to write one is not retried either.
 - **It can be corrected too:** a follow-up is saved as an answer of its own (`fu<id>` in `bot_answers`), with the usual buttons.
 
-## 3. Weekly self-improvement (a scheduled Claude session)
+## 3. Daily answer review (a scheduled Claude session)
 
-Once a week a scheduled Claude Code session runs `docs/self-improvement-session.md`. It reads the week's feedback from D1 (read-only) and picks the single most common, fixable cause of wrong answers. It makes one small change: the answer prompt, retrieval settings, or code, with a test. The change goes through the same rules as any other: `/code-review` and `/security-review` until both pass, CI green, then merge. After the merge it deploys and is announced automatically.
+Once a day a scheduled Claude Code session runs `docs/self-improvement-session.md`. It reads every public answer since the last review from D1 (read-only), with any feedback, and checks each one against the indexed rules itself, so an answer nobody flagged still counts: a wrong ruling, or a "go and check" about a rule that was indexed all along. It picks the most common, fixable cause and makes one small change: the answer prompt, retrieval, or code, with a test. The change goes through the same rules as any other: `/code-review` and `/security-review` until both pass, CI green, then merge. After the merge it deploys and is announced automatically. (It replaced a weekly session that only looked at answers members had flagged.)
 
 Guardrails:
-- **One change per week**, under about 200 changed lines, with a test that shows the problem.
+- **One change per day at most**, under about 200 changed lines, with a test that shows the problem.
 - **No secrets and no member data in the repo.** It is public. PRs never quote members' messages and never include real names or roster tidbits. Members are named only as `<@discord-id>` in the "What will members notice?" section.
 - **Official text wins.** A change may never tell the bot to trust community notes over the official rules, or to stop citing sources.
 - **Rollback:** every change is one squash commit. `git revert <sha>` on main, merged like any other PR, deploys the previous behaviour. If a new version fails its health check, the deploy workflow rolls back to the previous version by itself.
