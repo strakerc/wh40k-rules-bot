@@ -423,7 +423,7 @@ export function d1Store(db: D1Database): Store {
         .prepare(`SELECT x.file, j.updated_at AS indexed, j.chunks FROM documents x JOIN index_jobs j ON j.object_id = x.object_id AND j.file = x.file AND j.status = 'done'
            WHERE x.object_id = ?1 AND x.removed_at IS NULL
              -- A PDF still in use beside the online copy (updated since, or with updates it lacks) has rules the online copy
-             -- doesn't, so that can't go to Claude as the complete current rules.
+             -- doesn't, so its contents can't go to Claude as those of the current rules.
              AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.object_id LIKE 'entry::%' AND d.category = 'core-rules-and-key-downloads'
                AND d.title IN ('Core Rules', 'Universal Rules Updates') AND d.removed_at IS NULL AND ${NOT_SUPERSEDED})`)
         .bind(ONLINE_CORE_RULES_DOC)

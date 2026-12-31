@@ -11,7 +11,6 @@ import { termMatches } from "./authority";
 import { closestCoreIds } from "./coreSearch";
 import { chunksInOrder, namedRuleIds, rulesWithAmendments, toSource, type Context, type HeadingRef, type Search, type Source } from "./retrieve";
 import type { Store } from "./store";
-import { TooMuchTextError, withoutWholeCore } from "./wholeCore";
 
 /** Missing rules looked up per answer, and the most of one's name that is searched for. */
 const MAX_MISSING = 3;
@@ -29,11 +28,6 @@ const QUERY_K = 30;
  */
 export const SECOND_LOOK_BEFORE_MS = 8 * 60 * 1000;
 const SECOND_LOOK_MS = 3 * 60 * 1000;
-/**
- * Longest wait for a first answer from excerpts, after a request with the whole Core Rules failed. That one isn't
- * retried and times out after 4 minutes (index.ts), so the two take no longer than one request and its retry.
- */
-const EXCERPTS_MS = 4 * 60 * 1000;
 
 interface Lookup {
   search: Search;
@@ -108,34 +102,9 @@ export async function findMissing(missing: string[], ctx: Context, d: Lookup): P
   return all.filter((c) => !have.has(c.id)).map((c, i) => toSource(c, ctx.sources.length + i));
 }
 
-/** The work's result, or an error once it has taken `ms`. */
-async function within<T>(ms: number, work: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const tooLong = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("took too long")), ms);
-  });
-  try {
-    return await Promise.race([work, tooLong]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-interface Asked { answer: Answer; ctx: Context }
-
-/**
- * Asks, and when the whole Core Rules are too much for Claude's API, asks with the excerpts the search found instead,
- * and the Core Rules in `keep` (what an earlier answer was ruled from).
- */
-async function askWhatFits(ask: (ctx: Context) => Promise<Answer>, ctx: Context, limitMs: number, keep: string[] = []): Promise<Asked> {
-  try {
-    return { answer: await ask(ctx), ctx };
-  } catch (err) {
-    const less = err instanceof TooMuchTextError ? withoutWholeCore(ctx, keep) : null;
-    if (!less) throw err;
-    console.error(JSON.stringify({ event: "core_rules_not_sent", error: String(err) }));
-    return { answer: await within(limitMs, ask(less)), ctx: less };
-  }
+/** The context with the Core Rules sections the answer opened, which it cites, among the sources. */
+function withOpened(answer: Answer, ctx: Context): { answer: Answer; ctx: Context } {
+  return { answer, ctx: answer.opened?.length ? { ...ctx, sources: [...ctx.sources, ...answer.opened] } : ctx };
 }
 
 /**
@@ -143,22 +112,28 @@ async function askWhatFits(ask: (ctx: Context) => Promise<Answer>, ctx: Context,
  * stands when there is no time, nothing new is found, or the second look fails or takes too long.
  */
 export async function askWithSecondLook(
-  ask: (ctx: Context) => Promise<Answer>, full: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
-): Promise<Asked> {
-  const limitMs = d.limitMs ?? SECOND_LOOK_MS;
-  const first = await askWhatFits(ask, full, EXCERPTS_MS);
-  const missing = first.answer.missing ?? [];
-  if (!missing.length || !d.hasTime()) return first;
-  const look = async (): Promise<Asked> => {
-    const added = await findMissing(missing, first.ctx, d);
+  ask: (ctx: Context) => Promise<Answer>, given: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
+): Promise<{ answer: Answer; ctx: Context }> {
+  const { answer, ctx } = withOpened(await ask(given), given);
+  const missing = answer.missing ?? [];
+  if (!missing.length || !d.hasTime()) return { answer, ctx };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("took too long")), d.limitMs ?? SECOND_LOOK_MS);
+  });
+  const look = async () => {
+    const added = await findMissing(missing, ctx, d);
     console.log(JSON.stringify({ event: "second_look", missing: missing.length, added: added.length }));
-    if (!added.length) return first;
-    return askWhatFits(ask, { ...first.ctx, sources: [...first.ctx.sources, ...added] }, limitMs, first.answer.sourceKeys);
+    if (!added.length) return { answer, ctx };
+    const more = { ...ctx, sources: [...ctx.sources, ...added] };
+    return withOpened(await ask(more), more);
   };
   try {
-    return await within(limitMs, look());
+    return await Promise.race([look(), tooLong]);
   } catch (err) {
     console.error(JSON.stringify({ event: "second_look_failed", error: String(err) }));
-    return first;
+    return { answer, ctx };
+  } finally {
+    clearTimeout(timer);
   }
 }
