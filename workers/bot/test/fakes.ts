@@ -4,6 +4,7 @@ import type { ReplyVerdict } from "../src/classify";
 import { answerJob, correctionJob, isCorrectionJob, type AnswerJob, type Deps } from "../src/handlers";
 import type { Context, Search } from "../src/retrieve";
 import { APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC, type AnswerRow, type ChunkRow, type CorrectionRow, type Store } from "../src/store";
+import { ONLINE_CORE_RULES_DOC } from "../../shared/coreRules";
 import { d1MemberStore } from "../src/members";
 import { d1GlossaryStore } from "../src/glossaryStore";
 import { sqliteD1 } from "./d1-sqlite";
@@ -41,6 +42,7 @@ export class MemoryStore implements Store {
       .filter((c) => c.heading && (c.doc_id === APP_ONLY_CORE_RULES_DOC || c.doc_id === RULES_APPENDIX_DOC
         || (/^core rules/i.test(c.title) && !/update|faq|commentary|errata|dataslate/i.test(c.title)
           && c.category === "core-rules-and-key-downloads")))
+      .filter((c) => !(c.doc_id === ONLINE_CORE_RULES_DOC && /: (?:FAQs|Errata)$|^Universal Rules Updates/i.test(c.heading!)))
       .map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id, doc_version: c.doc_version }));
   }
   /** Like the SQL: the chunks missionRows picks by category and heading. */

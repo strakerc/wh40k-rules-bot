@@ -1,0 +1,133 @@
+// A second look at the rules when an answer says one is missing.
+//
+// The search doesn't always find the rule a question hangs on. The sources often point at it ("the benefit of cover
+// (13.08)"), so Claude can tell which rule it is, and used to send the member off to check it although it was indexed
+// all along. Now it lists such rules (Answer.missing), they are looked up here by section number, by name or by
+// meaning, and the question is asked once more with them.
+
+import { cleanHeading } from "../../shared/heading";
+import type { Answer } from "./answer";
+import { termMatches } from "./authority";
+import { closestCoreIds } from "./coreSearch";
+import { chunksInOrder, namedRuleIds, rulesWithAmendments, toSource, type Context, type Search, type Source } from "./retrieve";
+import type { Store } from "./store";
+
+/** Missing rules looked up per answer, and the most of one's name that is searched for. */
+const MAX_MISSING = 3;
+const MAX_NAME_CHARS = 200;
+/** Chunks added per missing rule: a section's own, or the closest ones in all the rules and in the Core Rules alone. */
+const MAX_SECTION_CHUNKS = 3;
+const CLOSEST_RULES = 3;
+const CLOSEST_CORE = 2;
+/** Hits asked for to get CLOSEST_RULES that are in use and new. */
+const QUERY_K = 30;
+
+/**
+ * No second look starts later than this after the question came in, and none takes longer than SECOND_LOOK_MS (the first
+ * answer is waiting): together they fit in the 15 minutes a Discord reply and a queue consumer have.
+ */
+export const SECOND_LOOK_BEFORE_MS = 8 * 60 * 1000;
+const SECOND_LOOK_MS = 3 * 60 * 1000;
+
+interface Lookup {
+  search: Search;
+  store: Store;
+}
+
+const SECTION = /(?<![\d.])\d{2}\.\d{2}(?:\.\d{2})?(?!\.?\d)/g;
+type Heading = { id: string; heading: string };
+
+/** The chunks not in `have` of the sections whose numbers a missing rule gives ("13.08", "01.03.02"), in reading order. */
+function sectionChunks(rule: string, headings: Heading[], have: ReadonlySet<string>): Heading[] {
+  return [...new Set(rule.match(SECTION) ?? [])].flatMap((n) =>
+    headings.filter((h) => !have.has(h.id) && cleanHeading(h.heading)?.startsWith(`${n} `))
+      .sort((a, b) => byPosition(a.id, b.id)).slice(0, MAX_SECTION_CHUNKS));
+}
+
+/** Whether a section found by number is the rule named with it: "15.08 Benefit of Cover" isn't 15.08 Fire Overwatch. */
+function sameRule(name: string, h: Heading): boolean {
+  const title = (cleanHeading(h.heading) ?? "").replace(/^[\d.]+ /, "").replace(/ \d+ ?CP$/i, "");
+  return termMatches({ heading: null, text: title }, [name]) > 0 || termMatches({ heading: null, text: name }, [title]) > 0;
+}
+
+/** The Rules Appendix entries it names in full ("Rules Sequencing", 01.03.02), which namedRuleIds leaves to the search. */
+function appendixIds(rule: string, headings: Heading[]): string[] {
+  return headings.filter((h) => {
+    const name = /^\d{2}\.\d{2}\.\d{2} (.{5,})$/.exec(cleanHeading(h.heading) ?? "")?.[1];
+    return !!name && termMatches({ heading: null, text: rule }, [name]) > 0;
+  }).map((h) => h.id).slice(0, MAX_SECTION_CHUNKS);
+}
+
+const position = (id: string) => id.split(":").slice(-2).map(Number);
+function byPosition(a: string, b: string): number {
+  const [pa = 0, na = 0] = position(a), [pb = 0, nb = 0] = position(b);
+  return pa - pb || na - nb;
+}
+
+/**
+ * Ids of the chunks not in `have` that hold one missing rule: its section's, and unless that is plainly the rule it
+ * names (a number can be wrong), its name's and the closest ones too.
+ */
+async function lookUp(rule: string, headings: Heading[], have: ReadonlySet<string>, { search, store }: Lookup): Promise<string[]> {
+  const sections = sectionChunks(rule, headings, have);
+  const name = rule.replace(SECTION, " ").replace(/\b(?:core rules|sections?)\b/gi, " ").replace(/\s+/g, " ").replace(/^[\s:,–-]+|[\s:,–-]+$/g, "");
+  const numbered = sections.map((h) => h.id);
+  if (!name || sections.some((h) => sameRule(name, h))) return numbered;
+  // Its name may be one of the Core Rules', or only hold one ("Callidus Assassin: Fights First"), so search as well.
+  // The closest chunks always count as found: their scores can't tell related from not (CORE_SCORE_MARGIN), and
+  // asking again with unrelated text costs little.
+  const named = [...namedRuleIds(name, headings), ...appendixIds(name, headings)].filter((id) => !have.has(id));
+  const vector = await search.embed(name);
+  const hits = (await search.queryRules(vector, QUERY_K)).map((h) => h.id).filter((id) => !have.has(id));
+  const closest = (await chunksInOrder(hits, store)).slice(0, CLOSEST_RULES).map((c) => c.id);
+  const core = await closestCoreIds(vector, headings.map((h) => h.id), new Set([...have, ...closest]), search, CLOSEST_CORE)
+    .catch((err) => { console.error("core rules search failed", err); return []; });
+  return [...numbered, ...named, ...closest, ...core];
+}
+
+/** The missing rules' text that `ctx` doesn't have yet, as sources numbered on from its own. */
+export async function findMissing(missing: string[], ctx: Context, d: Lookup): Promise<Source[]> {
+  const rules = [...new Set(missing.map((m) => m.replace(/\s+/g, " ").trim().slice(0, MAX_NAME_CHARS)).filter(Boolean))].slice(0, MAX_MISSING);
+  const headings = await d.store.coreRuleHeadings();
+  const have = new Set(ctx.sources.filter((s) => !s.excerpt).map((s) => s.chunkId));
+  const found = await Promise.all(rules.map((rule) => lookUp(rule, headings, have, d).catch((err) => {
+    console.error("missing rule lookup failed", err); // the others may still be found
+    return [];
+  })));
+  const rows = await chunksInOrder([...new Set(found.flat())], d.store);
+  if (!rows.length) return [];
+  // With the updates and FAQs that change them, like the rules the search finds.
+  const all = await rulesWithAmendments([], d.store, rows, [], [], have);
+  return all.filter((c) => !have.has(c.id)).map((c, i) => toSource(c, ctx.sources.length + i));
+}
+
+/**
+ * Asks, and when the answer lists missing rules that can be found, asks once more with them added. The first answer
+ * stands when there is no time, nothing new is found, or the second look fails or takes too long.
+ */
+export async function askWithSecondLook(
+  ask: (ctx: Context) => Promise<Answer>, ctx: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
+): Promise<{ answer: Answer; ctx: Context }> {
+  const answer = await ask(ctx);
+  const missing = answer.missing ?? [];
+  if (!missing.length || !d.hasTime()) return { answer, ctx };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("took too long")), d.limitMs ?? SECOND_LOOK_MS);
+  });
+  const look = async () => {
+    const added = await findMissing(missing, ctx, d);
+    console.log(JSON.stringify({ event: "second_look", missing: missing.length, added: added.length }));
+    if (!added.length) return { answer, ctx };
+    const more = { ...ctx, sources: [...ctx.sources, ...added] };
+    return { answer: await ask(more), ctx: more };
+  };
+  try {
+    return await Promise.race([look(), tooLong]);
+  } catch (err) {
+    console.error(JSON.stringify({ event: "second_look_failed", error: String(err) }));
+    return { answer, ctx };
+  } finally {
+    clearTimeout(timer);
+  }
+}

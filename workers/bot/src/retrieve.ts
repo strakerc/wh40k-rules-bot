@@ -41,6 +41,8 @@ export interface Source {
   kind?: SourceKind;
   /** The document's date on the downloads page (YYYY-MM-DD), when known. */
   updated?: string | null;
+  /** The text is only a line of the chunk's (a mission pairing), so the whole of it can still be looked up. */
+  excerpt?: true;
 }
 
 export interface Note {
@@ -113,6 +115,17 @@ export const MAX_SHORT_NEIGHBOURS = 4;
 export const MAX_NAMED_RULES = 4;
 /** At most this many chunks are added by name in all, so a question naming many rules can't swamp the sources. */
 export const MAX_NAMED_CHUNKS = 6;
+/**
+ * A short rule a question names often leaves what it does to another section: Stealth only says the unit "has the
+ * benefit of cover (13.08)", and 13.08 says what cover does. So the sections a named rule of at most
+ * SHORT_CHUNK_CHARS refers to come with it, at most this many chunks.
+ */
+export const MAX_NAMED_REFS = 2;
+/**
+ * Everyday words for a rule whose own name members rarely write out. "Cover" is too common a heading to look up by
+ * name (COMMON_NAMES), but a question that says it is nearly always about 13.08.
+ */
+const RULE_ALIASES = new Map([["benefit of cover", /\bcover\b/i]]);
 /** Rule names too common in questions to mean "this rule": they would crowd out the ones that do. */
 const COMMON_NAMES = new Set([
   "shooting", "charge", "charging", "movement", "fight", "fighting", "command", "stratagems", "stratagem", "objectives",
@@ -151,6 +164,7 @@ const hasSectionNumber = (heading: string) => /^\s*\d{1,2}\.\d{2}\b/.test(headin
  * ability: in brackets, with its value ("Melta 2"), or capitalised on its own ("for Heavy", "Lance weapons").
  */
 function names(question: string, rule: NamedRule): boolean {
+  if (RULE_ALIASES.get(rule.name.toLowerCase())?.test(question)) return true;
   if (!termMatches({ heading: null, text: question }, [rule.name])) return false;
   if (!rule.ability || /\s/.test(rule.name)) return true;
   const word = rule.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -212,17 +226,20 @@ function followsOn(a: string, b: string, ids: ReadonlySet<string>): boolean {
 export function namedRuleIds(
   question: string, headings: { id: string; heading: string }[], max = MAX_NAMED_RULES, found: ReadonlySet<string> = new Set(),
 ): string[] {
+  return rulesNamed(question, headings)
+    .filter((r) => !r.ids.some((id) => found.has(id)))
+    .slice(0, max)
+    .flatMap((r) => r.ids)
+    .slice(0, MAX_NAMED_CHUNKS);
+}
+
+/** The rules the question names, in namedRuleIds' order, without one whose name is inside another's. */
+function rulesNamed(question: string, headings: { id: string; heading: string }[]): NamedRule[] {
   const matching = [...rulesByName(headings).values()]
     .filter((r) => names(question, r))
     .sort((a, b) => Number(b.specific) - Number(a.specific) || b.name.length - a.name.length);
-  const picked: NamedRule[] = [];
   const inLonger = (r: NamedRule) => matching.some((o) => o !== r && o.name.length > r.name.length && termMatches({ heading: null, text: o.name }, [r.name]) > 0);
-  for (const r of matching) {
-    if (picked.length >= max) break;
-    if (inLonger(r) || r.ids.some((id) => found.has(id))) continue;
-    picked.push(r);
-  }
-  return picked.flatMap((r) => r.ids).slice(0, MAX_NAMED_CHUNKS);
+  return matching.filter((r) => !inLonger(r));
 }
 
 /** Chunk ids end in ":<page>:<n>": document, then page order, then reading order. */
@@ -232,20 +249,37 @@ function compareChunkIds(a: string, b: string): number {
   return pa[1]!.localeCompare(pb[1]!) || Number(pa[2]) - Number(pb[2]) || Number(pa[3]) - Number(pb[3]);
 }
 
-/** The Core Rules sections the question names that the closest hits don't have. Extra context only: a failure adds none. */
+/** The live chunks with these ids, in this order. */
+export async function chunksInOrder(ids: string[], store: Store): Promise<ChunkRow[]> {
+  if (!ids.length) return [];
+  const order = new Map(ids.map((id, i) => [id, i]));
+  return (await store.getChunks(ids)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+}
+
+/** The Core Rules sections the question names that the closest hits don't have, and what the short ones point at. Extra context only: a failure adds none. */
 async function namedCoreRules(
-  question: string, headings: Promise<{ id: string; heading: string; doc_id: string }[]>, closest: string[], store: Store,
+  question: string, headings: Promise<HeadingRef[]>, closest: ChunkRow[], store: Store,
 ): Promise<ChunkRow[]> {
+  let named: ChunkRow[] = [];
   try {
     // By the PDF's names only: section 25 is Wahapedia text, and comes in by its links (linkedSections); the Rules
     // Appendix comes in by the Core Rules' own search (closestCoreRules).
     const pdf = (await headings).filter((h) => h.doc_id !== APP_ONLY_CORE_RULES_DOC && h.doc_id !== RULES_APPENDIX_DOC);
-    const ids = namedRuleIds(question, pdf, MAX_NAMED_RULES, new Set(closest));
-    const order = new Map(ids.map((id, i) => [id, i]));
-    return (await store.getChunks(ids)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+    const found = new Set(closest.map((c) => c.id));
+    named = await chunksInOrder(namedRuleIds(question, pdf, MAX_NAMED_RULES, found), store);
+    // What the short ones among them, and among the closest hits, point at.
+    const byId = new Map([...closest, ...named].map((c) => [c.id, c]));
+    const short = rulesNamed(question, pdf).flatMap((r) => r.ids.flatMap((id) => byId.get(id) ?? []))
+      .filter((c) => c.text.length <= SHORT_CHUNK_CHARS);
+    const refs = [...new Set(short.flatMap((c) => sectionRefs(c.text).flatMap((n) => {
+      const list = ownSections(pdf).get(n);
+      const section = list?.find((x) => x.doc_id === c.doc_id) ?? list?.[0];
+      return section && !section.tooLong ? section.ids : [];
+    })))].filter((id) => !byId.has(id)).slice(0, MAX_NAMED_REFS);
+    return [...named, ...(await chunksInOrder(refs, store))];
   } catch (err) {
     console.error("named rule lookup failed", err);
-    return [];
+    return named; // the rules themselves, when only what they point at couldn't be read
   }
 }
 
@@ -477,7 +511,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   const closestHits = liveHits.slice(0, RULES_TOP_K);
   const [pairings, named, core] = await Promise.all([
     missionPairings(text, store),
-    namedCoreRules(text, headings, closestHits.map((h) => h.id), store),
+    namedCoreRules(text, headings, closestHits.map((h) => live.get(h.id)!), store),
     closestCoreRules(vector, headings, closestHits, search, store),
   ]);
   const chunks = await rulesWithAmendments(liveHits.map((h) => live.get(h.id)!), store, named, await headings.catch(() => []), core);
@@ -551,7 +585,7 @@ async function battleSequences(question: string, store: Store): Promise<BattleSe
 function pairingSources(pairings: Pairing[], named: Disposition[], faced: boolean): Source[] {
   const whole = pairings.flatMap((p) => (askedAbout(p, named, faced) && p.summary ? [toSource(p.summary, 0)] : []));
   const out = new Map(whole.map((s) => [s.chunkId, s]));
-  for (const p of pairings) if (!out.has(p.row.id)) out.set(p.row.id, { ...toSource(p.row, 0), ...pairingExcerpt(p) });
+  for (const p of pairings) if (!out.has(p.row.id)) out.set(p.row.id, { ...toSource(p.row, 0), ...pairingExcerpt(p), excerpt: true });
   return [...out.values()];
 }
 
@@ -565,7 +599,7 @@ export function sectionUrl(c: Pick<ChunkRow, "url" | "heading" | "page">): strin
   return `${c.url.split("#")[0]}#${number}`;
 }
 
-function toSource(c: ChunkRow, i: number): Source {
+export function toSource(c: ChunkRow, i: number): Source {
   const kind = classifyChunk(c);
   const unofficial = kind === "unofficial-summary";
   // Summaries and Wahapedia are web pages: link the page itself, not a PDF page anchor.
@@ -604,11 +638,13 @@ function capCoreAmendments(candidates: ChunkRow[], had = 0): ChunkRow[] {
  * `all` is the search's hits, closest first. The closest RULES_TOP_K chunks (and the Core Rules sections the question names), the sections the found section 25
  * rules refer to (`headings`, see linkedSectionIds), then the rules updates and FAQs that may change them: amendments among the lower
  * vector hits first, then ones that name a rule or section the found text is about. Without this, a question about a
- * stratagem finds the stratagem and misses the faction pack line that rewrote it.
+ * stratagem finds the stratagem and misses the faction pack line that rewrote it. Updates in `have` (the answer's
+ * sources already hold them) aren't added again and take no places.
  */
 export async function rulesWithAmendments(
   all: ChunkRow[], store: Store, named: ChunkRow[] = [],
   headings: { id: string; heading: string; doc_id: string }[] = [], core: ChunkRow[] = [],
+  have: ReadonlySet<string> = new Set(),
 ): Promise<ChunkRow[]> {
   const closest = all.slice(0, RULES_TOP_K);
   // Rules the question names, and the Core Rules closest to it among themselves (closestCoreRules), count as found too:
@@ -617,7 +653,7 @@ export async function rulesWithAmendments(
   for (const c of [...closest, ...named, ...core]) if (!top.some((x) => x.id === c.id)) top.push(c);
   const sectionRules: ChunkRow[] = [];
   const base = await withSectionRules(await withShortNeighbours(top, store), store, new Set(top.map((c) => c.id)), sectionRules);
-  const seen = new Set(base.map((c) => c.id));
+  const seen = new Set([...base.map((c) => c.id), ...have]);
   // The sections the found section 25 rules point at, such as the battle size table.
   const linked = await linkedSections(top, headings, seen, store);
   const extra = capCoreAmendments(all.slice(RULES_TOP_K).filter((c) => !seen.has(c.id) && isAmendment(c))).slice(0, MAX_EXTRA_AMENDMENTS);
