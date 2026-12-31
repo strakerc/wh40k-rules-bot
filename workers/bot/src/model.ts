@@ -9,8 +9,8 @@ import type { Context } from "./retrieve";
 
 /** A little under a day, so the check doesn't drift later with every run. */
 export const CHECK_EVERY_MS = 23.5 * 60 * 60 * 1000;
-/** Models tested per check: if the newest won't do, the next one may. Keeps the cron run inside its request limit. */
-export const MAX_TESTS = 2;
+/** When Anthropic didn't answer, or the model in use is gone, the next check comes this soon instead. */
+export const RETRY_AFTER_MS = 60 * 60 * 1000;
 
 /**
  * [major, minor] of a released Opus ("claude-opus-5-6", "claude-opus-6", or an older id ending in its date), or null
@@ -40,13 +40,25 @@ export function candidates(listed: Pick<Anthropic.ModelInfo, "id" | "line" | "li
     .sort((x, y) => (isNewerOpus(x, y) ? -1 : isNewerOpus(y, x) ? 1 : 0));
 }
 
+/**
+ * The models to test in this check: the newest, then one of the others, a different one each day, so two that keep
+ * failing never hide a third that would pass. Only two, to keep the cron run inside its request limit.
+ */
+export function toTest(models: string[], day: number): string[] {
+  const [newest, ...others] = models;
+  return newest === undefined ? [] : others.length ? [newest, others[day % others.length]!] : [newest];
+}
+
 export interface ModelStore {
   /** The model the bot last moved to, if any. */
   current(): Promise<string | null>;
   /** Claims a check when the last one started at or before `cutoff`. True only for the run that claimed it. */
   claimCheck(at: string, cutoff: string): Promise<boolean>;
-  /** Records how the check ended and, when it found a better model, moves the bot to it. */
-  finishCheck(result: string, moveTo?: { model: string; at: string }): Promise<void>;
+  /**
+   * Records how the check ended. `moveTo` moves the bot to a better model; `checkedAt` backdates the check, so the next
+   * one comes sooner.
+   */
+  finishCheck(result: string, then?: { moveTo?: { model: string; at: string }; checkedAt?: string }): Promise<void>;
 }
 
 export function d1ModelStore(db: D1Database): ModelStore {
@@ -60,9 +72,10 @@ export function d1ModelStore(db: D1Database): ModelStore {
       ).bind(at, cutoff).run();
       return (r.meta.changes ?? 0) > 0;
     },
-    async finishCheck(result, moveTo) {
-      await db.prepare("UPDATE bot_model SET result = ?, model = COALESCE(?, model), switched_at = COALESCE(?, switched_at) WHERE id = 1")
-        .bind(result, moveTo?.model ?? null, moveTo?.at ?? null).run();
+    async finishCheck(result, { moveTo, checkedAt } = {}) {
+      await db.prepare(
+        "UPDATE bot_model SET result = ?, model = COALESCE(?, model), switched_at = COALESCE(?, switched_at), checked_at = COALESCE(?, checked_at) WHERE id = 1",
+      ).bind(result, moveTo?.model ?? null, moveTo?.at ?? null, checkedAt ?? null).run();
     },
   };
 }
@@ -88,8 +101,9 @@ export function modelLookup(env: { DB: D1Database; CLAUDE_MODEL?: string }): () 
 /**
  * The test question. The rule is made up, so the answer can only come from the sources, and the update changes it, so
  * a right answer needs what every real one does: the output format, a citation, and the update winning over the rule.
+ * At 10" the old wording says no and the updated one yes.
  */
-const TEST_QUESTION = "How far does the Beacon Relay ability reach?";
+const TEST_QUESTION = "My unit is 10\" away from the model with Beacon Relay. Can it re-roll Hit rolls of 1 from that ability? Start your answer with yes or no.";
 const testSource = { docVersion: "test", page: 1, url: "https://example.com/" };
 const TEST_CONTEXT: Context = {
   sources: [
@@ -112,8 +126,13 @@ export async function testModel(client: Anthropic, model: string): Promise<void>
   const a = await askClaude(client, TEST_QUESTION, TEST_CONTEXT, model);
   // A refused question is answered by a fallback model, which says nothing about this one.
   if (a.model !== model && !a.model.startsWith(`${model}-20`)) throw new Error(`answered by ${a.model} instead`);
-  if (!/\b(?:14|fourteen)\b/i.test(a.answer)) throw new Error("gave the wrong ruling on the test question");
+  if (!/^\W*yes\b/i.test(a.answer)) throw new Error("gave the wrong ruling on the test question");
   if (!a.sourceKeys.includes("S2")) throw new Error("didn't cite the rule on the test question");
+}
+
+/** Anthropic being busy, down or out of reach passes by itself; a refused request won't. */
+function temporary(err: unknown): boolean {
+  return err instanceof Anthropic.APIError && (err.status === undefined || err.status === 408 || err.status === 429 || err.status >= 500);
 }
 
 export type ModelCheck = "pinned" | "not_due" | "up_to_date" | "switched" | "failed";
@@ -126,16 +145,19 @@ export interface ModelCheckDeps {
 }
 
 /**
- * The daily check. At most 3 D1 queries and 1 + MAX_TESTS Claude requests (before retries). Never throws: failures are
- * logged and kept with the result.
+ * The daily check. At most 3 D1 queries and 5 requests: the list, and two tests that may each be resent once.
+ * Never throws: failures are logged and kept with the result.
  */
 export async function checkForNewerModel(d: ModelCheckDeps): Promise<ModelCheck> {
   if (d.pinned?.trim()) return "pinned";
   const nowMs = d.nowMs ?? Date.now;
   const failures: string[] = [];
+  let retryAt: string | undefined;
+  const retrySoon = () => { retryAt = new Date(nowMs() - CHECK_EVERY_MS + RETRY_AFTER_MS).toISOString(); };
   const failed = (what: string, err: unknown) => {
     console.error(JSON.stringify({ event: "model_check_failed", what, error: String(err) }));
     failures.push(`${what} failed: ${String(err).slice(0, 300)}`);
+    if (temporary(err)) retrySoon();
   };
   try {
     const started = nowMs();
@@ -143,23 +165,26 @@ export async function checkForNewerModel(d: ModelCheckDeps): Promise<ModelCheck>
     const using = await currentModel(d.store);
     // Without a lifecycle filter the list leaves out only retired models. One page holds far more than there are.
     const listed = (await d.client.models.list({ limit: 1000 })).data;
-    if (!listed.some((m) => m.id === using)) failed(using, "the model in use is no longer offered");
-    for (const model of candidates(listed, using).slice(0, MAX_TESTS)) {
+    if (!listed.some((m) => m.id === using)) {
+      failed(using, "the model in use is no longer offered");
+      retrySoon(); // no answer works until the bot has moved
+    }
+    for (const model of toTest(candidates(listed, using), Math.floor(started / 86_400_000))) {
       try {
         await testModel(d.client, model);
       } catch (err) {
         failed(model, err);
         continue;
       }
-      await d.store.finishCheck([`moved from ${using} to ${model}`, ...failures].join("; "), { model, at: new Date(nowMs()).toISOString() });
+      await d.store.finishCheck([`moved from ${using} to ${model}`, ...failures].join("; "), { moveTo: { model, at: new Date(nowMs()).toISOString() }, checkedAt: retryAt });
       console.log(JSON.stringify({ event: "model_switched", from: using, to: model }));
       return "switched";
     }
-    await d.store.finishCheck([failures.length ? `staying on ${using}` : `up to date: ${using}`, ...failures].join("; "));
+    await d.store.finishCheck([failures.length ? `staying on ${using}` : `up to date: ${using}`, ...failures].join("; "), { checkedAt: retryAt });
     return failures.length ? "failed" : "up_to_date";
   } catch (err) {
     failed("check", err);
-    await d.store.finishCheck(failures.join("; ")).catch(() => undefined); // already logged; the bot stays on the model it has
+    await d.store.finishCheck(failures.join("; "), { checkedAt: retryAt }).catch(() => undefined); // already logged; the bot stays on the model it has
     return "failed";
   }
 }

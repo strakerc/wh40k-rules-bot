@@ -1,14 +1,14 @@
 // Keeping the bot on the newest Opus: which model counts as newest, the test answer it must pass, and one check a day,
 // through D1 (real SQLite with the real migrations).
 /// <reference types="node" />
-import type Anthropic from "@anthropic-ai/sdk";
+import Anthropic from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_MODEL } from "../src/answer";
-import { candidates, checkForNewerModel, currentModel, d1ModelStore, isNewerOpus, modelLookup } from "../src/model";
+import { DEFAULT_MODEL, RESEND_WITHIN_MS, sendForSchema } from "../src/answer";
+import { candidates, checkForNewerModel, currentModel, d1ModelStore, isNewerOpus, modelLookup, toTest } from "../src/model";
 import { sqliteD1 } from "./d1-sqlite";
 
 const NEWER = "claude-opus-5-6";
-const GOOD = { answer: "It reaches 14\" [S2].", source_ids: ["S2"], note_ids: [], lore_ids: [], confidence: "high" };
+const GOOD = { answer: "**Yes.** The update gives it a 14\" reach [S2].", source_ids: ["S2"], note_ids: [], lore_ids: [], confidence: "high" };
 
 type Listed = Parameters<typeof candidates>[0][number];
 const info = (id: string, lifecycle: Listed["lifecycle"] = "active"): Listed =>
@@ -56,6 +56,26 @@ describe("candidates", () => {
   });
 });
 
+describe("toTest", () => {
+  it("always tests the newest, and works through the others day by day", () => {
+    expect([0, 1, 2].map((day) => toTest(["a", "b", "c"], day))).toEqual([["a", "b"], ["a", "c"], ["a", "b"]]);
+    expect(toTest(["a"], 5)).toEqual(["a"]);
+    expect(toTest([], 5)).toEqual([]);
+  });
+});
+
+describe("sendForSchema", () => {
+  const missed = { stop_reason: "schema_enforcement_failed" };
+  it("sends once more when the reply missed its schema, unless that took too long", async () => {
+    const quick = vi.fn().mockResolvedValueOnce(missed).mockResolvedValueOnce({ stop_reason: "end_turn" });
+    expect(await sendForSchema(quick)).toEqual({ stop_reason: "end_turn" });
+    const times = [0, RESEND_WITHIN_MS];
+    const slow = vi.fn(async () => missed);
+    expect(await sendForSchema(slow, () => times.shift()!)).toBe(missed);
+    expect(slow).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("checkForNewerModel", () => {
   it("moves to a newer Opus that passes the test, and the bot then uses it", async () => {
     const t = setup();
@@ -77,8 +97,8 @@ describe("checkForNewerModel", () => {
   });
 
   it.each([
-    ["the wrong ruling", { reply: { ...GOOD, answer: "It reaches 6\" [S2]." } }],
-    ["no citation of the update", { reply: { ...GOOD, answer: "It reaches 14\" [S1].", source_ids: ["S1"] } }],
+    ["the wrong ruling", { reply: { ...GOOD, answer: "No, it reaches 6\" [S1]. The update's 14\" [S2] doesn't apply." } }],
+    ["no citation of the update", { reply: { ...GOOD, answer: "Yes [S1].", source_ids: ["S1"] } }],
     ["another model answering for it", { answeredBy: "claude-opus-4-8" }],
     ["a refusal", { stop: "refusal" }],
     ["a reply that missed the output format", { stop: "schema_enforcement_failed" }],
@@ -89,13 +109,13 @@ describe("checkForNewerModel", () => {
     expect(await currentModel(t.store)).toBe(DEFAULT_MODEL);
     expect(t.row()!.result).toMatch(new RegExp(`${NEWER} failed: `));
     expect(await t.check("2027-01-02T00:05:00.000Z")).toBe("failed");
-    expect(t.asked).toHaveLength(2);
+    expect(new Set(t.asked)).toEqual(new Set([NEWER]));
   });
 
   it("keeps the model it moved to when a later one fails", async () => {
     const t = setup({ models: [NEWER, "claude-opus-6"], stop: "refusal" });
     await t.store.claimCheck("2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z");
-    await t.store.finishCheck("moved", { model: NEWER, at: "2026-12-01T00:00:00.000Z" });
+    await t.store.finishCheck("moved", { moveTo: { model: NEWER, at: "2026-12-01T00:00:00.000Z" } });
     expect(await t.check()).toBe("failed");
     expect(await currentModel(t.store)).toBe(NEWER);
   });
@@ -109,11 +129,18 @@ describe("checkForNewerModel", () => {
   });
 
   it("returns to the default when the model in use is retired", async () => {
-    const t = setup({ models: [DEFAULT_MODEL] });
+    const t = setup({ models: ["claude-opus-4-8", DEFAULT_MODEL] });
     await t.store.claimCheck("2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z");
-    await t.store.finishCheck("moved", { model: NEWER, at: "2026-12-01T00:00:00.000Z" });
+    await t.store.finishCheck("moved", { moveTo: { model: NEWER, at: "2026-12-01T00:00:00.000Z" } });
     expect(await t.check()).toBe("switched");
     expect(await currentModel(t.store)).toBe(DEFAULT_MODEL);
+  });
+
+  it("tries again within the hour when Anthropic is down", async () => {
+    const t = setup({ error: new Anthropic.APIError(529, undefined, "overloaded", undefined) });
+    expect(await t.check("2027-01-01T00:05:00.000Z")).toBe("failed");
+    expect(await t.check("2027-01-01T00:55:00.000Z")).toBe("not_due");
+    expect(await t.check("2027-01-01T01:05:00.000Z")).toBe("failed");
   });
 
   it("does nothing when a model is pinned, and the bot uses that one", async () => {

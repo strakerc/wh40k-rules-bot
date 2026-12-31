@@ -184,7 +184,7 @@ export default {
       plan.full
         ? undefined
         : checkForNewerModel({
-          client: new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: MODEL_CHECK_TIMEOUT_MS, maxRetries: 1 }),
+          client: new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: MODEL_CHECK_TIMEOUT_MS, maxRetries: 0 }),
           store: d1ModelStore(env.DB),
           pinned: env.CLAUDE_MODEL,
         }), // never throws
