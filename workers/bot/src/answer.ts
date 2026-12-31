@@ -189,6 +189,12 @@ export const ANSWER_SCHEMA = {
 
 export class RefusedError extends Error {}
 
+/** Whether the same question with less text may still be answered: too long, rate limited, or a passing failure. */
+function notTaken(err: InstanceType<typeof Anthropic.APIError>): boolean {
+  const { status } = err;
+  return status === undefined || status === 413 || status === 429 || status >= 500 || (status === 400 && /too long/i.test(err.message));
+}
+
 export async function askClaude(
   client: Anthropic,
   question: string,
@@ -212,9 +218,10 @@ export async function askClaude(
         { type: "text", text: buildUserMessage(question, ctx, followUp) },
       ],
     }],
-  });
+    // The excerpts are the retry (askWhatFits), and don't wait out a rate limit first.
+  }, core ? { maxRetries: 0 } : undefined);
   const response = await request.catch((err) => {
-    if (core && err instanceof Anthropic.APIError && (err.status === 413 || err.status === 429 || (err.status === 400 && /too long/i.test(err.message)))) throw new TooMuchTextError(String(err));
+    if (core && err instanceof Anthropic.APIError && notTaken(err)) throw new TooMuchTextError(String(err));
     throw err;
   });
   const { input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens } = response.usage;

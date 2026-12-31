@@ -51,6 +51,17 @@ function fakeEnv(doc0: IndexDoc, pdf: Uint8Array, opts: { existing?: Chunk[]; jo
 const doc: IndexDoc = { objectId: DOC, title: "Faction Pack: Death Guard", category: "faction-packs", file: "v2.pdf", r2Key: "k", url: "https://a/v2.pdf", sha256: "h", removedAt: null };
 
 describe("indexRange", () => {
+  it("removes the last chunks of an earlier, finer cut of the same version", async () => {
+    const env = fakeEnv(doc, await rulesPdf(3));
+    await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 });
+    const ids = [...env.chunks.keys()];
+    const first = env.chunks.get(ids[0]!)!;
+    const old = `${DOC}:v2.pdf:1:99`;
+    env.chunks.set(old, { ...first, id: old });
+    await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 });
+    expect([...env.chunks.keys()]).toEqual(ids);
+  });
+
   it("indexes a short document in one job, with headings and vectors", async () => {
     const env = fakeEnv(doc, await rulesPdf(3));
     expect(await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 })).toBe("done");

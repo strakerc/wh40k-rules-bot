@@ -142,6 +142,13 @@ export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: Index
     return "stale";
   }
 
+  // Indexed before and cut into more chunks then: these pages' old last ones weren't overwritten.
+  const written = new Set(chunks.map((c) => c.id));
+  await removeChunks(deps, (await deps.versionIds(doc.objectId, doc.file)).filter((id) => {
+    const page = Number(id.split(":").at(-2));
+    return page >= msg.fromPage && page <= to && !written.has(id);
+  }));
+
   const total = (msg.fromPage === 1 ? 0 : job?.chunks ?? 0) + chunks.length;
   if (to < numPages) {
     await deps.saveProgress(doc.objectId, {

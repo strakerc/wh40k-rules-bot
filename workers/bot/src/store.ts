@@ -110,7 +110,7 @@ export interface Store extends Partial<ChangeStore> {
    * an id from a re-issued document simply isn't found by getChunks.
    */
   coreRuleHeadings(): Promise<{ id: string; heading: string; doc_id: string; doc_version: string }[]>;
-  /** Every chunk of GW's online Core Rules in reading order, once they are fully indexed and no PDF is newer; else none. */
+  /** Every chunk of GW's online Core Rules in reading order, once they are fully indexed and have replaced the PDFs; else none. */
   onlineCoreRules(): Promise<ChunkRow[]>;
   /** The live chunks that say which Primary Mission each Force Disposition plays against each other (see pairings.ts). */
   missionRows(): Promise<ChunkRow[]>;
@@ -420,13 +420,12 @@ export function d1Store(db: D1Database): Store {
     async onlineCoreRules() {
       // One small query to see which version is live; the text is read again only when that changes.
       const doc = await db
-        .prepare(`SELECT d.file, j.updated_at AS indexed, j.chunks FROM documents d JOIN index_jobs j ON j.object_id = d.object_id AND j.file = d.file AND j.status = 'done'
-           WHERE d.object_id = ?1 AND d.removed_at IS NULL
-             -- A PDF updated since has newer rules, and stays in use beside the online copy (NOT_SUPERSEDED), so the online
-             -- copy can't go to Claude as the complete current rules.
-             AND NOT EXISTS (SELECT 1 FROM documents p WHERE p.object_id LIKE 'entry::%' AND p.category = 'core-rules-and-key-downloads'
-               AND p.title IN ('Core Rules', 'Universal Rules Updates') AND p.removed_at IS NULL
-               AND COALESCE(p.last_updated, '') > COALESCE(d.last_updated, ''))`)
+        .prepare(`SELECT x.file, j.updated_at AS indexed, j.chunks FROM documents x JOIN index_jobs j ON j.object_id = x.object_id AND j.file = x.file AND j.status = 'done'
+           WHERE x.object_id = ?1 AND x.removed_at IS NULL
+             -- A PDF still in use beside the online copy (updated since, or with updates it lacks) has rules the online copy
+             -- doesn't, so that can't go to Claude as the complete current rules.
+             AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.object_id LIKE 'entry::%' AND d.category = 'core-rules-and-key-downloads'
+               AND d.title IN ('Core Rules', 'Universal Rules Updates') AND d.removed_at IS NULL AND ${NOT_SUPERSEDED})`)
         .bind(ONLINE_CORE_RULES_DOC)
         .first<{ file: string; indexed: string; chunks: number | null }>();
       if (!doc) return [];

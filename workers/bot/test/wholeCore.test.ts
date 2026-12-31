@@ -87,6 +87,10 @@ describe("the whole Core Rules", () => {
     expect(got.answer.sourceKeys).toEqual(["S1003"]);
     const tooLong = new Anthropic.BadRequestError(400, undefined, "prompt is too long: 1200000 tokens > 1000000 maximum", new Headers());
     await expect(askClaude(client(async () => { throw tooLong; }), "Q?", ctx)).rejects.toBeInstanceOf(TooMuchTextError);
+    const down = new Anthropic.InternalServerError(529, undefined, "overloaded", new Headers());
+    await expect(askClaude(client(async () => { throw down; }), "Q?", ctx)).rejects.toBeInstanceOf(TooMuchTextError);
+    const badKey = new Anthropic.AuthenticationError(401, undefined, "bad key", new Headers());
+    await expect(askClaude(client(async () => { throw badKey; }), "Q?", ctx)).rejects.toBe(badKey);
     // Any other failure is still one.
     await expect(askWithSecondLook(async () => { throw new Error("down"); }, ctx, { search: s.search, store: s.store, hasTime: () => true })).rejects.toThrow("down");
     vi.restoreAllMocks();
@@ -159,6 +163,10 @@ describe("onlineCoreRules", () => {
     raw.prepare(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at, last_updated)
                  VALUES ('entry::1::english', 'Core Rules', 'p', 'core-rules-and-key-downloads', 'p', 'x', '', '', 'now', '2027-01-01')`).run();
     expect(await store.onlineCoreRules()).toEqual([]);
+    // One the online copy has replaced doesn't matter.
+    raw.prepare("UPDATE documents SET last_updated = '2026-06-01' WHERE slug = 'p'").run();
+    raw.prepare("UPDATE documents SET last_updated = '2026-12-09' WHERE object_id = ?").run(DOC);
+    expect(await store.onlineCoreRules()).toHaveLength(3);
     raw.prepare("DELETE FROM documents WHERE slug = 'p'").run();
     expect(await store.onlineCoreRules()).toHaveLength(3);
     raw.prepare("UPDATE documents SET file = 'v3' WHERE object_id = ?").run(DOC);

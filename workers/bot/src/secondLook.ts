@@ -29,8 +29,11 @@ const QUERY_K = 30;
  */
 export const SECOND_LOOK_BEFORE_MS = 8 * 60 * 1000;
 const SECOND_LOOK_MS = 3 * 60 * 1000;
-/** Longest wait for a first answer from excerpts, once the API has turned the whole Core Rules away (it does so at once). */
-const EXCERPTS_MS = 5 * 60 * 1000;
+/**
+ * Longest wait for a first answer from excerpts, after a request with the whole Core Rules failed. That one isn't
+ * retried and times out after 4 minutes (index.ts), so the two take no longer than one request and its retry.
+ */
+const EXCERPTS_MS = 4 * 60 * 1000;
 
 interface Lookup {
   search: Search;

@@ -15,7 +15,7 @@ const FIRST_KEY = 1001;
 const MAX_CHUNKS = 900;
 const MAX_CHARS = 300_000;
 
-/** Claude's API wouldn't take the request with the whole Core Rules in it: too long, or over the account's rate limit. */
+/** Claude's API didn't answer the request with the whole Core Rules in it: too long, over the rate limit, or a passing failure. */
 export class TooMuchTextError extends Error {}
 
 const numbered = new WeakMap<ChunkRow[], Source[]>();
