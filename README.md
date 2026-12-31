@@ -73,6 +73,10 @@ Which Primary Mission a player has depends on both players' Force Dispositions, 
 
 A pairing neither has is given as "not known", never guessed. No pairing is written in the code, so a new mission deck changes the answers as soon as it is indexed. After every indexing run the `Eval changelog` workflow also checks that all 25 pairings can be read from the live index and that the sources agree (`workers/bot/scripts/eval-pairings.ts`).
 
+## The steps before the first turn
+
+A battle's steps are one short chunk each ("Roll off: the winner takes the first turn."), too short for the search to find reliably, so a question like "do I redeploy before I know who goes first?" used to get the redeploy step without the order. Questions about going first, deploying, redeploying or pre-battle rules now get every step in order (`workers/bot/src/battleSteps.ts`), read from Games Workshop's Event Companion and from the Chapter Approved mission deck. The `Eval changelog` workflow checks that both can still be read and agree.
+
 ## Disposition matchups (/matchup, community opinion)
 
 `/matchup` answers strategy questions such as "what are the hardest matchups for Disruption?" from community opinion. Every answer is labelled "Community opinion (not rules)" and links the articles it used. The one thing it takes from the rules index is which missions each matchup plays now (see [Mission pairings](#mission-pairings)), and `/rules` never reads these articles.
