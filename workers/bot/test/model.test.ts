@@ -144,6 +144,15 @@ describe("checkForNewerModel", () => {
     expect(await t.check("2027-01-01T01:05:00.000Z")).toBe("failed");
   });
 
+  it("tests nothing when it can't read which model is in use, and tries again within the hour", async () => {
+    const t = setup();
+    const current = vi.spyOn(t.store, "current").mockRejectedValueOnce(new Error("D1 hiccup"));
+    expect(await t.check("2027-01-01T00:05:00.000Z")).toBe("failed");
+    expect(t.asked).toEqual([]);
+    expect(await t.check("2027-01-01T01:05:00.000Z")).toBe("switched");
+    expect(current).toHaveBeenCalledTimes(2);
+  });
+
   it("does nothing when a model is pinned, and the bot uses that one", async () => {
     const t = setup();
     expect(await t.check(undefined, "claude-sonnet-5-6")).toBe("pinned");

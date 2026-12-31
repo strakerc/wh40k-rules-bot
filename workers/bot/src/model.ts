@@ -80,16 +80,21 @@ export function d1ModelStore(db: D1Database): ModelStore {
   };
 }
 
-/** The model to use now: the pinned one, else the later of the one the bot moved to and the default. Never throws. */
+/** The later of the model the bot moved to and the default. Throws when D1 can't be read. */
+async function modelInUse(store: Pick<ModelStore, "current">): Promise<string> {
+  const moved = await store.current();
+  return moved && isNewerOpus(moved, DEFAULT_MODEL) ? moved : DEFAULT_MODEL;
+}
+
+/** The model to answer with now: the pinned one, else the one in use, else (D1 can't be read) the default. Never throws. */
 export async function currentModel(store: Pick<ModelStore, "current">, pinned?: string): Promise<string> {
   if (pinned?.trim()) return pinned.trim();
   try {
-    const moved = await store.current();
-    if (moved && isNewerOpus(moved, DEFAULT_MODEL)) return moved;
+    return await modelInUse(store);
   } catch (err) {
     console.error(JSON.stringify({ event: "model_lookup_failed", using: DEFAULT_MODEL, error: String(err) }));
+    return DEFAULT_MODEL;
   }
-  return DEFAULT_MODEL;
 }
 
 /** currentModel, looked up at most once per invocation (one D1 query) and only if Claude is needed. */
@@ -162,7 +167,7 @@ export async function checkForNewerModel(d: ModelCheckDeps): Promise<ModelCheck>
   try {
     const started = nowMs();
     if (!(await d.store.claimCheck(new Date(started).toISOString(), new Date(started - CHECK_EVERY_MS).toISOString()))) return "not_due";
-    const using = await currentModel(d.store);
+    const using = await modelInUse(d.store); // a guess here could move the bot back to an older model
     // Without a lifecycle filter the list leaves out only retired models. One page holds far more than there are.
     const listed = (await d.client.models.list({ limit: 1000 })).data;
     const gone = !listed.some((m) => m.id === using);
@@ -186,6 +191,7 @@ export async function checkForNewerModel(d: ModelCheckDeps): Promise<ModelCheck>
     return failures.length ? "failed" : "up_to_date";
   } catch (err) {
     failed("check", err);
+    retrySoon(); // no model was tested, so trying again costs nothing
     await d.store.finishCheck(failures.join("; "), { checkedAt: retryAt }).catch(() => undefined); // already logged; the bot stays on the model it has
     return "failed";
   }
