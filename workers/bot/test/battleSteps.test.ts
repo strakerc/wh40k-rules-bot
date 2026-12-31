@@ -17,7 +17,7 @@ const companion = (over: Partial<ChunkRow> = {}, doc = "companion", names = SETU
 const deck = (names = SETUP) => names.map((name, i) => chunk(`wp::mission::deck:v1:1:${i + 7}`, {
   doc_id: "wp::mission::deck", page: 1, heading: `Chapter Approved Battles: ${name}`, text: text(name), title: "Wahapedia: Mission Deck", category: "wahapedia", last_updated: "2026-12-13",
 }));
-const names = (rows: ChunkRow[]) => readBattleSequences(rows).map((s) => s.steps.map((x) => x.name));
+const names = (rows: ChunkRow[]) => readBattleSequences(rows).filter((s) => s.steps.length).map((s) => s.steps.map((x) => x.name));
 
 const KEEGAN = "for enhancements that let you redeploy units including into reserves after both players have deployed, does that happen before or after you know who is going first?";
 
@@ -51,6 +51,7 @@ describe("readBattleSequences", () => {
   it("isn't thrown off by another numbered heading in the companion", () => {
     const stray = chunk("companion:v1:9:0", { page: 9, heading: "2 Player Teams", title: "Warhammer Event Companion", category: "event-companions", last_updated: "2026-12-09" });
     expect(names([...companion(), stray])).toEqual([SETUP]);
+    expect(names([...companion(), { ...stray, heading: "9 Player Etiquette" }])).toEqual([SETUP]);
     const days = { ...stray, id: "companion:v1:1:0", page: 1, heading: "1 Day Events" };
     const later = companion().map((c) => ({ ...c, id: c.id.replace(/:(\d):/, (_, p) => `:${Number(p) + 1}:`), page: c.page + 1 }));
     expect(names([days, ...later])).toEqual([SETUP]);
@@ -68,6 +69,8 @@ describe("readBattleSequences", () => {
     const old = companion({ last_updated: "2026-06-01" }, "old", [...SETUP].reverse());
     expect(names([...old, ...companion()])).toEqual([SETUP]);
     expect(names([...old, ...companion().filter((_, i) => i !== 2)])).toEqual([]);
+    // Beside a deck that can be read, the companion that can't be is named, so the answer can say so.
+    expect(battleSequenceLines(readBattleSequences([...companion().filter((_, i) => i !== 2), ...deck()]))[0]).toMatch(/couldn't be read$/);
     const pack = chunk("pack:v1:1:0", { page: 1, heading: "1 Terrain", title: "Warhammer Event Terrain Pack", category: "event-companions", last_updated: "2027-01-01" });
     expect(names([...companion(), pack])).toEqual([SETUP]);
   });
@@ -78,6 +81,7 @@ describe("asksBattleOrder", () => {
     KEEGAN, "Who goes first?", "when do we roll off for first turn", "Do I know who has the 1st turn when I deploy?",
     "are scout moves before or after we find out who's starting?", "Can I use this before the battle?",
     "Do we choose reserves before or after rolling for turn 1?", "Who gets T1?",
+    "When do Scouts happen?", "when do infiltrators set up?", "When do Strategic Reserves get declared?",
   ])("yes: %s", (q) => expect(asksBattleOrder(q, [])).toBe(true));
 
   it.each(["How does Deep Strike work?", "Does cover stack with Stealth?", "Is my unit within the deployment zone?", "Can I fall back and shoot?"])(
@@ -150,7 +154,8 @@ describe("battleStepRows", () => {
     add({ ...companion(v1)[3]!, id: "companion:v0:2:10", doc_version: "v0" }); // the version before
     add({ ...companion(v1)[4]!, id: "companion:v1:9:0", page: 9, heading: "Layout a" });
     add(companion(v1, "gone")[0]!, false);
+    add({ ...companion(v1, "unnumbered")[1]!, id: "unnumbered:v1:4:0", page: 4, heading: "Redeploy Units" }); // no numbers, but it is there
     add(chunk("core:v1:1:0", { ...v1, page: 1, heading: "01.01 Rounds" }));
-    expect((await battleStepRows(d1)).map((r) => r.id).sort()).toEqual([c.id, d.id].sort());
+    expect((await battleStepRows(d1)).map((r) => r.id).sort()).toEqual([c.id, d.id, "unnumbered:v1:4:0"].sort());
   });
 });

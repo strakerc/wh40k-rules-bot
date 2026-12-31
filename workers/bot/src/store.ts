@@ -298,7 +298,7 @@ export async function missionRows(db: D1Database): Promise<ChunkRow[]> {
   return results;
 }
 
-/** See Store.battleStepRows: the Event Companions' numbered headings (and first pages, so one
+/** See Store.battleStepRows: the Event Companions' numbered headings (and one chunk each, so one
  * without any still shows it is there) and the mission deck's sequence. Read like missionRows. */
 export async function battleStepRows(db: D1Database): Promise<ChunkRow[]> {
   const { results } = await db
@@ -307,7 +307,9 @@ export async function battleStepRows(db: D1Database): Promise<ChunkRow[]> {
        FROM documents d CROSS JOIN chunks c ON c.doc_id = d.object_id
        WHERE d.removed_at IS NULL AND c.doc_version = d.file
          AND (d.category = 'event-companions' OR d.object_id LIKE 'wp::mission::%')
-         AND ((d.category = 'event-companions' AND (c.heading GLOB '[0-9]*' OR c.page = 1))
+         AND ((d.category = 'event-companions' AND (c.heading GLOB '[0-9]*'
+             OR c.id IN (SELECT MIN(x.id) FROM documents e CROSS JOIN chunks x ON x.doc_id = e.object_id
+               WHERE e.category = 'event-companions' AND x.doc_version = e.file GROUP BY e.object_id)))
            OR (d.object_id LIKE 'wp::mission::%' AND c.heading LIKE 'Chapter Approved Battles:%'))
        ORDER BY c.id`,
     )

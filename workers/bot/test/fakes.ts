@@ -53,7 +53,7 @@ export class MemoryStore implements Store {
   /** Like the SQL: the companions' numbered headings and the mission deck's sequence. */
   async battleStepRows() {
     return [...this.chunks.values()].filter((c) =>
-      (c.category === "event-companions" && (/^\d/.test(c.heading ?? "") || c.page === 1))
+      (c.category === "event-companions" && (/^\d/.test(c.heading ?? "") || c.id === [...this.chunks.keys()].filter((id) => this.chunks.get(id)!.doc_id === c.doc_id).sort()[0]))
       || (c.doc_id.startsWith("wp::mission::") && /^Chapter Approved Battles:/i.test(c.heading ?? "")));
   }
   async currentFiles(docIds: string[]) {

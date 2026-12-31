@@ -16,7 +16,7 @@ export interface BattleSequence {
   from: string;
   /** Games Workshop's own document, rather than Wahapedia's transcription of the mission deck. */
   official: boolean;
-  /** The steps by name, in order, each with its first chunk. */
+  /** The steps by name, in order, up to the start of the battle, each with its first chunk. None when they couldn't be read. */
   steps: { name: string; row: ChunkRow }[];
 }
 
@@ -49,46 +49,43 @@ function readingOrder(a: ChunkRow, b: ChunkRow): number {
 
 /**
  * One document's steps. Numbered ones are read as the run counting up from a 1, so another numbered heading elsewhere
- * isn't a step, and a step that is missing ends the run. null unless it has every step from the battle formations to the
+ * isn't a step, and a step that is missing ends the run. Empty unless it has every step from the battle formations to the
  * start of the battle: a list without one would pass for the whole order.
  */
-function readSteps(rows: ChunkRow[]): BattleSequence["steps"] | null {
+function readSteps(rows: ChunkRow[]): BattleSequence["steps"] {
   let steps: BattleSequence["steps"] = [];
   const whole = () => [...SETUP_STEPS, "begin the battle"].every((n) => steps.some((s) => s.name.toLowerCase() === n));
   for (const row of [...rows].sort(readingOrder)) {
     const step = stepOf(row);
-    if (step?.n === 1 && !whole()) steps = []; // the one before it was another heading, like "1 Day Events"
+    if (step?.n === 1) steps = []; // the one before it was another heading, like "1 Day Events"
     if (!step || steps.some((s) => s.name === step.name)) continue; // a long step carries on in its next chunk
     if (step.n === null || step.n === steps.length + 1) steps.push({ name: step.name, row });
+    if (whole()) return steps; // what comes after isn't about who goes first, and could be another heading
   }
-  return whole() ? steps : null;
+  return [];
 }
 
 /**
  * The order of a battle's steps in each source (from Store.battleStepRows), official first: the main Event Companion,
  * the companion of each other kind of event the question names ("Doubles"), and the mission deck. Of two versions the
- * newest counts, and none is read when that one can't be: an older order must not pass for the current one. A named
- * event whose companion can't be read has no steps, so the answer can say so.
+ * newest counts, even when its steps can't be read: an older order must not pass for the current one. That source then
+ * has no steps, so the answer can say so. Nothing at all when no source has any.
  */
 export function readBattleSequences(rows: ChunkRow[], question = ""): BattleSequence[] {
   const newest = (of: (c: ChunkRow) => boolean, from: string, official: boolean): BattleSequence[] => {
     const all = rows.filter(of).sort((a, b) => (b.last_updated ?? "").localeCompare(a.last_updated ?? ""));
-    const steps = all.length ? readSteps(all.filter((c) => c.doc_id === all[0]!.doc_id)) : null;
-    return steps ? [{ from, official, steps }] : [];
+    return all.length ? [{ from, official, steps: readSteps(all.filter((c) => c.doc_id === all[0]!.doc_id)) }] : [];
   };
   const companion = (is: (title: string) => boolean) => (c: ChunkRow) => c.category === "event-companions" && is(c.title);
-  const asked = ` ${question.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+  const words = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
   const events = [...new Set(rows.flatMap((c) => (c.category === "event-companions" ? eventOf(c.title) ?? [] : [])))]
-    .filter((e) => asked.includes(` ${e.toLowerCase()} `));
-  return [
+    .filter((e) => words(question).includes(words(e)));
+  const read = [
     ...newest(companion(isMainCompanion), "Warhammer Events (Games Workshop's Event Companion)", true),
-    ...events.flatMap((e) => {
-      const from = `Warhammer ${e} events (Games Workshop's ${e} Event Companion)`;
-      const read = newest(companion((t) => eventOf(t) === e), from, true);
-      return read.length ? read : [{ from, official: true, steps: [] }];
-    }),
+    ...events.flatMap((e) => newest(companion((t) => eventOf(t) === e), `Warhammer ${e} events (Games Workshop's ${e} Event Companion)`, true)),
     ...newest(isDeck, "Chapter Approved games (the mission deck, via Wahapedia)", false),
   ];
+  return read.some((s) => s.steps.length) ? read : [];
 }
 
 /** The chunk of a sequence that says how the first turn is decided; none when its steps couldn't be read. */
@@ -111,7 +108,10 @@ const ORDER_QUESTION = new RegExp([
   String.raw`\b(?:re-?)?deploy(?:s|ed|ing|ments?)?\b(?!\s+(?:zones?|maps?|cards?))`,
   String.raw`\bpre-?\s?(?:battle|game)\b`,
   String.raw`\bbefore\s+the\s+(?:battle|game)\b`,
-  String.raw`\bscout(?:s|ing)?\s+(?:moves?|phase|step)\b`,
+  String.raw`\bscout(?:s|ing)?\b`,
+  String.raw`\binfiltrat(?:e|es|or|ors|ing)\b`,
+  String.raw`\bbattle\s+formations?\b`,
+  String.raw`\b(?:declar|choos|pick|select|start)\w*\b.{0,40}\breserves?\b|\breserves?\b.{0,40}\bdeclar\w*`,
 ].join("|"), "i");
 
 /** Whether a question is about the steps before the first turn: it says so, or it found one of them. */
@@ -121,14 +121,14 @@ export function asksBattleOrder(question: string, found: Pick<ChunkRow, "categor
 
 /** What is wrong with the live steps, for the eval after each indexing run: a source that can't be read, or two that disagree. */
 export function checkBattleSteps(rows: ChunkRow[]): string[] {
-  const read = readBattleSequences(rows);
+  const read = readBattleSequences(rows).filter((s) => s.steps.length);
   const fails: string[] = [];
   if (!read.some((s) => s.official)) fails.push("The Event Companion's battle steps can't be read");
   if (!read.some((s) => !s.official)) fails.push("The mission deck's battle steps can't be read");
   // The deck's steps have no numbers to show one is missing or isn't a step, so all of them from here on are compared.
   const orders = read.map((s) => {
     const names = s.steps.map((x) => x.name.toLowerCase());
-    return names.slice(Math.max(0, names.indexOf("determine attacker and defender")), names.indexOf("begin the battle") + 1).join(" > ");
+    return names.slice(Math.max(0, names.indexOf("determine attacker and defender"))).join(" > ");
   });
   if (new Set(orders).size > 1) fails.push("The sources give different steps between choosing Attacker and Defender and the first turn");
   return fails;
