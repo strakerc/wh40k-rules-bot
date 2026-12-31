@@ -29,6 +29,8 @@ const QUERY_K = 30;
  */
 export const SECOND_LOOK_BEFORE_MS = 8 * 60 * 1000;
 const SECOND_LOOK_MS = 3 * 60 * 1000;
+/** Longest wait for a first answer from excerpts, once the API has turned the whole Core Rules away (it does so at once). */
+const EXCERPTS_MS = 5 * 60 * 1000;
 
 interface Lookup {
   search: Search;
@@ -120,13 +122,13 @@ interface Asked { answer: Answer; ctx: Context }
 
 /**
  * Asks, and when the whole Core Rules are too much for Claude's API, asks with the excerpts the search found instead,
- * if there is time.
+ * and the Core Rules in `keep` (what an earlier answer was ruled from).
  */
-async function askWhatFits(ask: (ctx: Context) => Promise<Answer>, ctx: Context, hasTime: () => boolean, limitMs: number): Promise<Asked> {
+async function askWhatFits(ask: (ctx: Context) => Promise<Answer>, ctx: Context, limitMs: number, keep: string[] = []): Promise<Asked> {
   try {
     return { answer: await ask(ctx), ctx };
   } catch (err) {
-    const less = err instanceof TooMuchTextError && hasTime() ? withoutWholeCore(ctx) : null;
+    const less = err instanceof TooMuchTextError ? withoutWholeCore(ctx, keep) : null;
     if (!less) throw err;
     console.error(JSON.stringify({ event: "core_rules_not_sent", error: String(err) }));
     return { answer: await within(limitMs, ask(less)), ctx: less };
@@ -141,14 +143,14 @@ export async function askWithSecondLook(
   ask: (ctx: Context) => Promise<Answer>, full: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
 ): Promise<Asked> {
   const limitMs = d.limitMs ?? SECOND_LOOK_MS;
-  const first = await askWhatFits(ask, full, d.hasTime, limitMs);
+  const first = await askWhatFits(ask, full, EXCERPTS_MS);
   const missing = first.answer.missing ?? [];
   if (!missing.length || !d.hasTime()) return first;
   const look = async (): Promise<Asked> => {
     const added = await findMissing(missing, first.ctx, d);
     console.log(JSON.stringify({ event: "second_look", missing: missing.length, added: added.length }));
     if (!added.length) return first;
-    return askWhatFits(ask, { ...first.ctx, sources: [...first.ctx.sources, ...added] }, d.hasTime, limitMs);
+    return askWhatFits(ask, { ...first.ctx, sources: [...first.ctx.sources, ...added] }, limitMs, first.answer.sourceKeys);
   };
   try {
     return await within(limitMs, look());

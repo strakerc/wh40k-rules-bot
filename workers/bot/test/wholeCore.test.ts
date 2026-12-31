@@ -87,14 +87,12 @@ describe("the whole Core Rules", () => {
     expect(got.answer.sourceKeys).toEqual(["S1003"]);
     const tooLong = new Anthropic.BadRequestError(400, undefined, "prompt is too long: 1200000 tokens > 1000000 maximum", new Headers());
     await expect(askClaude(client(async () => { throw tooLong; }), "Q?", ctx)).rejects.toBeInstanceOf(TooMuchTextError);
-    // No time left: a late answer couldn't be posted.
-    await expect(askWithSecondLook(async () => { throw new TooMuchTextError("429"); }, ctx, { search: s.search, store: s.store, hasTime: () => false })).rejects.toThrow("429");
     // Any other failure is still one.
     await expect(askWithSecondLook(async () => { throw new Error("down"); }, ctx, { search: s.search, store: s.store, hasTime: () => true })).rejects.toThrow("down");
     vi.restoreAllMocks();
   });
 
-  it("give way in the second look too, keeping the rule it found", async () => {
+  it("give way in the second look too, keeping the rule it found and those the first answer cited", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
     const s = setup();
@@ -102,15 +100,15 @@ describe("the whole Core Rules", () => {
     const unit = chunk("unit:1:0", { title: "Codex", category: "faction-packs", heading: "Callidus Assassin", text: "Reign of Confusion" });
     s.store.chunks.set(unit.id, unit);
     s.search.ruleHits = [{ id: unit.id, score: 0.9 }];
-    const base: Answer = { answer: "?", sourceKeys: [], noteKeys: [], confidence: "low", model: "m", missing: ["Callidus Assassin"] };
+    const base: Answer = { answer: "?", sourceKeys: ["S1001"], noteKeys: [], confidence: "low", model: "m", missing: ["Callidus Assassin"] };
     let asks = 0;
     const got = await askWithSecondLook(async (c) => {
       if (++asks === 2) throw new TooMuchTextError("429");
       return { ...base, answer: `${c.sources.length} sources` };
     }, ctx, { search: s.search, store: s.store, hasTime: () => true });
     expect(asks).toBe(3);
-    expect(got.ctx.sources.map((x) => x.chunkId)).toEqual([PACK.id, STEALTH.id, unit.id]);
-    expect(got.answer.answer).toBe("3 sources");
+    expect(got.ctx.sources.map((x) => x.chunkId)).toEqual([PACK.id, STEALTH.id, COVER.id, unit.id]);
+    expect(got.answer.answer).toBe("4 sources");
     vi.restoreAllMocks();
   });
 
@@ -138,7 +136,7 @@ describe("onlineCoreRules", () => {
     const add = raw.prepare("INSERT INTO chunks (id, doc_id, page, heading, text, doc_version) VALUES (?, ?, ?, 'h', 't', ?)");
     for (const [v, p, n] of [["v2", 10, 0], ["v2", 2, 10], ["v2", 2, 9], ["v1", 1, 0]] as const) add.run(`${DOC}:${v}:${p}:${n}`, DOC, p, v);
     const store = d1Store(d1);
-    const job = (file: string, status: string) => raw.prepare(`INSERT INTO index_jobs (object_id, file, status, updated_at) VALUES (?, ?, ?, 'now')
+    const job = (file: string, status: string) => raw.prepare(`INSERT INTO index_jobs (object_id, file, status, chunks, updated_at) VALUES (?, ?, ?, 3, 'now')
       ON CONFLICT (object_id) DO UPDATE SET status = excluded.status, file = excluded.file`).run(DOC, file, status);
     job("v2", "pending");
     expect(await store.onlineCoreRules()).toEqual([]);
@@ -150,6 +148,19 @@ describe("onlineCoreRules", () => {
     raw.prepare("UPDATE chunks SET text = 'new' WHERE doc_version = 'v2'").run();
     raw.prepare("UPDATE index_jobs SET updated_at = 'later'").run();
     expect((await store.onlineCoreRules())[0]!.text).toBe("new");
+    // A shorter re-index leaves an old chunk behind.
+    raw.prepare("UPDATE index_jobs SET chunks = 2, updated_at = 'later still'").run();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await store.onlineCoreRules()).toEqual([]);
+    vi.restoreAllMocks();
+    job("v2", "done");
+    raw.prepare("UPDATE index_jobs SET chunks = 3").run();
+    // A newer PDF has rules the online copy doesn't.
+    raw.prepare(`INSERT INTO documents (object_id, title, slug, category, file, url, r2_key, sha256, fetched_at, last_updated)
+                 VALUES ('entry::1::english', 'Core Rules', 'p', 'core-rules-and-key-downloads', 'p', 'x', '', '', 'now', '2027-01-01')`).run();
+    expect(await store.onlineCoreRules()).toEqual([]);
+    raw.prepare("DELETE FROM documents WHERE slug = 'p'").run();
+    expect(await store.onlineCoreRules()).toHaveLength(3);
     raw.prepare("UPDATE documents SET file = 'v3' WHERE object_id = ?").run(DOC);
     expect(await store.onlineCoreRules()).toEqual([]); // the new version isn't indexed yet
   });

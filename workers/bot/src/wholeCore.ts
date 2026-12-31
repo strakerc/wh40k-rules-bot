@@ -57,10 +57,13 @@ export function numberSources(found: Source[], core: Source[]): Source[] {
   return [...own, ...core.filter((s) => !used.has(s.chunkId))];
 }
 
-/** The context with only the Core Rules the search found, as excerpts. null when it doesn't hold them all anyway. */
-export function withoutWholeCore(ctx: Context): Context | null {
+/**
+ * The context with only the Core Rules the search found, and those in `keep` (by key), as excerpts. null when it doesn't
+ * hold them all anyway.
+ */
+export function withoutWholeCore(ctx: Context, keep: string[] = []): Context | null {
   if (!ctx.sources.some((s) => s.core)) return null;
-  return { ...ctx, sources: ctx.sources.filter((s) => s.core !== "rest").map(({ core: _, ...s }) => s) };
+  return { ...ctx, sources: ctx.sources.filter((s) => s.core !== "rest" || keep.includes(s.key)).map(({ core: _, ...s }) => s) };
 }
 
 /** The Core Rules as one text, byte for byte the same whatever the question. null when the context doesn't hold them. */
