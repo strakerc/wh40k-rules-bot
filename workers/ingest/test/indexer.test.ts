@@ -51,6 +51,19 @@ function fakeEnv(doc0: IndexDoc, pdf: Uint8Array, opts: { existing?: Chunk[]; jo
 const doc: IndexDoc = { objectId: DOC, title: "Faction Pack: Death Guard", category: "faction-packs", file: "v2.pdf", r2Key: "k", url: "https://a/v2.pdf", sha256: "h", removedAt: null };
 
 describe("indexRange", () => {
+  it("keeps the chunks of the ranges before when the kept pages start later in the PDF", async () => {
+    const env = fakeEnv(doc, await rulesPdf(5));
+    const open = env.deps.openPdf;
+    env.deps.openPdf = async (d) => {
+      const pdf = await open(d);
+      return { numPages: pdf.numPages, close: () => pdf.close(), page: async (n) => ({ ...(await pdf.page(n)), page: n + 2 }) };
+    };
+    const opts = { pagesPerJob: 2, embedBatch: 50, samplePages: 12 };
+    await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 }, opts);
+    while (env.queue.length) await indexRange(env.deps, env.queue.shift()!, opts);
+    expect([...env.chunks.values()].map((c) => c.page)).toEqual([3, 4, 5, 6, 7]);
+  });
+
   it("removes the last chunks of an earlier, finer cut of the same version", async () => {
     const env = fakeEnv(doc, await rulesPdf(3));
     await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 });

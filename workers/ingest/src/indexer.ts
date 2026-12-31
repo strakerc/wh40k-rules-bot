@@ -107,6 +107,7 @@ export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: Index
   let lastHeading: string | null;
   let numPages: number;
   let to: number;
+  const read = new Set<number>(); // real page numbers: a faction pack's kept part starts past page 1
   try {
     numPages = pdf.numPages;
     const firstRange = msg.fromPage === 1;
@@ -120,6 +121,7 @@ export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: Index
     to = Math.min(numPages, msg.fromPage + opts.pagesPerJob - 1);
     const pages: PageText[] = [];
     for (let n = msg.fromPage; n <= to; n++) pages.push(await pdf.page(n));
+    for (const p of pages) read.add(p.page);
     ({ chunks, lastHeading } = chunkPages(doc.objectId, doc.file, pages, body, firstRange ? null : job?.lastHeading ?? null));
   } finally {
     await pdf.close();
@@ -144,10 +146,7 @@ export async function indexRange(deps: IndexDeps, msg: IndexMessage, opts: Index
 
   // Indexed before and cut into more chunks then: these pages' old last ones weren't overwritten.
   const written = new Set(chunks.map((c) => c.id));
-  await removeChunks(deps, (await deps.versionIds(doc.objectId, doc.file)).filter((id) => {
-    const page = Number(id.split(":").at(-2));
-    return page >= msg.fromPage && page <= to && !written.has(id);
-  }));
+  await removeChunks(deps, (await deps.versionIds(doc.objectId, doc.file)).filter((id) => read.has(Number(id.split(":").at(-2))) && !written.has(id)));
 
   const total = (msg.fromPage === 1 ? 0 : job?.chunks ?? 0) + chunks.length;
   if (to < numPages) {
