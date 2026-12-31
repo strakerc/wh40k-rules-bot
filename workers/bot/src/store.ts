@@ -436,8 +436,8 @@ export function d1Store(db: D1Database): Store {
            WHERE c.doc_id = ?1 AND c.doc_version = ?2 AND d.file = ?2`)
         .bind(ONLINE_CORE_RULES_DOC, doc.file)
         .all<ChunkRow>();
-      // A forced re-index that made fewer chunks leaves the old cut's last ones behind.
-      if (results.length !== doc.chunks) {
+      // More is fine: a forced re-index of the same version leaves chunks of the old cut behind, with the same text.
+      if (results.length < (doc.chunks ?? 0)) {
         console.error(JSON.stringify({ event: "core_rules_incomplete", chunks: results.length, indexed: doc.chunks }));
         return [];
       }

@@ -224,19 +224,21 @@ const READ_CORE_RULES = {
 /** Times Claude may open sections before it has to answer. */
 export const MAX_LOOKUPS = 3;
 /**
- * All the requests of one answer together aim to take no longer than one request and its retry may (8 minutes, see
- * index.ts): each one after a lookup gets half of what is left, for itself and its retry, but never less than a minute,
- * and after half the time no more sections are opened.
+ * One request and its retry may take 8 minutes (index.ts), and all the requests of an answer together must end within the
+ * 15 a Discord reply has. So no sections are opened after half of ANSWER_MS, the request after a lookup gets half of
+ * what is left and no retry, and if it fails the answer is asked for once more, without the tool, in the time up to LAST_MS.
  */
 const ANSWER_MS = 8 * 60 * 1000;
+const LAST_MS = 13 * 60 * 1000;
 const REQUEST_MS = 4 * 60 * 1000;
+const share = (ms: number, least: number) => Math.max(least, Math.min(REQUEST_MS, ms / 2));
 
 /** The text of one lookup. What it opened is added to `opened`. */
-function lookUp(input: unknown, rules: CoreRules, ctx: Context, opened: Source[]): string {
+async function lookUp(input: unknown, rules: CoreRules, ctx: Context, opened: Source[]): Promise<string> {
   const sections = (input as { sections?: unknown } | null)?.sections;
   const wanted = Array.isArray(sections) ? sections.filter((s): s is string => typeof s === "string") : [];
   if (!wanted.length) return "No section numbers given.";
-  const found = openSections(rules, wanted, [...ctx.sources, ...opened]);
+  const found = await openSections(rules, wanted, [...ctx.sources, ...opened]);
   opened.push(...found.sources);
   return [...found.sources.map(formatSource), ...found.notes.map(inert)].join("\n\n");
 }
@@ -257,6 +259,8 @@ export async function askClaude(
   model: string = DEFAULT_MODEL,
   followUp?: FollowUp,
   nowMs: () => number = Date.now,
+  /** How long the first request, and its retry, may take. The client's own limit otherwise. */
+  timeout?: number,
 ): Promise<Answer> {
   const rules = ctx.coreRules;
   const cached = { cache_control: { type: "ephemeral" as const } };
@@ -284,7 +288,7 @@ export async function askClaude(
 
   let response: Awaited<ReturnType<typeof send>>;
   try {
-    response = await sendForSchema(send, nowMs);
+    response = await sendForSchema((options) => send(options ?? (timeout ? { timeout } : undefined)), nowMs);
   } catch (err) {
     // An answer from the search's excerpts alone, as before the contents, beats none if a model won't take the tool.
     if (!rules || !(err instanceof Anthropic.BadRequestError)) throw err;
@@ -292,17 +296,23 @@ export async function askClaude(
     return askClaude(client, question, { ...ctx, coreRules: undefined }, model, followUp, nowMs);
   }
   const usage = [response.usage];
-  while (rules && response.stop_reason === "tool_use" && lookups < MAX_LOOKUPS) {
-    lookups++;
-    const turn = echo(response.content);
-    messages.push({ role: "assistant", content: turn }, {
-      role: "user",
-      content: turn.flatMap((b) => b.type === "tool_use"
-        ? [{ type: "tool_result" as const, tool_use_id: b.id, content: lookUp(b.input, rules, ctx, opened) }] : []),
-    });
-    const timeout = Math.max(60_000, Math.min(REQUEST_MS, (ANSWER_MS - (nowMs() - started)) / 2));
-    response = await sendForSchema((options) => send(options ?? { timeout }), nowMs);
-    usage.push(response.usage);
+  try {
+    while (rules && response.stop_reason === "tool_use" && lookups < MAX_LOOKUPS) {
+      lookups++;
+      const turn = echo(response.content);
+      const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+      // One after the other: each skips what the ones before it opened.
+      for (const b of turn) if (b.type === "tool_use") results.push({ type: "tool_result", tool_use_id: b.id, content: await lookUp(b.input, rules, ctx, opened) });
+      messages.push({ role: "assistant", content: turn }, { role: "user", content: results });
+      const timeout = share(ANSWER_MS - (nowMs() - started), 2 * 60 * 1000);
+      response = await sendForSchema((options) => send(options ?? { timeout, maxRetries: 0 }), nowMs);
+      usage.push(response.usage);
+    }
+  } catch (err) {
+    console.error(JSON.stringify({ event: "core_lookup_failed", lookups, error: String(err) }));
+    const more = { ...ctx, sources: [...ctx.sources, ...opened], coreRules: undefined };
+    const answer = await askClaude(client, question, more, model, followUp, nowMs, share(LAST_MS - (nowMs() - started), 60_000));
+    return { ...answer, ...(opened.length ? { opened } : {}) };
   }
   // Token counts, to see what answers cost and whether the lookups are used.
   console.log(JSON.stringify({ event: "answer_usage", model: response.model, lookups, opened: [...new Set(opened.map((s) => s.heading))], usage }));

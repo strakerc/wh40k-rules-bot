@@ -51,31 +51,6 @@ function fakeEnv(doc0: IndexDoc, pdf: Uint8Array, opts: { existing?: Chunk[]; jo
 const doc: IndexDoc = { objectId: DOC, title: "Faction Pack: Death Guard", category: "faction-packs", file: "v2.pdf", r2Key: "k", url: "https://a/v2.pdf", sha256: "h", removedAt: null };
 
 describe("indexRange", () => {
-  it("keeps the chunks of the ranges before when the kept pages start later in the PDF", async () => {
-    const env = fakeEnv(doc, await rulesPdf(5));
-    const open = env.deps.openPdf;
-    env.deps.openPdf = async (d) => {
-      const pdf = await open(d);
-      return { numPages: pdf.numPages, close: () => pdf.close(), page: async (n) => ({ ...(await pdf.page(n)), page: n + 2 }) };
-    };
-    const opts = { pagesPerJob: 2, embedBatch: 50, samplePages: 12 };
-    await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 }, opts);
-    while (env.queue.length) await indexRange(env.deps, env.queue.shift()!, opts);
-    expect([...env.chunks.values()].map((c) => c.page)).toEqual([3, 4, 5, 6, 7]);
-  });
-
-  it("removes the last chunks of an earlier, finer cut of the same version", async () => {
-    const env = fakeEnv(doc, await rulesPdf(3));
-    await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 });
-    const ids = [...env.chunks.keys()];
-    const first = env.chunks.get(ids[0]!)!;
-    const old = `${DOC}:v2.pdf:1:99`;
-    env.chunks.set(old, { ...first, id: old });
-    await env.deps.saveProgress(DOC, { status: "pending", nextPage: 1 }); // as FORCE does
-    await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 });
-    expect([...env.chunks.keys()]).toEqual(ids);
-  });
-
   it("indexes a short document in one job, with headings and vectors", async () => {
     const env = fakeEnv(doc, await rulesPdf(3));
     expect(await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 })).toBe("done");

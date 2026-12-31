@@ -125,7 +125,8 @@ export async function askWithSecondLook(
     const added = await findMissing(missing, ctx, d);
     console.log(JSON.stringify({ event: "second_look", missing: missing.length, added: added.length }));
     if (!added.length) return { answer, ctx };
-    const more = { ...ctx, sources: [...ctx.sources, ...added] };
+    // Without opening more Core Rules sections: that would take longer than there is, and the first look could.
+    const more = { ...ctx, sources: [...ctx.sources, ...added], coreRules: undefined };
     return withOpened(await ask(more), more);
   };
   try {
