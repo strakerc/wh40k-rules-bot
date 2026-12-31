@@ -305,6 +305,7 @@ export async function battleStepRows(db: D1Database): Promise<ChunkRow[]> {
       `SELECT ${CHUNK_COLUMNS}, 0 AS on_update_page
        FROM documents d CROSS JOIN chunks c ON c.doc_id = d.object_id
        WHERE d.removed_at IS NULL AND c.doc_version = d.file
+         AND (d.category = 'event-companions' OR d.object_id LIKE 'wp::mission::%')
          AND ((d.category = 'event-companions' AND c.heading GLOB '[0-9]*')
            OR (d.object_id LIKE 'wp::mission::%' AND c.heading LIKE 'Chapter Approved Battles:%'))
        ORDER BY c.id`,

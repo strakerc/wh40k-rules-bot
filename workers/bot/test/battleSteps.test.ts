@@ -7,7 +7,7 @@ import { battleStepRows, type ChunkRow } from "../src/store";
 import { sqliteD1 } from "./d1-sqlite";
 import { chunk, FakeSearch, MemoryStore } from "./fakes";
 
-const SETUP = ["Declare Battle Formations", "Deploy Armies", "Redeploy Units", "Determine First Turn", "Resolve Pre-Battle Rules", "Begin the Battle"];
+const SETUP = ["Determine Attacker and Defender", "Select Secondary Missions", "Declare Battle Formations", "Deploy Armies", "Redeploy Units", "Determine First Turn", "Resolve Pre-Battle Rules", "Begin the Battle"];
 const text = (name: string) => (name === "Determine First Turn" ? "Roll off: the winner takes the first turn." : `About: ${name}`);
 const companion = (over: Partial<ChunkRow> = {}, doc = "companion", names = SETUP) =>
   // Two pages, and eleven chunks on the second, so reading order isn't the ids' alphabetical order.
@@ -34,23 +34,35 @@ describe("readBattleSequences", () => {
     const read = readBattleSequences([...deck(), ...companion()].reverse());
     expect(read.map((s) => s.official)).toEqual([true, false]);
     expect(read.map((s) => s.steps.map((x) => x.name))).toEqual([SETUP, SETUP]);
-    expect(battleSequenceLines(read)[0]).toContain("3. Redeploy Units; 4. Determine First Turn; 5. Resolve Pre-Battle Rules");
+    expect(battleSequenceLines(read)[0]).toContain("5. Redeploy Units; 6. Determine First Turn; 7. Resolve Pre-Battle Rules");
   });
 
-  it("counts a step split over two chunks once", () => {
-    const rows = deck(["Select Secondary Missions", "Select Secondary Missions", "Determine First Turn"]);
-    expect(names(rows)).toEqual([["Select Secondary Missions", "Determine First Turn"]]);
+  it("counts a step split over two chunks once, and an FAQ box not at all", () => {
+    const rows = deck(["Select Secondary Missions", "Select Secondary Missions", "FAQ", "Determine First Turn", "Begin the Battle"]);
+    expect(names(rows)).toEqual([["Select Secondary Missions", "Determine First Turn", "Begin the Battle"]]);
   });
 
-  it("leaves out other events' companions, an order with a step missing and one without the first turn", () => {
-    expect(names(companion({ title: "Warhammer Doubles - Event Companion" }))).toEqual([]);
+  it("leaves out an order with a step missing, and one without the first turn or the battle's start", () => {
     expect(names(companion().filter((_, i) => i !== 2))).toEqual([]);
     expect(names(deck(SETUP.filter((n) => n !== "Determine First Turn")))).toEqual([]);
+    expect(names(companion().slice(0, -1))).toEqual([]);
   });
 
-  it("reads the newest of two companions", () => {
-    const old = companion({ last_updated: "2026-06-01" }, "old", ["Determine First Turn", "Redeploy Units"]);
+  it("isn't thrown off by another numbered heading in the companion", () => {
+    const stray = chunk("companion:v1:9:0", { page: 9, heading: "2 Player Teams", title: "Warhammer Event Companion", category: "event-companions", last_updated: "2026-12-09" });
+    expect(names([...companion(), stray])).toEqual([SETUP]);
+  });
+
+  it("reads another event's companion only when the question names the event", () => {
+    const rows = [...companion(), ...companion({ title: "Warhammer Doubles - Event Companion" }, "doubles")];
+    expect(readBattleSequences(rows, "who goes first?").map((s) => s.from)).toEqual(["Warhammer Events (Games Workshop's Event Companion)"]);
+    expect(readBattleSequences(rows, "At a Doubles event, who goes first?")[1]!.from).toBe("Warhammer Doubles events (Games Workshop's Doubles Event Companion)");
+  });
+
+  it("reads the newest of two companions, and none when that one can't be read", () => {
+    const old = companion({ last_updated: "2026-06-01" }, "old", ["Determine First Turn", "Begin the Battle"]);
     expect(names([...old, ...companion()])).toEqual([SETUP]);
+    expect(names([...old, ...companion().filter((_, i) => i !== 2)])).toEqual([]);
   });
 });
 
@@ -58,14 +70,15 @@ describe("asksBattleOrder", () => {
   it.each([
     KEEGAN, "Who goes first?", "when do we roll off for first turn", "Do I know who has the 1st turn when I deploy?",
     "are scout moves before or after we find out who's starting?", "Can I use this before the battle?",
+    "Do we choose reserves before or after rolling for turn 1?", "Who gets T1?",
   ])("yes: %s", (q) => expect(asksBattleOrder(q, [])).toBe(true));
 
   it.each(["How does Deep Strike work?", "Does cover stack with Stealth?", "Is my unit within the deployment zone?", "Can I fall back and shoot?"])(
     "no: %s", (q) => expect(asksBattleOrder(q, [])).toBe(false));
 
   it("yes when the search found a step before the first turn, but not for a later or unrelated one", () => {
-    expect(asksBattleOrder("q", [deck()[2]!])).toBe(true);
-    expect(asksBattleOrder("q", [companion({ title: "Warhammer Doubles - Event Companion" })[1]!])).toBe(true);
+    expect(asksBattleOrder("q", [deck()[4]!])).toBe(true);
+    expect(asksBattleOrder("q", [companion({ title: "Warhammer Doubles - Event Companion" })[3]!])).toBe(true);
     expect(asksBattleOrder("q", [deck(["End the Battle"])[0]!])).toBe(false);
     expect(asksBattleOrder("q", [chunk("core:v1:1:0", { heading: "Redeploy Units" })])).toBe(false);
   });
@@ -74,12 +87,12 @@ describe("asksBattleOrder", () => {
 describe("retrieve", () => {
   it("gives Keegan's question the order and the first turn step the search missed, each list citing its own", async () => {
     const [c, d] = [companion(), deck()];
-    const { store, search } = setup([...c, ...d], [d[2]!.id, c[2]!.id]);
+    const { store, search } = setup([...c, ...d], [d[4]!.id, c[4]!.id]);
     const ctx = await retrieve(KEEGAN, search, store);
     const key = (id: string) => ctx.sources.find((s) => s.chunkId === id)!.key;
     expect(ctx.battleSequence).toHaveLength(2);
-    expect(ctx.battleSequence![0]).toContain(`Event Companion [${key(c[3]!.id)}]:`);
-    expect(ctx.battleSequence![1]).toContain(`Wahapedia [${key(d[3]!.id)}]:`);
+    expect(ctx.battleSequence![0]).toContain(`Event Companion) [${key(c[5]!.id)}]:`);
+    expect(ctx.battleSequence![1]).toContain(`Wahapedia) [${key(d[5]!.id)}]:`);
     expect(new Set(ctx.sources.map((s) => s.key)).size).toBe(ctx.sources.length);
     const prompt = buildUserMessage(KEEGAN, ctx);
     expect(prompt).toContain(`<battle_sequence>\n${ctx.battleSequence!.join("\n")}\n</battle_sequence>`);
@@ -88,9 +101,9 @@ describe("retrieve", () => {
 
   it("lists a first turn step the search did find only once", async () => {
     const c = companion();
-    const { store, search } = setup(c, [c[3]!.id]);
+    const { store, search } = setup(c, [c[5]!.id]);
     const ctx = await retrieve("Who goes first?", search, store);
-    expect(ctx.sources.filter((s) => s.chunkId === c[3]!.id)).toHaveLength(1);
+    expect(ctx.sources.filter((s) => s.chunkId === c[5]!.id)).toHaveLength(1);
     expect(ctx.battleSequence![0]).toContain("[S1]");
   });
 
@@ -109,8 +122,9 @@ describe("checkBattleSteps", () => {
   it("passes the live shape, and reports a source that can't be read or a different order", () => {
     expect(checkBattleSteps([...companion(), ...deck()])).toEqual([]);
     expect(checkBattleSteps(deck())).toEqual(["The Event Companion's battle steps can't be read"]);
-    const swapped = ["Declare Battle Formations", "Deploy Armies", "Determine First Turn", "Redeploy Units", "Resolve Pre-Battle Rules"];
+    const swapped = SETUP.map((n, i) => (i === 4 ? SETUP[5]! : i === 5 ? SETUP[4]! : n));
     expect(checkBattleSteps([...companion(), ...deck(swapped)])).toHaveLength(1);
+    expect(checkBattleSteps([...companion(), ...deck(SETUP.filter((n) => n !== "Select Secondary Missions"))])).toHaveLength(1);
   });
 });
 

@@ -486,7 +486,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   // The pairings' own chunks too, for the answer to cite.
   const found = new Set(chunks.map((c) => c.id));
   // And how each source says the first turn is decided.
-  const sequences = asksBattleOrder(text, chunks) ? await battleSequences(store) : [];
+  const sequences = asksBattleOrder(text, chunks) ? await battleSequences(text, store) : [];
   const cited = [
     ...(pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []),
     ...sequences.map((s) => toSource(firstTurnStep(s), 0)),
@@ -540,9 +540,9 @@ async function missionPairings(question: string, store: Store) {
 }
 
 /** The order of a battle's steps in each source. Extra context only: none when it can't be read. */
-async function battleSequences(store: Store): Promise<BattleSequence[]> {
+async function battleSequences(question: string, store: Store): Promise<BattleSequence[]> {
   try {
-    return readBattleSequences(await store.battleStepRows());
+    return readBattleSequences(await store.battleStepRows(), question);
   } catch (err) {
     console.error(JSON.stringify({ event: "battle_steps_failed", error: String(err) }));
     return [];
