@@ -23,6 +23,8 @@ export interface BattleSequence {
 const FIRST_TURN = /^determine first turn$/i;
 /** The steps between choosing sides and the first battle round: a question that finds one is about this order. */
 const SETUP_STEPS = ["declare battle formations", "deploy armies", "redeploy units", "determine first turn", "resolve pre-battle rules"];
+/** Steps every battle has from choosing sides on: a list without one was misread. */
+const WHOLE_ORDER = ["determine attacker and defender", "select secondary missions", ...SETUP_STEPS, "begin the battle"];
 const isSetupStep = (name: string) => SETUP_STEPS.includes(name.toLowerCase());
 
 const isMainCompanion = (title: string) => /^warhammer event companion$/i.test(title.trim());
@@ -37,7 +39,7 @@ function stepOf(c: Pick<ChunkRow, "category" | "doc_id" | "heading">): { n: numb
     const m = /^(\d{1,2})\s+(\p{L}.*)$/u.exec(heading);
     return m && { n: Number(m[1]), name: m[2]! };
   }
-  const m = isDeck(c) ? /^Chapter Approved Battles:\s*(?!\s|FAQs?\b)(.+)$/i.exec(heading) : null;
+  const m = isDeck(c) ? /^Chapter Approved Battles:\s*(?!\s|FAQs?\b|Designer['’]s Note)(.+)$/i.exec(heading) : null;
   return m && { n: null, name: m[1]! };
 }
 
@@ -49,12 +51,12 @@ function readingOrder(a: ChunkRow, b: ChunkRow): number {
 
 /**
  * One document's steps. Numbered ones are read as the run counting up from a 1, so another numbered heading elsewhere
- * isn't a step, and a step that is missing ends the run. Empty unless it has every step from the battle formations to the
- * start of the battle: a list without one would pass for the whole order.
+ * isn't a step, and a step that is missing ends the run. Empty unless it has every step from choosing sides to the start
+ * of the battle: a list without one would pass for the whole order.
  */
 function readSteps(rows: ChunkRow[]): BattleSequence["steps"] {
   let steps: BattleSequence["steps"] = [];
-  const whole = () => [...SETUP_STEPS, "begin the battle"].every((n) => steps.some((s) => s.name.toLowerCase() === n));
+  const whole = () => WHOLE_ORDER.every((n) => steps.some((s) => s.name.toLowerCase() === n));
   for (const row of [...rows].sort(readingOrder)) {
     const step = stepOf(row);
     if (step?.n === 1) steps = []; // the one before it was another heading, like "1 Day Events"
@@ -77,7 +79,8 @@ export function readBattleSequences(rows: ChunkRow[], question = ""): BattleSequ
     return all.length ? [{ from, official, steps: readSteps(all.filter((c) => c.doc_id === all[0]!.doc_id)) }] : [];
   };
   const companion = (is: (title: string) => boolean) => (c: ChunkRow) => c.category === "event-companions" && is(c.title);
-  const words = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  // "a double event" names Doubles too.
+  const words = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/s\b/g, "").trim()} `;
   const events = [...new Set(rows.flatMap((c) => (c.category === "event-companions" ? eventOf(c.title) ?? [] : [])))]
     .filter((e) => words(question).includes(words(e)));
   const read = [
@@ -98,19 +101,22 @@ export function battleSequenceLines(sequences: BattleSequence[], cite: (s: Battl
     : `${s.from}: the order couldn't be read`);
 }
 
+/** Loose on purpose: the list is short, goes after the sources the search found, and Claude is told to ignore it when it doesn't fit. */
 const ORDER_QUESTION = new RegExp([
-  String.raw`\b(?:first|1st|second|2nd)\s+turn\b`,
-  String.raw`\bturn\s+(?:order|1|one)\b`,
+  String.raw`\b(?:first|1st|second|2nd)[\s-]+(?:turn|go)\b`,
+  String.raw`\bturn[\s-]+(?:order|1|one)\b`,
   String.raw`\bT1\b`,
-  String.raw`\b(?:go(?:es|ing)?|went|play(?:s|ing)?|start(?:s|ing)?)\s+(?:first|1st|second|2nd)\b`,
+  String.raw`\b(?:go(?:es|ing)?|went|play(?:s|ing)?|start(?:s|ing)?|turn\s+is)\s+(?:first|1st|second|2nd)\b`,
   String.raw`\bwho(?:['’]s|\s+is)?\s+(?:first|start(?:s|ing)?|begins?)\b`,
   String.raw`\broll(?:s|ed|ing)?[\s-]?offs?\b`,
   String.raw`\b(?:re-?)?deploy(?:s|ed|ing|ments?)?\b(?!\s+(?:zones?|maps?|cards?))`,
   String.raw`\bpre-?\s?(?:battle|game)\b`,
   String.raw`\bbefore\s+the\s+(?:battle|game)\b`,
-  String.raw`\bscout(?:s|ing)?\b`,
-  String.raw`\binfiltrat(?:e|es|or|ors|ing)\b`,
+  // Also units' names, so only with a word about when.
+  String.raw`\b(?:when|before|after)\b.{0,60}\b(?:scout(?:s|ing)?|infiltrat\w*)\b`,
+  String.raw`\b(?:scout(?:s|ing)?|infiltrat\w*)\b.{0,60}\b(?:before|after|happens?)\b`,
   String.raw`\bbattle\s+formations?\b`,
+  String.raw`\b(?:when|before|after)\b.{0,60}\b(?:attacker|secondar(?:y|ies))\b|\b(?:attacker|secondar(?:y|ies))\b.{0,60}\b(?:before|after)\b`,
   String.raw`\b(?:declar|choos|pick|select|start)\w*\b.{0,40}\breserves?\b|\breserves?\b.{0,40}\bdeclar\w*`,
 ].join("|"), "i");
 
@@ -128,7 +134,7 @@ export function checkBattleSteps(rows: ChunkRow[]): string[] {
   // The deck's steps have no numbers to show one is missing or isn't a step, so all of them from here on are compared.
   const orders = read.map((s) => {
     const names = s.steps.map((x) => x.name.toLowerCase());
-    return names.slice(Math.max(0, names.indexOf("determine attacker and defender"))).join(" > ");
+    return names.slice(names.indexOf("determine attacker and defender")).join(" > ");
   });
   if (new Set(orders).size > 1) fails.push("The sources give different steps between choosing Attacker and Defender and the first turn");
   return fails;

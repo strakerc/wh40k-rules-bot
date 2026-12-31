@@ -486,12 +486,11 @@ export async function retrieve(question: string, search: Search, store: Store, g
   // The pairings' own chunks too, for the answer to cite.
   const found = new Set(chunks.map((c) => c.id));
   // And how each source says the first turn is decided.
-  const sequences = asksBattleOrder(text, chunks) ? await battleSequences(text, store) : [];
-  const cited = [
-    ...(pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []),
-    ...sequences.flatMap((s) => { const row = firstTurnStep(s); return row ? [toSource(row, 0)] : []; }),
-  ].filter((s) => !found.has(s.chunkId));
-  const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i))]
+  const sequences = asksBattleOrder(question, chunks) ? await battleSequences(question, store) : [];
+  const unfound = (list: Source[]) => list.filter((s) => !found.has(s.chunkId));
+  const cited = unfound(pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []);
+  const firstTurn = unfound(sequences.flatMap((s) => { const row = firstTurnStep(s); return row ? [toSource(row, 0)] : []; }));
+  const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i)), ...firstTurn]
     .map((s, i) => ({ ...s, key: `S${i + 1}` }));
   const keyOf = new Map(sources.map((s) => [s.chunkId, s.key]));
 

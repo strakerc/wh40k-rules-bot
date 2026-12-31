@@ -60,7 +60,7 @@ describe("readBattleSequences", () => {
   it("reads another event's companion only when the question names the event", () => {
     const rows = [...companion(), ...companion({ title: "Warhammer Doubles - Event Companion" }, "doubles")];
     expect(readBattleSequences(rows, "who goes first?").map((s) => s.from)).toEqual(["Warhammer Events (Games Workshop's Event Companion)"]);
-    expect(readBattleSequences(rows, "At a Doubles event, who goes first?")[1]!.from).toBe("Warhammer Doubles events (Games Workshop's Doubles Event Companion)");
+    expect(readBattleSequences(rows, "In a double event, who goes first?")[1]!.from).toBe("Warhammer Doubles events (Games Workshop's Doubles Event Companion)");
     const broken = readBattleSequences(rows.filter((c) => c.id !== rows.at(-3)!.id), "At a Doubles event, who goes first?");
     expect(battleSequenceLines(broken)[1]).toBe("Warhammer Doubles events (Games Workshop's Doubles Event Companion): the order couldn't be read");
   });
@@ -81,10 +81,10 @@ describe("asksBattleOrder", () => {
     KEEGAN, "Who goes first?", "when do we roll off for first turn", "Do I know who has the 1st turn when I deploy?",
     "are scout moves before or after we find out who's starting?", "Can I use this before the battle?",
     "Do we choose reserves before or after rolling for turn 1?", "Who gets T1?",
-    "When do Scouts happen?", "when do infiltrators set up?", "When do Strategic Reserves get declared?",
+    "When do Scouts happen?", "When is the first-turn roll made?", "Do I know if I'm the attacker before picking secondaries?", "when do infiltrators set up?", "When do Strategic Reserves get declared?",
   ])("yes: %s", (q) => expect(asksBattleOrder(q, [])).toBe(true));
 
-  it.each(["How does Deep Strike work?", "Does cover stack with Stealth?", "Is my unit within the deployment zone?", "Can I fall back and shoot?"])(
+  it.each(["How does Deep Strike work?", "Does cover stack with Stealth?", "Is my unit within the deployment zone?", "Can I fall back and shoot?", "What is the save of a Scout Sentinel?"])(
     "no: %s", (q) => expect(asksBattleOrder(q, [])).toBe(false));
 
   it("yes when the search found a step before the first turn, but not for a later or unrelated one", () => {
@@ -102,6 +102,7 @@ describe("retrieve", () => {
     const ctx = await retrieve(KEEGAN, search, store);
     const key = (id: string) => ctx.sources.find((s) => s.chunkId === id)!.key;
     expect(ctx.battleSequence).toHaveLength(2);
+    expect(ctx.sources.slice(0, 2).map((s) => s.chunkId)).toEqual([d[4]!.id, c[4]!.id]); // what the search found comes first
     expect(ctx.battleSequence![0]).toContain(`Event Companion) [${key(c[5]!.id)}]:`);
     expect(ctx.battleSequence![1]).toContain(`Wahapedia) [${key(d[5]!.id)}]:`);
     expect(new Set(ctx.sources.map((s) => s.key)).size).toBe(ctx.sources.length);
