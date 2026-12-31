@@ -6,6 +6,7 @@ import { loreFor, loreUrl } from "./lore";
 import { ONLINE_CORE_RULES_DOC, rulesEdition } from "../../shared/coreRules";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
 import { askedAbout, facesNamed, pairingExcerpt, pairingLines, pairingQuestion, readPairings, type Pairing } from "./pairings";
+import { asksBattleOrder, battleSequenceLines, firstTurnStep, readBattleSequences, type BattleSequence } from "./battleSteps";
 import { withSectionRules } from "./sections";
 import { closestCoreRules } from "./coreSearch";
 import type { Disposition } from "./matchupNotes";
@@ -74,6 +75,8 @@ export interface Context {
   changelog?: ChangeContext["status"];
   /** For a question about Force Dispositions' missions: who plays what in each matchup, one line each, citing the sources. */
   pairings?: string[];
+  /** For a question about what happens before the first turn: the steps of a battle in order, one line per source, citing it. */
+  battleSequence?: string[];
 }
 
 /** Closest rules chunks used per answer. */
@@ -482,7 +485,12 @@ export async function retrieve(question: string, search: Search, store: Store, g
   const changelog = await changes;
   // The pairings' own chunks too, for the answer to cite.
   const found = new Set(chunks.map((c) => c.id));
-  const cited = (pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []).filter((s) => !found.has(s.chunkId));
+  // And how each source says the first turn is decided.
+  const sequences = asksBattleOrder(text, chunks) ? await battleSequences(store) : [];
+  const cited = [
+    ...(pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []),
+    ...sequences.map((s) => toSource(firstTurnStep(s), 0)),
+  ].filter((s) => !found.has(s.chunkId));
   const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i))]
     .map((s, i) => ({ ...s, key: `S${i + 1}` }));
   const keyOf = new Map(sources.map((s) => [s.chunkId, s.key]));
@@ -510,6 +518,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   return {
     sources, notes, terms, ...(lore.length ? { lore } : {}), ...(changelog ? { changelog: changelog.status } : {}),
     ...(pairings ? { pairings: pairingLines(pairings.all, (p) => ` [${keyOf.get(p.row.id)}]`) } : {}),
+    ...(sequences.length ? { battleSequence: battleSequenceLines(sequences, (s) => ` [${keyOf.get(firstTurnStep(s).id)}]`) } : {}),
   };
 }
 
@@ -527,6 +536,16 @@ async function missionPairings(question: string, store: Store) {
   } catch (err) {
     console.error(JSON.stringify({ event: "mission_pairings_failed", error: String(err) }));
     return null;
+  }
+}
+
+/** The order of a battle's steps in each source. Extra context only: none when it can't be read. */
+async function battleSequences(store: Store): Promise<BattleSequence[]> {
+  try {
+    return readBattleSequences(await store.battleStepRows());
+  } catch (err) {
+    console.error(JSON.stringify({ event: "battle_steps_failed", error: String(err) }));
+    return [];
   }
 }
 

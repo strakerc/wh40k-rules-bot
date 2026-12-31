@@ -112,6 +112,8 @@ export interface Store extends Partial<ChangeStore> {
   coreRuleHeadings(): Promise<{ id: string; heading: string; doc_id: string; doc_version: string }[]>;
   /** The live chunks that say which Primary Mission each Force Disposition plays against each other (see pairings.ts). */
   missionRows(): Promise<ChunkRow[]>;
+  /** The live chunks that are a step of a battle, in the Event Companion and the mission deck (see battleSteps.ts). */
+  battleStepRows(): Promise<ChunkRow[]>;
   currentFiles(docIds: string[]): Promise<Record<string, string>>;
   getCorrections(ids: number[]): Promise<CorrectionRow[]>;
   getCorrection(id: number): Promise<CorrectionRow | null>;
@@ -296,6 +298,21 @@ export async function missionRows(db: D1Database): Promise<ChunkRow[]> {
   return results;
 }
 
+/** See Store.battleStepRows: the Event Companions' numbered headings and the mission deck's sequence. Read like missionRows. */
+export async function battleStepRows(db: D1Database): Promise<ChunkRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT ${CHUNK_COLUMNS}, 0 AS on_update_page
+       FROM documents d CROSS JOIN chunks c ON c.doc_id = d.object_id
+       WHERE d.removed_at IS NULL AND c.doc_version = d.file
+         AND ((d.category = 'event-companions' AND c.heading GLOB '[0-9]*')
+           OR (d.object_id LIKE 'wp::mission::%' AND c.heading LIKE 'Chapter Approved Battles:%'))
+       ORDER BY c.id`,
+    )
+    .all<ChunkRow>();
+  return results;
+}
+
 export function d1Store(db: D1Database): Store {
   return {
     ...d1ChangeStore(db),
@@ -347,6 +364,7 @@ export function d1Store(db: D1Database): Store {
     },
 
     missionRows: () => missionRows(db),
+    battleStepRows: () => battleStepRows(db),
 
     async coreRuleHeadings() {
       const hit = headingCache.get(db);
