@@ -58,6 +58,7 @@ describe("indexRange", () => {
     const first = env.chunks.get(ids[0]!)!;
     const old = `${DOC}:v2.pdf:1:99`;
     env.chunks.set(old, { ...first, id: old });
+    await env.deps.saveProgress(DOC, { status: "pending", nextPage: 1 }); // as FORCE does
     await indexRange(env.deps, { objectId: DOC, file: "v2.pdf", fromPage: 1 });
     expect([...env.chunks.keys()]).toEqual(ids);
   });
