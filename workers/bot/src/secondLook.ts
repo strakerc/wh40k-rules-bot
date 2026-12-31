@@ -102,14 +102,19 @@ export async function findMissing(missing: string[], ctx: Context, d: Lookup): P
   return all.filter((c) => !have.has(c.id)).map((c, i) => toSource(c, ctx.sources.length + i));
 }
 
+/** The context with the Core Rules sections the answer opened, which it cites, among the sources. */
+function withOpened(answer: Answer, ctx: Context): { answer: Answer; ctx: Context } {
+  return { answer, ctx: answer.opened?.length ? { ...ctx, sources: [...ctx.sources, ...answer.opened] } : ctx };
+}
+
 /**
  * Asks, and when the answer lists missing rules that can be found, asks once more with them added. The first answer
  * stands when there is no time, nothing new is found, or the second look fails or takes too long.
  */
 export async function askWithSecondLook(
-  ask: (ctx: Context) => Promise<Answer>, ctx: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
+  ask: (ctx: Context) => Promise<Answer>, given: Context, d: Lookup & { hasTime: () => boolean; limitMs?: number },
 ): Promise<{ answer: Answer; ctx: Context }> {
-  const answer = await ask(ctx);
+  const { answer, ctx } = withOpened(await ask(given), given);
   const missing = answer.missing ?? [];
   if (!missing.length || !d.hasTime()) return { answer, ctx };
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -120,8 +125,9 @@ export async function askWithSecondLook(
     const added = await findMissing(missing, ctx, d);
     console.log(JSON.stringify({ event: "second_look", missing: missing.length, added: added.length }));
     if (!added.length) return { answer, ctx };
-    const more = { ...ctx, sources: [...ctx.sources, ...added] };
-    return { answer: await ask(more), ctx: more };
+    // Without opening more Core Rules sections: that would take longer than there is, and the first look could.
+    const more = { ...ctx, sources: [...ctx.sources, ...added], coreRules: undefined };
+    return withOpened(await ask(more), more);
   };
   try {
     return await Promise.race([look(), tooLong]);

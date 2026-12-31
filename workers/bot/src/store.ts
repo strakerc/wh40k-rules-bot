@@ -110,6 +110,8 @@ export interface Store extends Partial<ChangeStore> {
    * an id from a re-issued document simply isn't found by getChunks.
    */
   coreRuleHeadings(): Promise<{ id: string; heading: string; doc_id: string; doc_version: string }[]>;
+  /** Every chunk of GW's online Core Rules in reading order, once they are fully indexed and have replaced the PDFs; else none. */
+  onlineCoreRules(): Promise<ChunkRow[]>;
   /** The live chunks that say which Primary Mission each Force Disposition plays against each other (see pairings.ts). */
   missionRows(): Promise<ChunkRow[]>;
   /** The live chunks that are a step of a battle, in the Event Companion and the mission deck (see battleSteps.ts). */
@@ -221,6 +223,8 @@ const MAX_AMENDMENT_CANDIDATES = 3000;
  */
 export const AMENDMENT_CACHE_MS = 30 * 60 * 1000;
 const amendmentCache = new WeakMap<D1Database, { at: number; rows: Promise<ChunkRow[]> }>();
+/** The online Core Rules' text by the version it is from and when that was indexed: a forced re-index keeps the version. */
+const coreRulesCache = new WeakMap<D1Database, { file: string; indexed: string; rows: ChunkRow[] }>();
 type HeadingRow = { id: string; heading: string; doc_id: string; doc_version: string };
 const headingCache = new WeakMap<D1Database, { at: number; ttl: number; rows: Promise<HeadingRow[]> }>();
 /**
@@ -410,6 +414,35 @@ export function d1Store(db: D1Database): Store {
         else if (!appOnly.every((d) => r.some((x) => x.doc_id === d))) entry.ttl = PARTIAL_HEADINGS_MS;
       },
         () => { if (headingCache.get(db) === entry) headingCache.delete(db); });
+      return rows;
+    },
+
+    async onlineCoreRules() {
+      // One small query to see which version is live; the text is read again only when that changes.
+      const doc = await db
+        .prepare(`SELECT x.file, j.updated_at AS indexed, j.chunks FROM documents x JOIN index_jobs j ON j.object_id = x.object_id AND j.file = x.file AND j.status = 'done'
+           WHERE x.object_id = ?1 AND x.removed_at IS NULL
+             -- A PDF still in use beside the online copy (updated since, or with updates it lacks) has rules the online copy
+             -- doesn't, so its contents can't go to Claude as those of the current rules.
+             AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.object_id LIKE 'entry::%' AND d.category = 'core-rules-and-key-downloads'
+               AND d.title IN ('Core Rules', 'Universal Rules Updates') AND d.removed_at IS NULL AND ${NOT_SUPERSEDED})`)
+        .bind(ONLINE_CORE_RULES_DOC)
+        .first<{ file: string; indexed: string; chunks: number | null }>();
+      if (!doc) return [];
+      const hit = coreRulesCache.get(db);
+      if (hit?.file === doc.file && hit.indexed === doc.indexed) return hit.rows;
+      const { results } = await db
+        .prepare(`SELECT ${CHUNK_COLUMNS}, 0 AS on_update_page FROM chunks c JOIN documents d ON d.object_id = c.doc_id
+           WHERE c.doc_id = ?1 AND c.doc_version = ?2 AND d.file = ?2`)
+        .bind(ONLINE_CORE_RULES_DOC, doc.file)
+        .all<ChunkRow>();
+      // More is fine: a forced re-index of the same version leaves chunks of the old cut behind, with the same text.
+      if (results.length < (doc.chunks ?? 0)) {
+        console.error(JSON.stringify({ event: "core_rules_incomplete", chunks: results.length, indexed: doc.chunks }));
+        return [];
+      }
+      const rows = results.sort((a, b) => a.page - b.page || pageSlot(a.id)[1] - pageSlot(b.id)[1]);
+      if (rows.length) coreRulesCache.set(db, { file: doc.file, indexed: doc.indexed, rows });
       return rows;
     },
 

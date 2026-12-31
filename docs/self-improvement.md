@@ -10,7 +10,7 @@ Reading other members' text needs the **Message Content** intent on the Discord 
 
 Members can also teach the bot shorthand with `/glossary add` (`PB` = Plaguebearers). It is posted with **Verify / Reject** for moderators, and used to read questions once verified.
 
-Before any of that, an answer checks itself: when Claude says the ruling depends on a rule its sources don't include, the bot looks that rule up by section number, name or meaning and asks once more with it (`src/secondLook.ts`).
+Before any of that, an answer checks itself: Claude sees the table of contents of the online Core Rules and opens the sections the ruling turns on before it answers (`src/coreContents.ts`). When Claude says the ruling depends on a rule its sources don't include, the bot looks that rule up by section number, name or meaning and asks once more with it (`src/secondLook.ts`).
 
 ## 2. Follow-up answers (within about 10 minutes)
 

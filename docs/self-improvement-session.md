@@ -62,12 +62,18 @@ Look up the rules that decide the question yourself, in the live index, and comp
 Compare answers to similar questions with each other too: two that disagree mean at least one is wrong.
 
 Then find the cause of each one that isn't right:
-- **Retrieval missed the rule:** the right rule wasn't in the sources. Look at how sources are found (`workers/bot/src/retrieve.ts`, `coreSearch.ts`, `secondLook.ts`) and how chunks are cut (`indexing/`).
+- **Retrieval missed the rule:** the right rule wasn't in the sources. Look at how sources are found (`workers/bot/src/retrieve.ts`, `coreSearch.ts`, `coreContents.ts`, `secondLook.ts`) and how chunks are cut (`indexing/`).
 - **The prompt misled the answer:** sources were right but the ruling was wrong in a repeatable way. Adjust `SYSTEM_PROMPT` in `workers/bot/src/answer.ts`.
 - **The bot misread shorthand:** a question used an acronym, unit abbreviation or nickname the glossary doesn't know or reads wrong. Add or fix it in `workers/bot/src/glossaryData.ts`. Members' terms in `bot_glossary_terms` that moderators verified are good candidates to move into the built-in list.
 - **A bug.**
 
 Also check whether the last change did its job on the new answers, and reopen its problem if it didn't.
+
+### Is the table of contents enough?
+
+Claude sees the number and title of every online Core Rules section with each question, and opens the ones it needs (`workers/bot/src/coreContents.ts`). The owner chose this on 2026-12-31 to try before the costlier option: sending the whole Core Rules with every question (PR 68's commit `ea9de6d`, about 20 to 25 cents more per answer). So keep a tally in the memory document, over the answers since this went live: how many there were, and how many still missed a Core Rules section (`gw::core-rules`) that decides the question, by saying it lacks it or by ruling without it. Misses of army rules don't count, since neither option fixes those. If the Cloudflare Observability tools are there, the bot's `answer_usage` log events also show which sections were opened (`opened`), how often (`lookups`) and the tokens used, and a `core_contents_rejected` event means the API refused the list, which is a bug to fix first.
+
+Don't fix a single missed Core Rules section with a rule of its own in the search; improve the prompt or the list instead. After about 20 answers, or sooner if 3 have missed one, say in the report whether it is enough, with the numbers. If it isn't, recommend the whole Core Rules, but leave the choice to the owner.
 
 Pick the cause behind the most wrong or missed answers, counting the open problems from earlier reviews, that one small change can fix. A wrong ruling weighs more than a needless "go and check". Fix the cause, so that other questions like it come out right too, not the one question.
 

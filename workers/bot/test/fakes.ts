@@ -45,6 +45,9 @@ export class MemoryStore implements Store {
       .filter((c) => !(c.doc_id === ONLINE_CORE_RULES_DOC && /: (?:FAQs|Errata)$|^Universal Rules Updates/i.test(c.heading!)))
       .map((c) => ({ id: c.id, heading: c.heading!, doc_id: c.doc_id, doc_version: c.doc_version }));
   }
+  /** The online Core Rules, when a test sends them whole; most tests are about what the search finds. */
+  coreRules: ChunkRow[] = [];
+  async onlineCoreRules() { return this.coreRules; }
   /** Like the SQL: the chunks missionRows picks by category and heading. */
   async missionRows() {
     return [...this.chunks.values()].filter((c) =>

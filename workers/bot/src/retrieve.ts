@@ -9,6 +9,7 @@ import { askedAbout, facesNamed, pairingExcerpt, pairingLines, pairingQuestion, 
 import { asksBattleOrder, battleSequenceLines, firstTurnStep, readBattleSequences, stepChunks, type BattleSequence } from "./battleSteps";
 import { withSectionRules } from "./sections";
 import { closestCoreRules } from "./coreSearch";
+import { coreRulesContents, type CoreRules } from "./coreContents";
 import type { Disposition } from "./matchupNotes";
 import { APP_ONLY_CORE_RULES_DOC, RULES_APPENDIX_DOC, type ChunkRow, type CorrectionRow, type Store } from "./store";
 import { changeSourcesFor, type ChangeContext, type ChangeStore } from "./changes";
@@ -79,6 +80,8 @@ export interface Context {
   pairings?: string[];
   /** For a question about what happens before the first turn: the steps of a battle in order, one line per source, citing it. */
   battleSequence?: string[];
+  /** The online Core Rules' table of contents and sections, for Claude to open the ones it needs. */
+  coreRules?: CoreRules;
 }
 
 /** Closest rules chunks used per answer. */
@@ -501,6 +504,7 @@ export async function retrieve(question: string, search: Search, store: Store, g
   ]);
 
   // "What changed?" questions also get the changelog. It is a nice-to-have: if it can't be read, answer from the rules.
+  const contents = coreRulesContents(store); // never rejects
   const changes: Promise<ChangeContext | null> = hasChangelog(store)
     ? changeSourcesFor(question, store, glossary).catch((err) => {
         console.error(JSON.stringify({ event: "changelog_failed", error: String(err) }));
@@ -549,8 +553,9 @@ export async function retrieve(question: string, search: Search, store: Store, g
     }));
 
   const lore: Lore[] = loreFor(question, glossary).map((e, i) => ({ key: `L${i + 1}`, title: e.title, text: e.text, url: loreUrl(e) }));
+  const coreRules = await contents;
   return {
-    sources, notes, terms, ...(lore.length ? { lore } : {}), ...(changelog ? { changelog: changelog.status } : {}),
+    sources, notes, terms, ...(coreRules ? { coreRules } : {}), ...(lore.length ? { lore } : {}), ...(changelog ? { changelog: changelog.status } : {}),
     ...(pairings ? { pairings: pairingLines(pairings.all, (p) => ` [${keyOf.get(p.row.id)}]`) } : {}),
     ...(sequences.length ? { battleSequence: battleSequenceLines(sequences, (s) => ` [${keyOf.get(firstTurnStep(s)!.id)}]`) } : {}),
   };
