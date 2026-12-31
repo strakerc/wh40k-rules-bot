@@ -6,7 +6,7 @@ import { loreFor, loreUrl } from "./lore";
 import { ONLINE_CORE_RULES_DOC, rulesEdition } from "../../shared/coreRules";
 import { cleanHeading, sectionNumber } from "../../shared/heading";
 import { askedAbout, facesNamed, pairingExcerpt, pairingLines, pairingQuestion, readPairings, type Pairing } from "./pairings";
-import { asksBattleOrder, battleSequenceLines, firstTurnStep, readBattleSequences, type BattleSequence } from "./battleSteps";
+import { asksBattleOrder, battleSequenceLines, firstTurnStep, readBattleSequences, stepChunks, type BattleSequence } from "./battleSteps";
 import { withSectionRules } from "./sections";
 import { closestCoreRules } from "./coreSearch";
 import type { Disposition } from "./matchupNotes";
@@ -485,12 +485,11 @@ export async function retrieve(question: string, search: Search, store: Store, g
   const changelog = await changes;
   // The pairings' own chunks too, for the answer to cite.
   const found = new Set(chunks.map((c) => c.id));
-  // And how each source says the first turn is decided.
   const sequences = asksBattleOrder(question, chunks) ? await battleSequences(question, store) : [];
   const unfound = (list: Source[]) => list.filter((s) => !found.has(s.chunkId));
   const cited = unfound(pairings ? pairingSources([...pairings.all.values()], pairings.named, pairings.faced) : []);
-  const firstTurn = unfound(sequences.flatMap((s) => { const row = firstTurnStep(s); return row ? [toSource(row, 0)] : []; }));
-  const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i)), ...firstTurn]
+  const steps = unfound(stepChunks(sequences).map((c) => toSource(c, 0)));
+  const sources: Source[] = [...(changelog?.sources ?? []), ...cited, ...chunks.map((c, i) => toSource(c, i)), ...steps]
     .map((s, i) => ({ ...s, key: `S${i + 1}` }));
   const keyOf = new Map(sources.map((s) => [s.chunkId, s.key]));
 

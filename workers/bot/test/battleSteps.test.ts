@@ -52,6 +52,9 @@ describe("readBattleSequences", () => {
     const stray = chunk("companion:v1:9:0", { page: 9, heading: "2 Player Teams", title: "Warhammer Event Companion", category: "event-companions", last_updated: "2026-12-09" });
     expect(names([...companion(), stray])).toEqual([SETUP]);
     expect(names([...companion(), { ...stray, heading: "9 Player Etiquette" }])).toEqual([SETUP]);
+    // One right in the middle of the steps, too.
+    const spaced = companion().map((c) => ({ ...c, id: c.id.replace(/(\d+)$/, (n) => String(Number(n) * 2)) }));
+    expect(names([...spaced, { ...stray, id: "companion:v1:2:21", page: 2, heading: "1 Roll Off" }])).toEqual([SETUP]);
     const days = { ...stray, id: "companion:v1:1:0", page: 1, heading: "1 Day Events" };
     const later = companion().map((c) => ({ ...c, id: c.id.replace(/:(\d):/, (_, p) => `:${Number(p) + 1}:`), page: c.page + 1 }));
     expect(names([days, ...later])).toEqual([SETUP]);
@@ -81,7 +84,7 @@ describe("asksBattleOrder", () => {
     KEEGAN, "Who goes first?", "when do we roll off for first turn", "Do I know who has the 1st turn when I deploy?",
     "are scout moves before or after we find out who's starting?", "Can I use this before the battle?",
     "Do we choose reserves before or after rolling for turn 1?", "Who gets T1?",
-    "When do Scouts happen?", "When is the first-turn roll made?", "Do I know if I'm the attacker before picking secondaries?", "when do infiltrators set up?", "When do Strategic Reserves get declared?",
+    "When do Scouts happen?", "Who sets up first?", "Am I first or second?", "Do we roll to see who goes?", "When do I set up my army?", "When is the first-turn roll made?", "Do I know if I'm the attacker before picking secondaries?", "when do infiltrators set up?", "When do Strategic Reserves get declared?",
   ])("yes: %s", (q) => expect(asksBattleOrder(q, [])).toBe(true));
 
   it.each(["How does Deep Strike work?", "Does cover stack with Stealth?", "Is my unit within the deployment zone?", "Can I fall back and shoot?", "What is the save of a Scout Sentinel?"])(
@@ -106,6 +109,8 @@ describe("retrieve", () => {
     expect(ctx.battleSequence![0]).toContain(`Event Companion) [${key(c[5]!.id)}]:`);
     expect(ctx.battleSequence![1]).toContain(`Wahapedia) [${key(d[5]!.id)}]:`);
     expect(new Set(ctx.sources.map((s) => s.key)).size).toBe(ctx.sources.length);
+    // And what the deck's other steps say, like who deploys first.
+    expect(ctx.sources.map((s) => s.chunkId)).toEqual(expect.arrayContaining(d.slice(2, 7).map((x) => x.id)));
     const prompt = buildUserMessage(KEEGAN, ctx);
     expect(prompt).toContain(`<battle_sequence>\n${ctx.battleSequence!.join("\n")}\n</battle_sequence>`);
     expect(prompt).toContain("Roll off: the winner takes the first turn.");

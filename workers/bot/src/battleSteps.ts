@@ -27,9 +27,9 @@ const SETUP_STEPS = ["declare battle formations", "deploy armies", "redeploy uni
 const WHOLE_ORDER = ["determine attacker and defender", "select secondary missions", ...SETUP_STEPS, "begin the battle"];
 const isSetupStep = (name: string) => SETUP_STEPS.includes(name.toLowerCase());
 
-const isMainCompanion = (title: string) => /^warhammer event companion$/i.test(title.trim());
 /** "Warhammer Doubles - Event Companion" gives "Doubles": it is for that kind of event only. null for any other title. */
 const eventOf = (title: string) => /^(?:warhammer\s+)?(.+?)\s+[-–]\s*event companion/i.exec(title)?.[1] ?? null;
+const isMainCompanion = (title: string) => /\bevent companion\b/i.test(title) && !eventOf(title);
 const isDeck = (c: Pick<ChunkRow, "doc_id">) => c.doc_id.startsWith("wp::mission::");
 
 /** A step's name, and its number where the heading has one. null for any other chunk. */
@@ -55,14 +55,17 @@ function readingOrder(a: ChunkRow, b: ChunkRow): number {
  * of the battle: a list without one would pass for the whole order.
  */
 function readSteps(rows: ChunkRow[]): BattleSequence["steps"] {
-  let steps: BattleSequence["steps"] = [];
-  const whole = () => WHOLE_ORDER.every((n) => steps.some((s) => s.name.toLowerCase() === n));
-  for (const row of [...rows].sort(readingOrder)) {
-    const step = stepOf(row);
-    if (step?.n === 1) steps = []; // the one before it was another heading, like "1 Day Events"
-    if (!step || steps.some((s) => s.name === step.name)) continue; // a long step carries on in its next chunk
-    if (step.n === null || step.n === steps.length + 1) steps.push({ name: step.name, row });
-    if (whole()) return steps; // what comes after isn't about who goes first, and could be another heading
+  const all = [...rows].sort(readingOrder).flatMap((row) => { const step = stepOf(row); return step ? [{ ...step, row }] : []; });
+  // Each 1 may start the run ("1 Day Events" may come before "1 Muster Armies"); without numbers there is one, from the top.
+  const starts = all.flatMap((s, i) => (s.n === 1 || (s.n === null && i === 0) ? [i] : []));
+  for (const start of starts) {
+    const steps: BattleSequence["steps"] = [];
+    for (const { n, name, row } of all.slice(start)) {
+      if (steps.some((s) => s.name === name)) continue; // a long step carries on in its next chunk
+      if (n === null || n === steps.length + 1) steps.push({ name, row });
+      // What comes after isn't about who goes first, and could be another heading.
+      if (WHOLE_ORDER.every((w) => steps.some((s) => s.name.toLowerCase() === w))) return steps;
+    }
   }
   return [];
 }
@@ -91,6 +94,15 @@ export function readBattleSequences(rows: ChunkRow[], question = ""): BattleSequ
   return read.some((s) => s.steps.length) ? read : [];
 }
 
+/**
+ * The chunks to give with the lists: how each source says the first turn is decided, and for the last one (the mission
+ * deck, when it can be read) what happens in every step before it, such as who sets up a unit first.
+ */
+export function stepChunks(sequences: BattleSequence[]): ChunkRow[] {
+  const last = sequences.filter((s) => s.steps.length).at(-1);
+  return sequences.flatMap((s) => s.steps.filter((x) => (s === last ? isSetupStep(x.name) : FIRST_TURN.test(x.name))).map((x) => x.row));
+}
+
 /** The chunk of a sequence that says how the first turn is decided; none when its steps couldn't be read. */
 export const firstTurnStep = (s: BattleSequence): ChunkRow | undefined => s.steps.find((x) => FIRST_TURN.test(x.name))?.row;
 
@@ -108,6 +120,8 @@ const ORDER_QUESTION = new RegExp([
   String.raw`\bT1\b`,
   String.raw`\b(?:go(?:es|ing)?|went|play(?:s|ing)?|start(?:s|ing)?|turn\s+is)\s+(?:first|1st|second|2nd)\b`,
   String.raw`\bwho(?:['’]s|\s+is)?\s+(?:first|start(?:s|ing)?|begins?)\b`,
+  String.raw`\b(?:who|am\s+I|do\s+(?:I|we))\b.{0,40}\b(?:first|goes)\b`,
+  String.raw`\bset(?:s|ting)?\s+up\s+(?:first|(?:my|our|the|an?)\s+army|armies)\b`,
   String.raw`\broll(?:s|ed|ing)?[\s-]?offs?\b`,
   String.raw`\b(?:re-?)?deploy(?:s|ed|ing|ments?)?\b(?!\s+(?:zones?|maps?|cards?))`,
   String.raw`\bpre-?\s?(?:battle|game)\b`,
@@ -136,6 +150,7 @@ export function checkBattleSteps(rows: ChunkRow[]): string[] {
     const names = s.steps.map((x) => x.name.toLowerCase());
     return names.slice(names.indexOf("determine attacker and defender")).join(" > ");
   });
-  if (new Set(orders).size > 1) fails.push("The sources give different steps between choosing Attacker and Defender and the first turn");
+  // The ones before are named differently ("a Layout", "Deployment"), so only counted.
+  if (new Set(orders).size > 1 || new Set(read.map((s) => s.steps.length)).size > 1) fails.push("The sources give different steps before the battle begins");
   return fails;
 }
