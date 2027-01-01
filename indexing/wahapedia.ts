@@ -11,6 +11,7 @@
 // repo never holds any of it: the documents live in a private repository and in D1.
 
 import { createHash } from "node:crypto";
+import { DEFAULT_CHUNK_OPTIONS } from "../workers/ingest/src/chunk";
 import type { Line } from "../workers/ingest/src/extract";
 import { decode } from "./rapidIngress";
 
@@ -266,6 +267,41 @@ function withoutRules(rules: Line[], names: ReadonlySet<string>): Line[] {
     return !drop;
   });
 }
+
+/** A line in capitals, such as the name of an ability in a list ("SALVUS") or what kind it is ("KA'TAH ABILITY"). */
+const isName = (l: Line) => /^['‘’“"]?\p{Lu}[\p{Lu}\d '‘’“”"(),.!?&/–-]{2,59}(?: \(D6 result [^()]+\))?$/u.test(l.text);
+
+/**
+ * Army rules with a long section's heading repeated where the chunker would otherwise cut it in the middle of an ability.
+ * The chunker cuts wherever a chunk is full: an ability's name could end one chunk and its text start the next, where no
+ * search finds it by name. Here the cut comes before the last name that fits. Text with no names in capitals, and an
+ * ability too long for one chunk, is left to the chunker.
+ */
+export function cutAtNames(lines: Line[]): Line[] {
+  const out: Line[] = [];
+  let heading: Line | null = null;
+  let part: Line[] = []; // the lines of the chunk being filled
+  const size = (ls: Line[]) => ls.reduce((n, l) => n + l.text.length + 1, 0);
+  for (const l of lines) {
+    if (l.size !== SIZE.body) {
+      out.push(...part, l);
+      [heading, part] = [l, []];
+      continue;
+    }
+    // The chunker's own sum: when this line doesn't fit, it starts the next chunk.
+    if (part.length && size(part) + l.text.length > DEFAULT_CHUNK_OPTIONS.maxChars) {
+      let at = isName(l) ? part.length : part.map(isName).lastIndexOf(true);
+      // The first of the capitals in a row: the name, not the kind under it.
+      while (at > 0 && isName(part[at - 1]!)) at--;
+      const cut = heading && at > 0 && size(part.slice(at)) + l.text.length <= DEFAULT_CHUNK_OPTIONS.maxChars;
+      out.push(...part.slice(0, cut ? at : undefined), ...(cut ? [{ ...heading! }] : []));
+      part = cut ? part.slice(at) : [];
+    }
+    part.push(l);
+  }
+  return [...out, ...part];
+}
+
 export const armyDocId = (factionId: string) => `wp::army::${factionId}`;
 
 /** Every faction's own page, by faction id: only a page on Wahapedia's 11th edition faction pages, null for any other link. */
@@ -330,7 +366,7 @@ export function buildFactionDocs(
       d.section(a.name ?? "");
       d.add(...htmlToLines(a.description ?? ""));
     }
-    const lines = [...rules, ...d.lines];
+    const lines = cutAtNames([...rules, ...d.lines]);
     if (!lines.length) continue;
     docs.push({ objectId: armyDocId(fid), title: `Wahapedia: ${f.name} - Army rules`, url: factionUrl(fid), path: `${factionSlug(fid)}/army-rules.md`, lines, errataDate: (page?.whole && !page.old ? page.errataDate : factionErrata.get(fid)) ?? null });
   }
