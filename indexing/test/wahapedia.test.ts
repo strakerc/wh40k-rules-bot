@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { bodySize, chunkPages } from "../../workers/ingest/src/chunk";
 import {
-  CORE_RULES_URL, EXPORT_FILES, RULES_APPENDIX_URL, buildFactionDocs, coreRulesPage, enhancementWeapons, errataIso, factionPages, fromMarkdown, htmlToLines,
+  CORE_RULES_URL, EXPORT_FILES, RULES_APPENDIX_URL, buildFactionDocs, coreRulesPage, cutAtNames, enhancementWeapons, errataIso, factionPages, fromMarkdown, htmlToLines,
   missionPages, parseArmyRules, parseCoreRulesPage, parseCsv, parseMissionPage, parseRulesAppendixPage, rulesAppendixPage, slugify, toMarkdown, versionFor, weaponEnhancements,
   type Export,
 } from "../wahapedia";
@@ -431,6 +431,50 @@ describe("parseArmyRules", () => {
     expect(old).toContain("### Test Stances\nPick one stance.");
     expect(old.match(/Pick one stance\./g)).toHaveLength(1);
     expect(army({ rules: other, whole: true })).not.toContain("Oath of Testing");
+  });
+});
+
+describe("cutAtNames", () => {
+  const chunksOf = (lines: ReturnType<typeof fromMarkdown>) =>
+    chunkPages("wp::army::XX", "v1", [{ page: 1, lines }], bodySize([{ page: 1, lines }]), null).chunks;
+  const trick = (name: string, words: number) => [name, "TRICK ABILITY", "WHEN: Any phase.", `EFFECT: ${"Word ".repeat(words).trim()}.`];
+
+  it("keeps an ability's name, kind and text in one chunk, wherever a full chunk would have been cut", () => {
+    for (let words = 40; words < 120; words++) {
+      const names = ["JUMP", "DUCK (AURA) (D6 result 2)", "RED’S ROLL", "’ERE IT IS", "“BOOM!”"];
+      const before = fromMarkdown(["### Tricks", "Pick one.", ...names.flatMap((n) => trick(n, words)), "### Other", "Text."].join("\n"));
+      const lines = cutAtNames(before);
+      const chunks = chunksOf(lines);
+      for (const n of names) expect(chunks.find((c) => c.text.includes(`${n}\nTRICK ABILITY\nWHEN: Any phase.\nEFFECT: Word`))?.heading).toBe("Tricks");
+      expect(chunks.at(-1)).toMatchObject({ heading: "Other", text: "Text." });
+      expect(chunks.every((c) => c.text.length <= 1500)).toBe(true);
+      // Nothing but the heading is added, and a document read back from its Markdown stays as it is.
+      expect(lines.filter((l) => l.text !== "Tricks")).toEqual(before.filter((l) => l.text !== "Tricks"));
+      expect(cutAtNames(lines)).toEqual(lines);
+    }
+  });
+
+  it("leaves short sections and text without names alone", () => {
+    const plain = fromMarkdown(["### Tricks", ...trick("JUMP", 5), "### Long", ...Array.from({ length: 40 }, (_, i) => `Line ${i} ${"word ".repeat(12)}end.`)].join("\n"));
+    expect(cutAtNames(plain)).toEqual(plain);
+    const one = fromMarkdown(["### Tricks", ...trick("JUMP", 200), "And more words after it. ".repeat(40)].join("\n"));
+    expect(cutAtNames(one)).toEqual(one);
+  });
+
+  it("stays in step with the chunker after an ability too long for one chunk", () => {
+    const text = (n: number) => "x".repeat(n - 1) + ".";
+    const lines = fromMarkdown(["### Tricks", "Pick one.", "JUMP", text(1300), text(900), text(100), "DUCK", text(450), "ZAP", text(300)].join("\n"));
+    const cut = cutAtNames(lines);
+    expect(chunksOf(cut).map((c) => c.text.split("\n").map((t) => (t.length > 9 ? t.length : t)))).toEqual([
+      ["Pick one.", "JUMP", 1300], [900, 100, "DUCK", 450], ["ZAP", 300],
+    ]);
+    expect(cutAtNames(cut)).toEqual(cut);
+  });
+
+  it("cuts a faction's army rules this way", () => {
+    const rules = fromMarkdown(["### Tricks", ...trick("JUMP", 250), ...trick("DUCK", 60)].join("\n"));
+    const doc = buildFactionDocs(exportOf(), new Map(), new Map([["XX", { rules }]])).find((d) => d.objectId === "wp::army::XX")!;
+    expect(toMarkdown(doc)).toContain("### Tricks\nDUCK\nTRICK ABILITY");
   });
 });
 

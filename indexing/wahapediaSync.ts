@@ -22,8 +22,11 @@ const USER_AGENT = "wh40k-rules-bot/1.0 (rules index; daily)";
 export const CHECK_EVERY_MS = 20 * 3600_000;
 /** Read everything again after this long even if Wahapedia says nothing changed. */
 export const FULL_REFRESH_MS = 7 * 24 * 3600_000;
-/** Raise this when we read more of the factions than before, so the next run reads them all again. 2: army rules pages, Legends. */
-export const FACTION_READER = 2;
+/**
+ * Raise this when we read more of the factions than before, or lay it out differently, so the next run reads them all
+ * again. 2: army rules pages, Legends. 3: long army rules cut at ability names.
+ */
+export const FACTION_READER = 3;
 /** Army rules read from a page are kept this long while the page can't be read; after that the export's text is used for every rule it has. */
 export const ARMY_KEPT_MS = 14 * 24 * 3600_000;
 /** An export that yields far fewer documents than last time looks like a site change, not an update. */
